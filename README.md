@@ -50,10 +50,10 @@ Preparación, una sola vez:
 
 ```bash
 pnpm --dir app tauri signer generate -w ~/.tauri/friendzz.key
-cp ~/.tauri/friendzz.key.pub app/src-tauri/updater.pub
 ```
 
-`updater.pub` se sube al repositorio. La clave privada (`~/.tauri/friendzz.key`)
+El contenido de `~/.tauri/friendzz.key.pub` va en `plugins.updater.pubkey`
+de `app/src-tauri/tauri.release.conf.json`. La clave privada (`~/.tauri/friendzz.key`)
 y su contraseña van en los secretos del repositorio en GitHub, como
 `TAURI_SIGNING_PRIVATE_KEY` y `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Guarda
 una copia: sin esa clave, las copias ya instaladas no aceptarán más

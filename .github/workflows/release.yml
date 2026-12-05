@@ -33,10 +33,6 @@ jobs:
             exit 1
           fi
 
-      - name: La clave pública del actualizador está en el repositorio
-        shell: bash
-        run: test -s app/src-tauri/updater.pub
-
       - name: Librerías de sistema (Linux)
         if: runner.os == 'Linux'
         run: |

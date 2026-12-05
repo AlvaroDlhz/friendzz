@@ -7,6 +7,7 @@ description = "Chat por nodos, sin servidor central"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+serde_json = "1"
 
 [dependencies]
 friendzz-core = { path = "../../crates/core" }
