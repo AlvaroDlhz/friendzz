@@ -1,0 +1,19 @@
+[package]
+name = "friendzz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Chat por nodos, sin servidor central"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+friendzz-core = { path = "../../crates/core" }
+tauri = { version = "2", features = [] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+keyring = "4"
+getrandom = "0.4.3"
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"

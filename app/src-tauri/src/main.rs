@@ -1,0 +1,245 @@
+//! Carcasa de escritorio: arranca el nodo y conecta la interfaz web con él.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::Path;
+
+use friendzz_core::{Config, DbKey, KeyStore, Network, Node, NodeEvent, api};
+use serde_json::{Value, json};
+use tauri::{Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tokio::sync::broadcast::error::RecvError;
+
+struct AppState {
+    node: Node,
+}
+
+/// Única orden que usa la interfaz; el núcleo decide qué hacer con ella.
+#[tauri::command]
+async fn call(
+    state: tauri::State<'_, AppState>,
+    cmd: String,
+    args: Option<Value>,
+) -> Result<Value, String> {
+    api::call(&state.node, &cmd, args.unwrap_or(Value::Null))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Pregunta dónde guardar un archivo adjunto y lo deja allí descifrado.
+/// Devuelve `false` si el usuario cancela.
+#[tauri::command]
+async fn save_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(dest) = app.dialog().file().set_file_name(name).blocking_save_file() else {
+        return Ok(false);
+    };
+    let dest = dest.into_path().map_err(|e| e.to_string())?;
+    let node = state.node.clone();
+    // Descifrar un archivo grande tarda: fuera del hilo de la interfaz.
+    tauri::async_runtime::spawn_blocking(move || node.export_file(&id, &dest))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// De dónde se descargan las actualizaciones y con qué clave se comprueban.
+/// Solo existen en las versiones publicadas (ver `build.rs`).
+const UPDATE_URL: Option<&str> = option_env!("FRIENDZZ_UPDATE_URL");
+const UPDATE_PUBKEY: Option<&str> = option_env!("FRIENDZZ_UPDATE_PUBKEY");
+
+fn updates_enabled() -> bool {
+    UPDATE_URL.is_some() && UPDATE_PUBKEY.is_some()
+}
+
+/// Versión instalada y si este programa sabe actualizarse solo.
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> Value {
+    json!({
+        "version": app.package_info().version.to_string(),
+        "updates": updates_enabled(),
+    })
+}
+
+async fn find_update(
+    app: &tauri::AppHandle,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let (Some(url), Some(key)) = (UPDATE_URL, UPDATE_PUBKEY) else {
+        return Ok(None);
+    };
+    let url = url
+        .parse()
+        .map_err(|_| "dirección de actualizaciones no válida")?;
+    app.updater_builder()
+        .pubkey(key)
+        .endpoints(vec![url])
+        .map_err(|e| e.to_string())?
+        .build()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| format!("no se pudo buscar actualizaciones: {e}"))
+}
+
+/// Versión nueva disponible, si la hay.
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle) -> Result<Option<Value>, String> {
+    Ok(find_update(&app)
+        .await?
+        .map(|update| json!({ "version": update.version, "notes": update.body })))
+}
+
+/// Descarga la versión nueva, comprueba su firma, la instala y reinicia.
+/// Va avisando del progreso con el evento `update`.
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
+    let Some(update) = find_update(&app).await? else {
+        return Err("ya tienes la última versión".into());
+    };
+    let progress = app.clone();
+    let mut done = 0u64;
+    update
+        .download_and_install(
+            move |chunk, total| {
+                done += chunk as u64;
+                let _ = progress.emit("update", json!({ "done": done, "total": total }));
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("no se pudo instalar la actualización: {e}"))?;
+    app.restart()
+}
+
+/// Perfil elegido con `FRIENDZZ_PROFILE`. Cada perfil es una identidad
+/// distinta, lo que permite abrir varias instancias en el mismo equipo.
+fn profile_name() -> String {
+    std::env::var("FRIENDZZ_PROFILE")
+        .ok()
+        .filter(|p| {
+            !p.is_empty()
+                && p.len() <= 32
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+        .unwrap_or_else(|| "default".into())
+}
+
+/// Clave que cifra la base de datos del perfil. Vive en el llavero del
+/// sistema; si no hay ninguno disponible, en un archivo junto a la base.
+fn db_key(data_dir: &Path, profile: &str) -> Result<DbKey, Box<dyn std::error::Error>> {
+    // Un perfil que ya usa archivo sigue con él.
+    if data_dir.join("db.key").exists() {
+        return Ok(DbKey::from_file(data_dir)?);
+    }
+    let needed = DbKey::needed(data_dir)?;
+    let lost = || "no se encontró en el llavero del sistema la clave de la base de datos";
+    let entry = match keyring::Entry::new("friendzz", profile) {
+        Ok(entry) => entry,
+        Err(_) if needed => return Err(lost().into()),
+        Err(_) => return Ok(DbKey::from_file(data_dir)?),
+    };
+    match entry.get_secret() {
+        Ok(secret) => {
+            let key = <[u8; 32]>::try_from(secret).map_err(|_| lost())?;
+            Ok(DbKey {
+                key,
+                store: KeyStore::Keyring,
+            })
+        }
+        // Nunca se crea una clave nueva si ya hay una base cifrada con otra.
+        Err(_) if needed => Err(lost().into()),
+        Err(keyring::Error::NoEntry) => {
+            let mut key = [0u8; 32];
+            getrandom::fill(&mut key).map_err(|e| e.to_string())?;
+            // Solo se usa si el llavero la devuelve igual al releerla.
+            let saved =
+                entry.set_secret(&key).is_ok() && entry.get_secret().is_ok_and(|s| s == key);
+            if saved {
+                Ok(DbKey {
+                    key,
+                    store: KeyStore::Keyring,
+                })
+            } else {
+                let _ = entry.delete_credential();
+                Ok(DbKey::from_file(data_dir)?)
+            }
+        }
+        Err(_) => Ok(DbKey::from_file(data_dir)?),
+    }
+}
+
+fn main() {
+    let mut builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    if updates_enabled() {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let app = builder
+        .setup(|app| {
+            let profile = profile_name();
+            let data_dir = app.path().app_data_dir()?.join("profiles").join(&profile);
+            std::fs::create_dir_all(&data_dir)?;
+            let db_key = Some(db_key(&data_dir, &profile)?);
+            let node = tauri::async_runtime::block_on(Node::start(Config {
+                data_dir,
+                network: Network::Public,
+                db_key,
+                audio: None,
+            }))?;
+
+            // Reenvía los avisos del nodo a la interfaz.
+            let mut events = node.subscribe();
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let event = match events.recv().await {
+                        Ok(event) => event,
+                        // Si se perdieron avisos, la interfaz recarga todo.
+                        Err(RecvError::Lagged(_)) => NodeEvent::Changed,
+                        Err(RecvError::Closed) => break,
+                    };
+                    let _ = handle.emit("node", event);
+                }
+            });
+            app.manage(AppState { node });
+
+            let title = if profile == "default" {
+                "friendzz".to_string()
+            } else {
+                format!("friendzz — {profile}")
+            };
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+                .title(title)
+                .inner_size(1120.0, 720.0)
+                .min_inner_size(720.0, 480.0)
+                // La interfaz dibuja su propia barra superior.
+                .decorations(false)
+                // Los archivos arrastrados los recibe la interfaz web.
+                .disable_drag_drop_handler()
+                .build()?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            call,
+            save_file,
+            app_version,
+            update_check,
+            update_install
+        ])
+        .build(tauri::generate_context!())
+        .expect("no se pudo iniciar friendzz");
+
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            // Cierra las conexiones avisando a los demás nodos.
+            let node = handle.state::<AppState>().node.clone();
+            tauri::async_runtime::block_on(node.shutdown());
+        }
+    });
+}

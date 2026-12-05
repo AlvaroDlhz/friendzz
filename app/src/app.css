@@ -1,0 +1,284 @@
+/* Sistema visual de friendzz: tranquilo, compacto y cálido.
+   Neutros fríos y oscuros hacen casi todo el trabajo; el verde pastel se reserva
+   para la acción principal, la selección y los avisos de no leído. */
+
+:root {
+  /* Neutros, de más oscuro a más claro */
+  --n-0: #0d1012;
+  --n-1: #13171a;
+  --n-2: #191e22;
+  --n-3: #21282e;
+  --n-4: #2c353d;
+  --n-5: #4a5661;
+  --n-6: #93a0ac;
+  --n-7: #cdd5dc;
+  --n-8: #f1f4f7;
+
+  /* Acento */
+  --accent: #9fd0ab;
+  --accent-hover: #b6dcbf;
+  --accent-press: #86bd94;
+  --accent-soft: rgba(159, 208, 171, 0.14);
+  --on-accent: #0f2016;
+
+  /* Burbujas de chat: las mías llevan un tinte del acento */
+  --bubble-mine: #263a2d;
+  --bubble-other: var(--n-3);
+
+  /* Semánticos */
+  --success: #4cc38a;
+  --warning: #e3b55f;
+  --danger: #f07178;
+  --danger-soft: rgba(240, 113, 120, 0.14);
+
+  /* Espaciado (base 4) */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+
+  /* Tipografía */
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --mono: ui-monospace, 'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+  --t-xs: 12px;
+  --t-sm: 14px;
+  --t-md: 16px;
+  --t-lg: 20px;
+  --t-xl: 24px;
+
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 16px;
+  --r-full: 999px;
+
+  --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.35), 0 16px 40px rgba(0, 0, 0, 0.45);
+
+  --fast: 120ms ease-out;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--n-2);
+  color: var(--n-7);
+  font: 400 var(--t-sm) / 1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  color: var(--n-8);
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* Barras de desplazamiento discretas */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--n-4) transparent;
+}
+
+/* ── Controles compartidos ─────────────────────────────────────────── */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  height: 36px;
+  padding: 0 var(--s-4);
+  border-radius: var(--r-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background var(--fast),
+    color var(--fast);
+}
+
+.btn.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.btn.primary:active:not(:disabled) {
+  background: var(--accent-press);
+}
+
+.btn.quiet {
+  background: var(--n-3);
+  color: var(--n-7);
+}
+.btn.quiet:hover:not(:disabled) {
+  background: var(--n-4);
+  color: var(--n-8);
+}
+
+.btn.danger {
+  background: var(--danger);
+  color: #1d0b0c;
+}
+.btn.danger:hover:not(:disabled) {
+  background: #f58a90;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.field > label,
+.label {
+  font-size: var(--t-xs);
+  font-weight: 600;
+  color: var(--n-6);
+  letter-spacing: 0.02em;
+}
+
+.input {
+  width: 100%;
+  height: 40px;
+  padding: 0 var(--s-3);
+  background: var(--n-0);
+  border: 1px solid var(--n-4);
+  border-radius: var(--r-sm);
+  color: var(--n-8);
+  transition: border-color var(--fast);
+}
+.input::placeholder {
+  color: var(--n-5);
+}
+.input:hover {
+  border-color: var(--n-5);
+}
+.input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.hint {
+  font-size: var(--t-xs);
+  color: var(--n-6);
+}
+
+.error {
+  font-size: var(--t-xs);
+  color: var(--danger);
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-sm);
+  color: var(--n-6);
+  transition:
+    background var(--fast),
+    color var(--fast);
+}
+.icon-btn:hover {
+  background: var(--n-3);
+  color: var(--n-8);
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation-duration: 1ms !important;
+  }
+}
+
+/* Punto de estado de un usuario. */
+.status-dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-full);
+  background: var(--n-5);
+}
+.status-dot.online {
+  background: var(--success);
+}
+.status-dot.away {
+  background: var(--warning);
+}
+.status-dot.dnd {
+  background: var(--danger);
+}
+.status-dot.invisible {
+  background: var(--n-1);
+  box-shadow: inset 0 0 0 2px var(--n-5);
+}

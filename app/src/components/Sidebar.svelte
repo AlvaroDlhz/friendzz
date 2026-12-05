@@ -1,0 +1,466 @@
+<script lang="ts">
+  import { statusLabel } from '../lib/format';
+  import { app } from '../lib/state.svelte';
+  import Avatar from './Avatar.svelte';
+  import Icon from './Icon.svelte';
+  import { message as errorText } from '../lib/state.svelte';
+  import type { Channel } from '../lib/api';
+
+  const call = $derived(app.voice.current);
+  const memberNames = $derived(new Map(app.members.map((m) => [m.id, m.name])));
+
+  function inside(server: string, channel: string) {
+    return app.voice.participants.filter((p) => p.server === server && p.channel === channel);
+  }
+
+  function join(channel: Channel) {
+    app.joinVoice(channel).catch((e) => app.notify(errorText(e), 'error'));
+  }
+
+  const act = (action: Promise<void>) => action.catch((e) => app.notify(errorText(e), 'error'));
+</script>
+
+<aside class="sidebar">
+  {#if app.view.kind === 'server'}
+    {@const view = app.view}
+    <header>
+      <h2 title={app.server?.name}>{app.server?.name ?? ''}</h2>
+      {#if app.server?.isOwner}
+        <button
+          class="icon-btn"
+          onclick={() => (app.dialog = 'serverSettings')}
+          title="Ajustes del servidor"
+          aria-label="Ajustes del servidor"
+        >
+          <Icon name="settings" />
+        </button>
+      {/if}
+      <button
+        class="icon-btn"
+        onclick={() => (app.dialog = 'invite')}
+        title="Invitar a alguien"
+        aria-label="Invitar a alguien"
+      >
+        <Icon name="userPlus" />
+      </button>
+    </header>
+
+    <div class="section">
+      <span class="label">Canales</span>
+      {#if app.server?.isOwner}
+        <button
+          class="icon-btn small"
+          onclick={() => (app.dialog = 'channel')}
+          title="Crear canal"
+          aria-label="Crear canal"
+        >
+          <Icon name="plus" size={16} />
+        </button>
+      {/if}
+    </div>
+    <ul>
+      {#each app.channels as channel (channel.id)}
+        {#if channel.kind === 'voice'}
+          {@const people = inside(view.server, channel.id)}
+          {@const here = call?.server === view.server && call.channel === channel.id}
+          <li>
+            <button
+              class="row"
+              class:joined={here}
+              onclick={() => join(channel)}
+              title={here ? 'Estás en este canal de voz' : 'Entrar al canal de voz'}
+            >
+              <Icon name="volume" size={16} />
+              <span class="name">{channel.name}</span>
+              {#if people.length > 0}<span class="people">{people.length}</span>{/if}
+            </button>
+            {#if people.length > 0}
+              <ul class="voices">
+                {#each people as person (person.id)}
+                  {@const name =
+                    person.id === app.me?.id
+                      ? (app.me?.name ?? '')
+                      : (memberNames.get(person.id) ?? person.id.slice(0, 8))}
+                  <li class="voice" class:speaking={app.speaking[person.id]}>
+                    <Avatar id={person.id} {name} size={24} />
+                    <span class="name">{name}</span>
+                    {#if person.deafened}
+                      <span class="off" title="No oye"><Icon name="headphonesOff" size={14} /></span>
+                    {:else if person.muted}
+                      <span class="off" title="Micrófono silenciado">
+                        <Icon name="micOff" size={14} />
+                      </span>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </li>
+        {:else}
+          {@const unread = app.unread[`${view.server}:${channel.id}`] ?? 0}
+          <li>
+            <button
+              class="row"
+              class:active={view.channel === channel.id}
+              class:unread={unread > 0}
+              onclick={() => app.openChannel(channel.id)}
+            >
+              <Icon name="hash" size={16} />
+              <span class="name">{channel.name}</span>
+              {#if unread > 0}<span class="count">{unread > 99 ? '99+' : unread}</span>{/if}
+            </button>
+          </li>
+        {/if}
+      {/each}
+    </ul>
+  {:else}
+    {@const view = app.view}
+    <header>
+      <h2>Mensajes directos</h2>
+      <button
+        class="icon-btn"
+        onclick={() => (app.dialog = 'contact')}
+        title="Añadir contacto"
+        aria-label="Añadir contacto"
+      >
+        <Icon name="userPlus" />
+      </button>
+    </header>
+
+    {#if app.contacts.length === 0}
+      <div class="empty">
+        <p>Todavía no tienes contactos.</p>
+        <p class="hint">Intercambia tu código con alguien para empezar a hablar.</p>
+        <button class="btn quiet" onclick={() => (app.dialog = 'contact')}>Añadir contacto</button>
+      </div>
+    {:else}
+      <ul class="contacts">
+        {#each app.contacts as contact (contact.id)}
+          {@const unread = app.unread[contact.chat] ?? 0}
+          <li>
+            <button
+              class="row tall"
+              class:active={view.kind === 'dm' && view.chat === contact.chat}
+              class:unread={unread > 0}
+              onclick={() => app.openDm(contact.chat)}
+            >
+              <Avatar id={contact.id} name={contact.name} size={32} status={contact.status} />
+              <span class="who">
+                <span class="name">{contact.name}</span>
+                {#if contact.statusText}
+                  <span class="hint phrase" title={contact.statusText}>{contact.statusText}</span>
+                {/if}
+              </span>
+              {#if unread > 0}<span class="count">{unread > 99 ? '99+' : unread}</span>{/if}
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  {/if}
+
+  <footer>
+    {#if call}
+      <div class="call">
+        <div class="call-info">
+          <span class="call-state" class:warn={!!call.error}>
+            {call.error ? 'Voz con problemas' : 'Voz conectada'}
+          </span>
+          <span class="hint phrase" title={call.error ?? undefined}>
+            {call.error ?? `${app.voiceLabel?.channel ?? 'Canal de voz'} · ${app.voiceLabel?.server ?? ''}`}
+          </span>
+        </div>
+        <div class="call-actions">
+          <button
+            class:off={call.muted || call.deafened}
+            onclick={() => act(app.setVoice({ muted: !(call.muted || call.deafened) }))}
+            aria-pressed={call.muted || call.deafened}
+            title={call.muted || call.deafened ? 'Activar micrófono' : 'Silenciar micrófono'}
+            aria-label={call.muted || call.deafened ? 'Activar micrófono' : 'Silenciar micrófono'}
+          >
+            <Icon name={call.muted || call.deafened ? 'micOff' : 'mic'} size={18} />
+          </button>
+          <button
+            class:off={call.deafened}
+            onclick={() => act(app.setVoice({ deafened: !call.deafened }))}
+            aria-pressed={call.deafened}
+            title={call.deafened ? 'Volver a oír' : 'Dejar de oír'}
+            aria-label={call.deafened ? 'Volver a oír' : 'Dejar de oír'}
+          >
+            <Icon name={call.deafened ? 'headphonesOff' : 'headphones'} size={18} />
+          </button>
+          <button
+            class="leave"
+            onclick={() => act(app.leaveVoice())}
+            title="Salir del canal de voz"
+            aria-label="Salir del canal de voz"
+          >
+            <Icon name="hangUp" size={18} />
+          </button>
+        </div>
+      </div>
+    {/if}
+    <button class="me" onclick={() => (app.dialog = 'profile')} title="Tu perfil">
+      <Avatar id={app.me?.id ?? ''} name={app.me?.name ?? ''} size={32} status={app.me?.status ?? 'online'} />
+      <span class="who">
+        <span class="name">{app.me?.name}</span>
+        <span class="hint phrase" title={app.me?.statusText || undefined}>
+          {app.me?.statusText || statusLabel(app.me?.status ?? 'online')}
+        </span>
+      </span>
+    </button>
+  </footer>
+</aside>
+
+<style>
+  .sidebar {
+    width: 240px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    background: var(--n-1);
+    min-height: 0;
+  }
+  header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s-1);
+    height: 52px;
+    padding: 0 var(--s-2) 0 var(--s-4);
+    border-bottom: 1px solid var(--n-0);
+  }
+  h2 {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--t-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .section {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 32px;
+    margin-top: var(--s-3);
+    padding: 0 var(--s-2) 0 var(--s-4);
+  }
+  .label {
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  .icon-btn.small {
+    width: 24px;
+    height: 24px;
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0 var(--s-2);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+  }
+  ul.contacts {
+    padding-top: var(--s-2);
+  }
+  .row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    height: 32px;
+    padding: 0 var(--s-2);
+    border-radius: var(--r-sm);
+    color: var(--n-6);
+    text-align: left;
+    transition:
+      background var(--fast),
+      color var(--fast);
+  }
+  .row.tall {
+    height: 44px;
+    gap: var(--s-3);
+  }
+  .row:hover {
+    background: var(--n-3);
+    color: var(--n-7);
+  }
+  .row.active {
+    background: var(--n-4);
+    color: var(--n-8);
+  }
+  .row.unread {
+    color: var(--n-8);
+    font-weight: 600;
+  }
+  .row.joined {
+    color: var(--accent);
+  }
+  .people {
+    flex: none;
+    font-size: var(--t-xs);
+    color: var(--n-6);
+  }
+  ul.voices {
+    flex: none;
+    overflow: visible;
+    padding: 2px 0 var(--s-1) var(--s-5);
+    gap: 0;
+  }
+  .voice {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    height: 32px;
+    padding: 0 var(--s-2);
+    color: var(--n-6);
+    font-size: var(--t-xs);
+  }
+  .voice :global(.avatar) {
+    border-radius: 8px;
+    box-shadow: 0 0 0 2px transparent;
+    transition: box-shadow var(--fast);
+  }
+  .voice.speaking {
+    color: var(--n-8);
+  }
+  .voice.speaking :global(.avatar) {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .voice .off {
+    flex: none;
+    display: grid;
+    color: var(--danger);
+  }
+  .call {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    padding: var(--s-2);
+    margin-bottom: var(--s-2);
+    border-radius: var(--r-sm);
+    background: var(--n-2);
+  }
+  .call-info {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.3;
+  }
+  .call-state {
+    color: var(--accent);
+    font-size: var(--t-xs);
+    font-weight: 600;
+  }
+  .call-state.warn {
+    color: var(--warning);
+  }
+  .call-actions {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--s-1);
+  }
+  .call-actions button {
+    display: grid;
+    place-items: center;
+    height: 32px;
+    border-radius: var(--r-sm);
+    background: var(--n-3);
+    color: var(--n-7);
+    transition:
+      background var(--fast),
+      color var(--fast);
+  }
+  .call-actions button:hover {
+    background: var(--n-4);
+    color: var(--n-8);
+  }
+  .call-actions button.off {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .call-actions button.leave:hover {
+    background: var(--danger);
+    color: var(--n-0);
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .count {
+    flex: none;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--r-full);
+    background: var(--accent);
+    color: var(--on-accent);
+    font-size: var(--t-xs);
+    font-weight: 700;
+  }
+  .empty {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s-2);
+    padding: var(--s-5) var(--s-4);
+  }
+  .empty .btn {
+    margin-top: var(--s-3);
+  }
+  footer {
+    flex: none;
+    padding: var(--s-2);
+    background: var(--n-0);
+  }
+  .me {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    padding: var(--s-2);
+    border-radius: var(--r-sm);
+    text-align: left;
+    transition: background var(--fast);
+  }
+  .me:hover {
+    background: var(--n-3);
+  }
+  .me :global(.dot) {
+    border-color: var(--n-0);
+  }
+  .phrase {
+    font-size: var(--t-xs);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row .who {
+    flex: 1;
+  }
+  .row .phrase {
+    font-weight: 400;
+    color: var(--n-6);
+  }
+  .who {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.3;
+  }
+  .me .who .name {
+    color: var(--n-8);
+    font-weight: 600;
+  }
+</style>

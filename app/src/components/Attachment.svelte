@@ -1,0 +1,264 @@
+<script lang="ts">
+  // Archivo adjunto dentro de un mensaje: imagen, vídeo o tarjeta de archivo.
+  import type { FileInfo } from '../lib/api';
+  import { download, formatSize, save, transfers } from '../lib/files.svelte';
+  import { app, message as errorText } from '../lib/state.svelte';
+  import Icon from './Icon.svelte';
+
+  let { file, onview }: { file: FileInfo; onview: (file: FileInfo) => void } = $props();
+
+  let saving = $state(false);
+
+  const transfer = $derived(transfers[file.id]);
+  const ready = $derived(file.ready || transfer?.state === 'ready');
+  const downloading = $derived(!ready && transfer?.state === 'downloading');
+  const failed = $derived(!ready && transfer?.state === 'failed');
+  const percent = $derived(
+    transfer && transfer.size > 0 ? Math.round((transfer.done / transfer.size) * 100) : 0,
+  );
+  /** Las imágenes pequeñas llegan solas; mientras, solo se espera. */
+  const arriving = $derived(
+    !ready && !downloading && !failed && file.kind === 'image' && file.size <= 10 * 1024 * 1024,
+  );
+  const media = $derived(file.kind !== 'file');
+  const ratio = $derived(
+    file.width > 0 && file.height > 0
+      ? Math.min(2.4, Math.max(0.56, file.width / file.height))
+      : 4 / 3,
+  );
+
+  function start() {
+    download(file).catch((e) => app.notify(errorText(e), 'error'));
+  }
+
+  async function saveAs() {
+    if (saving) return;
+    saving = true;
+    try {
+      if (await save(file)) app.notify('Archivo guardado');
+    } catch (e) {
+      app.notify(errorText(e), 'error');
+    } finally {
+      saving = false;
+    }
+  }
+
+  function activate() {
+    if (ready) {
+      if (media) onview(file);
+      else void saveAs();
+    } else if (!downloading) {
+      start();
+    }
+  }
+
+  const status = $derived(
+    downloading
+      ? `Descargando… ${percent} %`
+      : failed
+        ? 'No disponible ahora: nadie conectado lo tiene'
+        : arriving
+          ? 'Llegará cuando haya alguien conectado que la tenga'
+          : null,
+  );
+  const action = $derived(
+    ready
+      ? file.kind === 'image'
+        ? `Ver imagen ${file.name}`
+        : file.kind === 'video'
+          ? `Reproducir ${file.name}`
+          : `Guardar ${file.name}`
+      : downloading
+        ? `Descargando ${file.name}`
+        : `Descargar ${file.name} (${formatSize(file.size)})`,
+  );
+</script>
+
+{#if media}
+  <button
+    class="media"
+    style:aspect-ratio={ratio}
+    style:width="{Math.round(Math.min(320, 260 * ratio))}px"
+    onclick={activate}
+    disabled={downloading}
+    title={action}
+    aria-label={action}
+  >
+    {#if file.thumb}
+      <img src={file.thumb} alt="" draggable="false" />
+    {:else}
+      <span class="blank"><Icon name={file.kind} size={28} /></span>
+    {/if}
+    {#if ready && file.kind === 'video'}
+      <span class="badge"><Icon name="play" size={20} /></span>
+    {:else if downloading}
+      <span class="veil">
+        <span class="spinner"></span>
+        <span>{percent} %</span>
+      </span>
+    {:else if !ready}
+      <span class="veil">
+        {#if arriving}
+          <span class="spinner"></span>
+        {:else}
+          <span class="badge"><Icon name="download" size={20} /></span>
+          <span>{failed ? 'Reintentar' : formatSize(file.size)}</span>
+        {/if}
+      </span>
+    {/if}
+  </button>
+  {#if failed || (arriving && !file.thumb)}
+    <span class="note">{status}</span>
+  {/if}
+{:else}
+  <button class="card" onclick={activate} disabled={downloading || saving} title={action}>
+    <span class="glyph">
+      {#if downloading || saving}
+        <span class="spinner"></span>
+      {:else}
+        <Icon name={ready ? 'file' : 'download'} size={20} />
+      {/if}
+    </span>
+    <span class="info">
+      <span class="name">{file.name}</span>
+      <span class="sub">
+        {#if status}
+          {status}
+        {:else if saving}
+          Guardando…
+        {:else}
+          {formatSize(file.size)} · {ready ? 'Guardar como…' : 'Descargar'}
+        {/if}
+      </span>
+    </span>
+  </button>
+  {#if downloading}
+    <span class="track"><span class="fill" style:width="{percent}%"></span></span>
+  {/if}
+{/if}
+
+<style>
+  .media {
+    position: relative;
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    border-radius: var(--r-md);
+    background: var(--n-0);
+  }
+  .media:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .media img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .blank {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    color: var(--n-6);
+  }
+  .veil {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--s-2);
+    background: rgb(13 16 18 / 0.62);
+    color: var(--n-8);
+    font-size: var(--t-xs);
+    font-weight: 500;
+  }
+  .badge {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: rgb(13 16 18 / 0.72);
+    color: var(--n-8);
+  }
+  .media > .badge {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+  }
+  .media:hover:not(:disabled) .badge {
+    background: var(--accent);
+    color: var(--n-0);
+  }
+  .note {
+    font-size: var(--t-xs);
+    color: var(--n-6);
+  }
+  .card {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    width: 280px;
+    max-width: 100%;
+    padding: var(--s-2);
+    border-radius: var(--r-md);
+    background: rgb(13 16 18 / 0.28);
+    text-align: left;
+    transition: background var(--fast);
+  }
+  .card:hover:not(:disabled) {
+    background: rgb(13 16 18 / 0.45);
+  }
+  .card:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .glyph {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-sm);
+    background: rgb(13 16 18 / 0.4);
+    color: var(--accent);
+  }
+  .info {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    color: var(--n-8);
+  }
+  .sub {
+    font-size: var(--t-xs);
+    color: var(--n-6);
+  }
+  .track {
+    display: block;
+    height: 3px;
+    border-radius: 2px;
+    background: rgb(13 16 18 / 0.4);
+    overflow: hidden;
+  }
+  .fill {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width var(--fast);
+  }
+  .spinner {
+    width: 20px;
+    height: 20px;
+  }
+</style>

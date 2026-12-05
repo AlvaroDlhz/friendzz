@@ -1,0 +1,219 @@
+<script lang="ts">
+  // Menú flotante de un mensaje: el del clic derecho y el de los botones
+  // que aparecen al pasar el ratón.
+  import { onMount, tick } from 'svelte';
+  import type { Message } from '../lib/api';
+  import Icon from './Icon.svelte';
+
+  const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🎉'];
+
+  let {
+    msg,
+    x,
+    y,
+    emojiOnly = false,
+    onreact,
+    onreply,
+    oncopy,
+    onedit,
+    ondelete,
+    onclose,
+  }: {
+    msg: Message;
+    x: number;
+    y: number;
+    /** Solo la fila de reacciones (botón de reaccionar). */
+    emojiOnly?: boolean;
+    onreact: (emoji: string) => void;
+    onreply: () => void;
+    oncopy: () => void;
+    onedit: () => void;
+    ondelete: () => void;
+    onclose: () => void;
+  } = $props();
+
+  let menu = $state<HTMLElement>();
+  let left = $state(0);
+  let top = $state(0);
+  let placed = $state(false);
+
+  onMount(() => {
+    // Se coloca junto al cursor sin salirse de la ventana.
+    const rect = menu!.getBoundingClientRect();
+    const margin = 8;
+    left = Math.max(margin, Math.min(x, innerWidth - rect.width - margin));
+    top = Math.max(margin, Math.min(y, innerHeight - rect.height - margin));
+    placed = true;
+    // El foco solo se puede poner cuando el menú ya es visible.
+    void tick().then(() => menu?.querySelector<HTMLElement>('button')?.focus());
+
+    const outside = (e: Event) => {
+      if (!menu?.contains(e.target as Node)) onclose();
+    };
+    addEventListener('pointerdown', outside, true);
+    addEventListener('wheel', onclose, { passive: true });
+    addEventListener('resize', onclose);
+    addEventListener('blur', onclose);
+    return () => {
+      removeEventListener('pointerdown', outside, true);
+      removeEventListener('wheel', onclose);
+      removeEventListener('resize', onclose);
+      removeEventListener('blur', onclose);
+    };
+  });
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onclose();
+      return;
+    }
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (!step || !menu) return;
+    e.preventDefault();
+    const items = Array.from(menu.querySelectorAll<HTMLElement>('button'));
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    items[(i + step + items.length) % items.length]?.focus();
+  }
+
+  function pick(action: () => void) {
+    // La acción va primero: al cerrar, el mensaje deja de estar disponible.
+    return () => {
+      action();
+      onclose();
+    };
+  }
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="menu"
+  class:placed
+  bind:this={menu}
+  style:left="{left}px"
+  style:top="{top}px"
+  role="menu"
+  tabindex="-1"
+  onkeydown={onKey}
+  oncontextmenu={(e) => e.preventDefault()}
+>
+  <div class="emojis" class:only={emojiOnly}>
+    {#each emojiOnly ? EMOJIS : EMOJIS.slice(0, 6) as emoji (emoji)}
+      {@const mine = msg.reactions.some((r) => r.emoji === emoji && r.mine)}
+      <button
+        role="menuitem"
+        class:mine
+        onclick={pick(() => onreact(emoji))}
+        title={mine ? 'Quitar reacción' : 'Reaccionar'}
+        aria-label="{mine ? 'Quitar reacción' : 'Reaccionar con'} {emoji}"
+      >
+        {emoji}
+      </button>
+    {/each}
+  </div>
+  {#if !emojiOnly}
+    <div class="items">
+      <button role="menuitem" onclick={pick(onreply)}><Icon name="reply" size={16} /> Responder</button>
+      {#if msg.text}
+        <button role="menuitem" onclick={pick(oncopy)}>
+          <Icon name="copy" size={16} /> Copiar texto
+        </button>
+      {/if}
+      {#if msg.mine}
+        {#if msg.text}
+          <button role="menuitem" onclick={pick(onedit)}>
+            <Icon name="pencil" size={16} /> Editar
+          </button>
+        {/if}
+        <button role="menuitem" class="danger" onclick={pick(ondelete)}>
+          <Icon name="trash" size={16} /> Eliminar
+        </button>
+      {/if}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .menu {
+    position: fixed;
+    z-index: 20;
+    min-width: 200px;
+    padding: var(--s-1);
+    background: var(--n-1);
+    border: 1px solid var(--n-4);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-pop);
+    visibility: hidden;
+  }
+  .menu.placed {
+    visibility: visible;
+    animation: pop 100ms ease-out;
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
+  .emojis {
+    display: flex;
+    gap: 2px;
+    padding-bottom: var(--s-1);
+    margin-bottom: var(--s-1);
+    border-bottom: 1px solid var(--n-4);
+  }
+  .emojis.only {
+    padding: 0;
+    margin: 0;
+    border: 0;
+  }
+  .emojis button {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    min-width: 32px;
+    height: 32px;
+    border-radius: var(--r-sm);
+    font-size: 18px;
+    line-height: 1;
+    transition: background var(--fast);
+  }
+  .emojis button:hover,
+  .emojis button:focus-visible {
+    background: var(--n-3);
+  }
+  .emojis button.mine {
+    background: var(--accent-soft);
+  }
+  .items {
+    display: flex;
+    flex-direction: column;
+  }
+  .items button {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    height: 32px;
+    padding: 0 var(--s-2);
+    border-radius: var(--r-sm);
+    color: var(--n-7);
+    text-align: left;
+    transition:
+      background var(--fast),
+      color var(--fast);
+  }
+  .items button:hover,
+  .items button:focus-visible {
+    background: var(--n-3);
+    color: var(--n-8);
+    outline: none;
+  }
+  .items button.danger {
+    color: var(--danger);
+  }
+  .items button.danger:hover,
+  .items button.danger:focus-visible {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+</style>
