@@ -1,0 +1,42 @@
+[package]
+name = "friendzz-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Núcleo P2P de friendzz: identidad, red, sincronización y almacenamiento"
+
+[dependencies]
+iroh = "1.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", features = ["use-std"] }
+blake3 = "1"
+data-encoding = "2"
+rand = "0.9"
+thiserror = "2"
+tracing = "0.1"
+ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
+ml-dsa = { version = "0.1", features = ["zeroize"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
+chacha20poly1305 = "0.11"
+zeroize = "1"
+cpal = { version = "0.18", optional = true }
+opus-pure = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# En Linux se habla con PulseAudio/PipeWire, que da los nombres reales de
+# micrófonos y altavoces; ALSA queda como alternativa.
+cpal = { version = "0.18", optional = true, features = ["pulseaudio"] }
+
+[features]
+default = ["audio"]
+# Micrófono y altavoces reales. Sin esto, la voz funciona pero en silencio.
+audio = ["dep:cpal"]
+
+[dev-dependencies]
+tracing-subscriber = "0.3"
+tempfile = "3"
+data-encoding = "2"
+tokio = { version = "1", features = ["full"] }

@@ -1,0 +1,494 @@
+//! Eventos firmados: la unidad que se guarda y se sincroniza entre nodos.
+
+use iroh::{PublicKey, SecretKey, Signature};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    crypto::{self, Key, PqSigner},
+    files::FileRef,
+};
+
+pub type Id32 = [u8; 32];
+pub type ChannelId = [u8; 16];
+/// Identificador de una época de cifrado: se deriva de su clave.
+pub type EpochId = [u8; 16];
+
+/// Canal implícito de una conversación directa.
+pub const DM_CHANNEL: ChannelId = [0; 16];
+
+pub const MAX_TEXT_CHARS: usize = 4000;
+pub const MAX_NAME_CHARS: usize = 64;
+
+const EVENT_DOMAIN: &[u8] = b"friendzz-event-v1";
+const PROFILE_DOMAIN: &[u8] = b"friendzz-profile-v1";
+const PROFILE_AVATAR_DOMAIN: &[u8] = b"friendzz-profile-v2";
+const PROFILE_STATUS_DOMAIN: &[u8] = b"friendzz-profile-v3";
+const PROFILE_PQ_DOMAIN: &[u8] = b"friendzz-profile-v4";
+
+/// Contenido de un evento. Las variantes nuevas se añaden siempre al final,
+/// justo antes de `Unknown`, y las que ya existen no cambian nunca: así una
+/// versión anterior sigue entendiendo todo lo que ya conocía.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Payload {
+    /// Primer evento del registro de un servidor; lo firma su dueño.
+    ServerCreate {
+        name: String,
+        nonce: [u8; 16],
+    },
+    ChannelCreate {
+        channel: ChannelId,
+        name: String,
+    },
+    MemberAdd {
+        member: Id32,
+    },
+    Message {
+        channel: ChannelId,
+        text: String,
+    },
+    /// Mensaje que cita a otro del mismo registro.
+    Reply {
+        channel: ChannelId,
+        text: String,
+        reply_to: Id32,
+    },
+    /// Sustituye el texto de un mensaje propio.
+    Edit {
+        target: Id32,
+        text: String,
+    },
+    /// Elimina un mensaje propio.
+    Delete {
+        target: Id32,
+    },
+    /// Pone (`on`) o quita una reacción a un mensaje.
+    React {
+        target: Id32,
+        emoji: String,
+        on: bool,
+    },
+    /// Cambia el nombre del servidor; solo su dueño.
+    ServerRename {
+        name: String,
+    },
+    /// Pone o quita el icono del servidor; solo su dueño.
+    ServerIcon {
+        icon: Option<Id32>,
+    },
+    /// Contenido (mensaje, respuesta, edición, borrado o reacción) cifrado
+    /// con la clave de una época de su autor. Solo los miembros del registro
+    /// reciben esa clave.
+    Sealed {
+        epoch: EpochId,
+        data: Vec<u8>,
+    },
+    /// Mensaje con un archivo adjunto; el texto puede ir vacío.
+    File {
+        channel: ChannelId,
+        text: String,
+        reply_to: Option<Id32>,
+        file: FileRef,
+    },
+    /// Crea un canal de voz; solo el dueño del servidor.
+    VoiceChannelCreate {
+        channel: ChannelId,
+        name: String,
+    },
+    /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
+    /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
+    /// llegó y se vuelve a intentar al actualizar.
+    #[serde(skip)]
+    Unknown,
+}
+
+impl Payload {
+    /// Variantes de mensajería, las que viajan cifradas dentro de `Sealed`.
+    pub fn is_content(&self) -> bool {
+        matches!(
+            self,
+            Payload::Message { .. }
+                | Payload::Reply { .. }
+                | Payload::Edit { .. }
+                | Payload::Delete { .. }
+                | Payload::React { .. }
+                | Payload::File { .. }
+        )
+    }
+}
+
+pub fn epoch_id(key: &Key) -> EpochId {
+    let hash = crypto::derive("friendzz época v1", key);
+    hash[..16].try_into().expect("16 bytes")
+}
+
+/// Datos que atan un contenido cifrado a su sitio exacto en el registro.
+fn seal_aad(log: &Id32, author: &Id32, seq: u64) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(72);
+    aad.extend_from_slice(log);
+    aad.extend_from_slice(author);
+    aad.extend_from_slice(&seq.to_le_bytes());
+    aad
+}
+
+pub fn seal_payload(key: &Key, log: &Id32, author: &Id32, seq: u64, payload: &Payload) -> Payload {
+    let plain = postcard::to_stdvec(payload).expect("serializar contenido");
+    Payload::Sealed {
+        epoch: epoch_id(key),
+        data: crypto::seal(key, &seal_aad(log, author, seq), &plain),
+    }
+}
+
+/// Descifra un contenido. Devuelve `None` si la clave no corresponde, si se
+/// alteró o si dentro no hay un evento de mensajería, y `Payload::Unknown`
+/// si lo que hay dentro es de una versión más nueva.
+pub fn open_payload(
+    key: &Key,
+    log: &Id32,
+    author: &Id32,
+    seq: u64,
+    data: &[u8],
+) -> Option<Payload> {
+    let plain = crypto::open(key, &seal_aad(log, author, seq), data)?;
+    match postcard::from_bytes::<Payload>(&plain) {
+        Ok(payload) => payload.is_content().then_some(payload),
+        Err(_) => Some(Payload::Unknown),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventBody {
+    pub log: Id32,
+    pub author: Id32,
+    /// Numeración por autor dentro del registro, empezando en 1 y sin huecos.
+    pub seq: u64,
+    /// Milisegundos Unix según el reloj del autor.
+    pub ts: u64,
+    pub payload: Payload,
+}
+
+/// Cabecera de un evento: lo que precede al contenido.
+#[derive(Deserialize)]
+struct EventHeader {
+    log: Id32,
+    author: Id32,
+    seq: u64,
+    ts: u64,
+}
+
+/// Decodifica un evento. Si la cabecera se entiende pero el contenido no,
+/// es de una versión más nueva: se acepta con contenido desconocido para
+/// que la numeración de su autor siga avanzando.
+pub fn decode_body(bytes: &[u8]) -> Option<EventBody> {
+    if let Ok(body) = postcard::from_bytes::<EventBody>(bytes) {
+        return Some(body);
+    }
+    let (head, rest) = postcard::take_from_bytes::<EventHeader>(bytes).ok()?;
+    (!rest.is_empty()).then_some(EventBody {
+        log: head.log,
+        author: head.author,
+        seq: head.seq,
+        ts: head.ts,
+        payload: Payload::Unknown,
+    })
+}
+
+/// Forma en que un evento viaja por la red y se guarda en disco.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedEvent {
+    pub body: Vec<u8>,
+    /// Firma Ed25519.
+    pub sig: Vec<u8>,
+    /// Firma ML-DSA-65 del mismo contenido.
+    pub pq_sig: Vec<u8>,
+}
+
+/// Evento con la firma ya comprobada.
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub id: Id32,
+    pub body: EventBody,
+    pub raw: SignedEvent,
+}
+
+impl Event {
+    pub fn create(sk: &SecretKey, pq: &PqSigner, body: EventBody) -> Event {
+        let bytes = postcard::to_stdvec(&body).expect("serializar evento");
+        let signed = with_domain(EVENT_DOMAIN, &bytes);
+        Event {
+            id: *blake3::hash(&bytes).as_bytes(),
+            body,
+            raw: SignedEvent {
+                sig: sk.sign(&signed).to_bytes().to_vec(),
+                pq_sig: pq.sign(&signed),
+                body: bytes,
+            },
+        }
+    }
+
+    /// Firma unos bytes cualesquiera como si fueran un evento, para simular
+    /// en las pruebas lo que enviaría una versión más nueva.
+    #[cfg(test)]
+    pub fn sign_raw(sk: &SecretKey, pq: &PqSigner, body: Vec<u8>) -> SignedEvent {
+        let signed = with_domain(EVENT_DOMAIN, &body);
+        SignedEvent {
+            sig: sk.sign(&signed).to_bytes().to_vec(),
+            pq_sig: pq.sign(&signed),
+            body,
+        }
+    }
+
+    /// Decodifica y comprueba la firma Ed25519. Devuelve `None` si algo no
+    /// cuadra. La firma post-cuántica se comprueba aparte con `pq_ok`,
+    /// porque hace falta la clave que el autor publicó en su perfil.
+    pub fn verify(raw: SignedEvent) -> Option<Event> {
+        let body = decode_body(&raw.body)?;
+        check_sig(&body.author, EVENT_DOMAIN, &raw.body, &raw.sig)?;
+        Some(Event {
+            id: *blake3::hash(&raw.body).as_bytes(),
+            body,
+            raw,
+        })
+    }
+
+    pub fn pq_ok(&self, pq_key: &[u8]) -> bool {
+        crypto::pq_verify(
+            pq_key,
+            &with_domain(EVENT_DOMAIN, &self.raw.body),
+            &self.raw.pq_sig,
+        )
+    }
+}
+
+/// Firma post-cuántica para un evento propio que se guardó sin ella.
+pub fn pq_sign_event(pq: &PqSigner, body: &[u8]) -> Vec<u8> {
+    pq.sign(&with_domain(EVENT_DOMAIN, body))
+}
+
+/// Nombre y foto públicos de un usuario, firmados por él.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedProfile {
+    pub id: Id32,
+    pub name: String,
+    pub ts: u64,
+    /// Huella de la foto de perfil; la imagen viaja aparte.
+    pub avatar: Option<Id32>,
+    /// Estado elegido: uno de los `STATUS_*`.
+    pub status: u8,
+    /// Frase de estado opcional.
+    pub status_text: String,
+    /// Clave pública ML-DSA-65 con la que también firma sus eventos. Vacía
+    /// en perfiles creados antes de que existiera.
+    pub pq_key: Vec<u8>,
+    /// Firma Ed25519.
+    pub sig: Vec<u8>,
+    /// Firma ML-DSA-65, hecha con `pq_key`.
+    pub pq_sig: Vec<u8>,
+}
+
+impl SignedProfile {
+    pub fn create(
+        sk: &SecretKey,
+        pq: &PqSigner,
+        name: String,
+        avatar: Option<Id32>,
+        status: u8,
+        status_text: String,
+        ts: u64,
+    ) -> Self {
+        let mut profile = SignedProfile {
+            id: *sk.public().as_bytes(),
+            name,
+            ts,
+            avatar,
+            status,
+            status_text,
+            pq_key: pq.public().to_vec(),
+            sig: Vec::new(),
+            pq_sig: Vec::new(),
+        };
+        let (domain, bytes) = profile.signed_bytes();
+        let signed = with_domain(domain, &bytes);
+        profile.sig = sk.sign(&signed).to_bytes().to_vec();
+        profile.pq_sig = pq.sign(&signed);
+        profile
+    }
+
+    pub fn is_valid(&self) -> bool {
+        let (domain, bytes) = self.signed_bytes();
+        valid_name(&self.name)
+            && valid_status(self.status, &self.status_text)
+            && check_sig(&self.id, domain, &bytes, &self.sig).is_some()
+            && if self.pq_key.is_empty() {
+                self.pq_sig.is_empty()
+            } else {
+                crypto::pq_verify(&self.pq_key, &with_domain(domain, &bytes), &self.pq_sig)
+            }
+    }
+
+    /// Huella de la clave post-cuántica, la que se incluye en los códigos
+    /// de contacto para fijarla desde el primer momento.
+    pub fn pq_pin(&self) -> Option<Id32> {
+        (!self.pq_key.is_empty()).then(|| pq_pin(&self.pq_key))
+    }
+
+    /// Los perfiles que no usan lo más nuevo (foto, estado, clave
+    /// post-cuántica) se firman como antes de que existiera, para que los
+    /// ya guardados sigan siendo válidos.
+    fn signed_bytes(&self) -> (&'static [u8], Vec<u8>) {
+        let (id, name, ts) = (&self.id, &self.name, self.ts);
+        let bytes = |v: postcard::Result<Vec<u8>>| v.expect("serializar perfil");
+        if !self.pq_key.is_empty() {
+            (
+                PROFILE_PQ_DOMAIN,
+                bytes(postcard::to_stdvec(&(
+                    id,
+                    name,
+                    ts,
+                    &self.avatar,
+                    self.status,
+                    &self.status_text,
+                    &self.pq_key,
+                ))),
+            )
+        } else if self.status != STATUS_ONLINE || !self.status_text.is_empty() {
+            (
+                PROFILE_STATUS_DOMAIN,
+                bytes(postcard::to_stdvec(&(
+                    id,
+                    name,
+                    ts,
+                    &self.avatar,
+                    self.status,
+                    &self.status_text,
+                ))),
+            )
+        } else if let Some(avatar) = &self.avatar {
+            (
+                PROFILE_AVATAR_DOMAIN,
+                bytes(postcard::to_stdvec(&(id, name, ts, avatar))),
+            )
+        } else {
+            (PROFILE_DOMAIN, bytes(postcard::to_stdvec(&(id, name, ts))))
+        }
+    }
+}
+
+pub fn pq_pin(pq_key: &[u8]) -> Id32 {
+    crypto::derive("friendzz huella de clave post-cuántica v1", pq_key)
+}
+
+pub const STATUS_ONLINE: u8 = 0;
+pub const STATUS_AWAY: u8 = 1;
+pub const STATUS_DND: u8 = 2;
+/// Los demás me ven como desconectado.
+pub const STATUS_INVISIBLE: u8 = 3;
+pub const MAX_STATUS_CHARS: usize = 80;
+
+pub fn valid_status(status: u8, text: &str) -> bool {
+    status <= STATUS_INVISIBLE && text.trim() == text && text.chars().count() <= MAX_STATUS_CHARS
+}
+
+pub fn status_name(status: u8) -> &'static str {
+    match status {
+        STATUS_AWAY => "away",
+        STATUS_DND => "dnd",
+        STATUS_INVISIBLE => "invisible",
+        _ => "online",
+    }
+}
+
+pub fn parse_status(name: &str) -> Option<u8> {
+    (STATUS_ONLINE..=STATUS_INVISIBLE).find(|s| status_name(*s) == name)
+}
+
+/// Tamaño máximo de una foto de perfil o icono de servidor.
+pub const MAX_IMAGE_BYTES: usize = 128 * 1024;
+
+/// Tipo MIME de una imagen admitida (JPEG, PNG o WebP), según su cabecera.
+pub fn image_mime(data: &[u8]) -> Option<&'static str> {
+    if data.is_empty() || data.len() > MAX_IMAGE_BYTES {
+        None
+    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.len() > 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+pub fn blob_hash(data: &[u8]) -> Id32 {
+    *blake3::hash(data).as_bytes()
+}
+
+fn with_domain(domain: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(domain.len() + bytes.len());
+    v.extend_from_slice(domain);
+    v.extend_from_slice(bytes);
+    v
+}
+
+fn check_sig(author: &Id32, domain: &[u8], bytes: &[u8], sig: &[u8]) -> Option<()> {
+    let key = PublicKey::from_bytes(author).ok()?;
+    let sig: [u8; 64] = sig.try_into().ok()?;
+    key.verify(&with_domain(domain, bytes), &Signature::from_bytes(&sig))
+        .ok()
+}
+
+/// Identificador del registro de la conversación directa entre dos usuarios.
+pub fn dm_log_id(a: &Id32, b: &Id32) -> Id32 {
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    let mut h = blake3::Hasher::new();
+    h.update(b"friendzz-dm-v1");
+    h.update(lo);
+    h.update(hi);
+    *h.finalize().as_bytes()
+}
+
+/// Identificador de un servidor. Al derivarse del dueño, cualquiera puede
+/// comprobar quién lo creó a partir del primer evento.
+pub fn server_log_id(owner: &Id32, nonce: &[u8; 16]) -> Id32 {
+    let mut h = blake3::Hasher::new();
+    h.update(b"friendzz-server-v1");
+    h.update(owner);
+    h.update(nonce);
+    *h.finalize().as_bytes()
+}
+
+pub fn valid_name(name: &str) -> bool {
+    let n = name.trim();
+    !n.is_empty() && n == name && name.chars().count() <= MAX_NAME_CHARS
+}
+
+pub fn valid_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= MAX_TEXT_CHARS
+}
+
+pub fn valid_emoji(emoji: &str) -> bool {
+    !emoji.is_empty()
+        && emoji.len() <= 32
+        && !emoji
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c.is_ascii())
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(bytes)
+}
+
+pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
+    data_encoding::HEXLOWER
+        .decode(s.as_bytes())
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
