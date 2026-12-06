@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Archivo adjunto dentro de un mensaje: imagen, vídeo o tarjeta de archivo.
   import type { FileInfo } from '../lib/api';
   import { download, formatSize, save, transfers } from '../lib/files.svelte';
@@ -35,7 +36,7 @@
     if (saving) return;
     saving = true;
     try {
-      if (await save(file)) app.notify('Archivo guardado');
+      if (await save(file)) app.notify(t('Archivo guardado'));
     } catch (e) {
       app.notify(errorText(e), 'error');
     } finally {
@@ -54,23 +55,23 @@
 
   const status = $derived(
     downloading
-      ? `Descargando… ${percent} %`
+      ? t('Descargando… {percent} %', { percent })
       : failed
-        ? 'No disponible ahora: nadie conectado lo tiene'
+        ? t('No disponible ahora: nadie conectado lo tiene')
         : arriving
-          ? 'Llegará cuando haya alguien conectado que la tenga'
+          ? t('Llegará cuando haya alguien conectado que la tenga')
           : null,
   );
   const action = $derived(
     ready
       ? file.kind === 'image'
-        ? `Ver imagen ${file.name}`
+        ? t('Ver imagen {name}', { name: file.name })
         : file.kind === 'video'
-          ? `Reproducir ${file.name}`
-          : `Guardar ${file.name}`
+          ? t('Reproducir {name}', { name: file.name })
+          : t('Guardar {name}', { name: file.name })
       : downloading
-        ? `Descargando ${file.name}`
-        : `Descargar ${file.name} (${formatSize(file.size)})`,
+        ? t('Descargando {name}', { name: file.name })
+        : t('Descargar {name} ({size})', { name: file.name, size: formatSize(file.size) }),
   );
 </script>
 
@@ -102,7 +103,7 @@
           <span class="spinner"></span>
         {:else}
           <span class="badge"><Icon name="download" size={20} /></span>
-          <span>{failed ? 'Reintentar' : formatSize(file.size)}</span>
+          <span>{failed ? t('Reintentar') : formatSize(file.size)}</span>
         {/if}
       </span>
     {/if}
@@ -125,9 +126,9 @@
         {#if status}
           {status}
         {:else if saving}
-          Guardando…
+          {t('Guardando…')}
         {:else}
-          {formatSize(file.size)} · {ready ? 'Guardar como…' : 'Descargar'}
+          {formatSize(file.size)} · {ready ? t('Guardar como…') : t('Descargar')}
         {/if}
       </span>
     </span>

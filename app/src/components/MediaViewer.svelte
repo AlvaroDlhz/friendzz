@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Visor de una imagen o un vídeo ya descargado, con paso a los demás del
   // chat. Ocupa la ventana menos su barra, que sigue sirviendo para moverla.
   import { onMount } from 'svelte';
@@ -68,9 +69,9 @@
   function onMediaError() {
     if (retry) retry();
     else if (file.kind === 'video') {
-      error = 'este equipo no puede reproducir ese formato. Guárdalo para verlo con otro programa.';
+      error = t('este equipo no puede reproducir ese formato. Guárdalo para verlo con otro programa.');
     } else {
-      error = 'el archivo no se pudo leer.';
+      error = t('el archivo no se pudo leer.');
     }
   }
 
@@ -117,7 +118,7 @@
     if (saving) return;
     saving = true;
     try {
-      if (await save(file)) app.notify('Archivo guardado');
+      if (await save(file)) app.notify(t('Archivo guardado'));
     } catch (e) {
       app.notify(errorText(e), 'error');
     } finally {
@@ -145,20 +146,20 @@
     <span class="name">{file.name}</span>
     <span class="size">
       {formatSize(file.size)}{files.length > 1 && index >= 0
-        ? ` · ${index + 1} de ${files.length}`
+        ? ` · ${t('{n} de {total}', { n: index + 1, total: files.length })}`
         : ''}
     </span>
     <button class="btn quiet" onclick={saveAs} disabled={saving}>
       <Icon name="download" size={16} />
-      {saving ? 'Guardando…' : 'Guardar como…'}
+      {saving ? t('Guardando…') : t('Guardar como…')}
     </button>
-    <button class="icon-btn" onclick={onclose} title="Cerrar (Esc)" aria-label="Cerrar">
+    <button class="icon-btn" onclick={onclose} title={t('Cerrar (Esc)')} aria-label={t('Cerrar')}>
       <Icon name="x" />
     </button>
   </header>
   <div class="stage">
     {#if error}
-      <p class="error media">No se pudo abrir: {error}</p>
+      <p class="error media">{t('No se pudo abrir: {reason}', { reason: error })}</p>
     {:else}
       {#if !loaded}<span class="spinner"></span>{/if}
       {#if url && file.kind === 'video'}
@@ -192,8 +193,8 @@
         class="nav prev"
         onclick={() => go(prev)}
         disabled={!prev}
-        title="Anterior (←)"
-        aria-label="Anterior"
+        title={t('Anterior (←)')}
+        aria-label={t('Anterior')}
       >
         <Icon name="chevronLeft" size={22} />
       </button>
@@ -201,8 +202,8 @@
         class="nav next"
         onclick={() => go(next)}
         disabled={!next}
-        title="Siguiente (→)"
-        aria-label="Siguiente"
+        title={t('Siguiente (→)')}
+        aria-label={t('Siguiente')}
       >
         <Icon name="chevronRight" size={22} />
       </button>

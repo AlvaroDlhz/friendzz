@@ -1,5 +1,6 @@
 // Archivos adjuntos: prepararlos para enviar, leerlos del nodo y guardarlos.
 
+import { i18n, t } from './i18n.svelte';
 import { invoke } from '@tauri-apps/api/core';
 import { call, inTauri, type FileInfo } from './api';
 
@@ -53,7 +54,8 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   const mb = bytes / (1024 * 1024);
-  return `${mb < 10 ? mb.toFixed(1).replace('.', ',') : Math.round(mb)} MB`;
+  const digits = mb < 10 ? 1 : 0;
+  return `${mb.toLocaleString(i18n.locale, { minimumFractionDigits: digits, maximumFractionDigits: digits })} MB`;
 }
 
 // ── Estado de las descargas ───────────────────────────────────────────
@@ -146,9 +148,9 @@ interface Thumb {
 
 /** Por qué no se puede enviar un archivo, o `null` si se puede. */
 export function rejection(file: File): string | null {
-  if (file.size === 0) return 'Ese archivo está vacío.';
+  if (file.size === 0) return t('Ese archivo está vacío.');
   if (file.size > MAX_FILE_BYTES) {
-    return `Ese archivo ocupa ${formatSize(file.size)}; el máximo es 100 MB.`;
+    return t('Ese archivo ocupa {size}; el máximo es 100 MB.', { size: formatSize(file.size) });
   }
   return null;
 }

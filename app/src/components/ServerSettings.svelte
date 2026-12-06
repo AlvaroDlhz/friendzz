@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { compare, dateFormat, t, tn } from '../lib/i18n.svelte';
   // Ajustes de un servidor, por secciones. Lo general y los miembros son
   // cosa de su dueño; canales e invitaciones, también de los
   // administradores; lo de «Para ti» es de cada miembro.
@@ -11,17 +12,18 @@
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import PhotoPicker from './PhotoPicker.svelte';
+  import Rich from './Rich.svelte';
 
   let { server, onclose }: { server: Server; onclose: () => void } = $props();
 
   /** Canales e invitaciones: el dueño y los administradores. */
   const manages = $derived(server.isOwner || server.isAdmin);
   const sections = $derived<{ id: ServerSection; label: string }[]>([
-    { id: 'general', label: 'General' },
-    ...(manages ? [{ id: 'channels' as const, label: 'Canales' }] : []),
-    ...(server.isOwner ? [{ id: 'members' as const, label: 'Miembros' }] : []),
-    { id: 'invites', label: 'Invitaciones' },
-    { id: 'you', label: 'Para ti' },
+    { id: 'general', label: t('General') },
+    ...(manages ? [{ id: 'channels' as const, label: t('Canales') }] : []),
+    ...(server.isOwner ? [{ id: 'members' as const, label: t('Miembros') }] : []),
+    { id: 'invites', label: t('Invitaciones') },
+    { id: 'you', label: t('Para ti') },
   ]);
   /** La sección pedida, o General si esa ya no me corresponde. */
   const section = $derived(
@@ -66,7 +68,7 @@
       }
       name = name.trim();
       description = description.trim();
-    }, 'Cambios guardados');
+    }, t('Cambios guardados'));
   }
 
   // ── Canales ───────────────────────────────────────────────────────────
@@ -103,7 +105,7 @@
   function remove(channel: Channel) {
     void run(
       () => call('deleteChannel', { server: server.id, channel: channel.id }),
-      `Canal «${channel.name}» eliminado`,
+      t('Canal «{name}» eliminado', { name: channel.name }),
     ).then(() => (deleting = null));
   }
 
@@ -127,35 +129,35 @@
     const rank = (m: Member) => (m.isOwner ? 0 : m.isAdmin ? 1 : 2);
     return app.members
       .filter((m) => !q || fold(m.name).includes(q))
-      .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, 'es'));
+      .sort((a, b) => rank(a) - rank(b) || compare(a.name, b.name));
   });
 
   function setAdmin(member: Member) {
     void run(
       () => call('setAdmin', { server: server.id, id: member.id, on: !member.isAdmin }),
       member.isAdmin
-        ? `${member.name} ya no administra el servidor`
-        : `${member.name} ahora administra el servidor`,
+        ? t('{name} ya no administra el servidor', { name: member.name })
+        : t('{name} ahora administra el servidor', { name: member.name }),
     );
   }
 
   function expel(member: Member) {
     void run(
       () => call('expelMember', { server: server.id, id: member.id }),
-      `Has expulsado a ${member.name}`,
+      t('Has expulsado a {name}', { name: member.name }),
     ).then(() => (expelling = null));
   }
 
   // ── Invitaciones ──────────────────────────────────────────────────────
 
   const HOUR = 3600;
-  const lifetimes = [
-    { label: '30 minutos', secs: HOUR / 2 },
-    { label: '1 hora', secs: HOUR },
-    { label: '1 día', secs: 24 * HOUR },
-    { label: '7 días', secs: 7 * 24 * HOUR },
-    { label: 'Nunca', secs: 0 },
-  ];
+  const lifetimes = $derived([
+    { label: tn(30, '{n} minuto', '{n} minutos'), secs: HOUR / 2 },
+    { label: tn(1, '{n} hora', '{n} horas'), secs: HOUR },
+    { label: tn(1, '{n} día', '{n} días'), secs: 24 * HOUR },
+    { label: tn(7, '{n} día', '{n} días'), secs: 7 * 24 * HOUR },
+    { label: t('Nunca'), secs: 0 },
+  ]);
   const limits = [1, 5, 10, 25, 0];
 
   let invites = $state<Invite[] | null>(null);
@@ -192,7 +194,7 @@
     void run(async () => {
       await call('revokeInvite', { server: server.id, id: invite.id });
       await loadInvites();
-    }, 'Invitación anulada: ese código ya no sirve');
+    }, t('Invitación anulada: ese código ya no sirve'));
   }
 
   async function copyCode(invite: Invite) {
@@ -200,7 +202,7 @@
       copied = invite.id;
       setTimeout(() => copied === invite.id && (copied = null), 1800);
     } else {
-      app.notify('No se pudo copiar el código.', 'error');
+      app.notify(t('No se pudo copiar el código.'), 'error');
     }
   }
 
@@ -210,26 +212,29 @@
 
   /** «Caduca en 6 días», con la unidad más grande que quepa. */
   function expiry(invite: Invite): string {
-    if (invite.expires === null) return 'No caduca';
+    if (invite.expires === null) return t('No caduca');
     const mins = Math.max(1, Math.round((invite.expires - Date.now()) / 60000));
-    const say = (n: number, one: string, many: string) => `Caduca en ${n} ${n === 1 ? one : many}`;
-    if (mins < 60) return say(mins, 'minuto', 'minutos');
-    if (mins < 48 * 60) return say(Math.round(mins / 60), 'hora', 'horas');
-    return say(Math.round(mins / (24 * 60)), 'día', 'días');
+    if (mins < 60) return tn(mins, 'Caduca en {n} minuto', 'Caduca en {n} minutos');
+    if (mins < 48 * 60) {
+      return tn(Math.round(mins / 60), 'Caduca en {n} hora', 'Caduca en {n} horas');
+    }
+    return tn(Math.round(mins / (24 * 60)), 'Caduca en {n} día', 'Caduca en {n} días');
   }
 
   function created(invite: Invite): string {
-    return new Date(invite.created).toLocaleString('es', {
+    return dateFormat({
       day: 'numeric',
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }).format(invite.created);
   }
 
   function usage(invite: Invite): string {
-    if (invite.maxUses !== null) return `${invite.uses} de ${invite.maxUses} usos`;
-    return invite.uses === 1 ? '1 uso' : `${invite.uses} usos`;
+    if (invite.maxUses !== null) {
+      return tn(invite.maxUses, '{used} de {n} uso', '{used} de {n} usos', { used: invite.uses });
+    }
+    return tn(invite.uses, '{n} uso', '{n} usos');
   }
 
   // ── Para ti ───────────────────────────────────────────────────────────
@@ -242,13 +247,13 @@
 
   function leave() {
     const left = server.name;
-    void run(() => call('leaveServer', { server: server.id }), `Has salido de «${left}»`);
+    void run(() => call('leaveServer', { server: server.id }), t('Has salido de «{name}»', { name: left }));
   }
 </script>
 
-<Modal title="Ajustes del servidor" {onclose} wide>
+<Modal title={t('Ajustes del servidor')} {onclose} wide>
   <div class="layout">
-    <div class="nav" role="tablist" aria-label="Secciones" aria-orientation="vertical">
+    <div class="nav" role="tablist" aria-label={t('Secciones')} aria-orientation="vertical">
       {#each sections as s (s.id)}
         <button
           role="tab"
@@ -264,7 +269,7 @@
       {#if section === 'general'}
         {#if server.isOwner}
           <PhotoPicker
-            label="Icono del servidor"
+            label={t('Icono del servidor')}
             id={server.id}
             name={server.name}
             image={server.icon}
@@ -272,7 +277,7 @@
           />
           <form onsubmit={saveGeneral}>
             <div class="field">
-              <label for="server-name">Nombre</label>
+              <label for="server-name">{t('Nombre')}</label>
               <input
                 id="server-name"
                 class="input"
@@ -282,19 +287,22 @@
               />
             </div>
             <div class="field">
-              <label for="server-about">Descripción</label>
+              <label for="server-about">{t('Descripción')}</label>
               <input
                 id="server-about"
                 class="input"
                 bind:value={description}
                 maxlength="200"
                 autocomplete="off"
-                placeholder="De qué va este servidor (opcional)"
+                placeholder={t('De qué va este servidor (opcional)')}
               />
-              <p class="hint">La ve todo el que esté en el servidor. {description.length}/200</p>
+              <p class="hint">
+                {t('La ve todo el que esté en el servidor.')}
+                {description.length}/200
+              </p>
             </div>
             <button class="btn primary" type="submit" disabled={!name.trim() || !changed || busy}>
-              Guardar cambios
+              {t('Guardar cambios')}
             </button>
           </form>
         {:else}
@@ -308,10 +316,12 @@
             </span>
             <div class="about-text">
               <strong>{server.name}</strong>
-              <span>{server.description || 'Sin descripción.'}</span>
+              <span>{server.description || t('Sin descripción.')}</span>
             </div>
           </div>
-          <p class="hint">Solo quien creó el servidor puede cambiar su nombre, icono y descripción.</p>
+          <p class="hint">
+            {t('Solo quien creó el servidor puede cambiar su nombre, icono y descripción.')}
+          </p>
         {/if}
       {:else if section === 'channels'}
         <ul class="channels">
@@ -326,7 +336,7 @@
                     bind:value={renaming.name}
                     maxlength="64"
                     autocomplete="off"
-                    aria-label="Nombre del canal"
+                    aria-label={t('Nombre del canal')}
                     autofocus
                     onkeydown={(e) => {
                       if (e.key === 'Escape') {
@@ -337,21 +347,24 @@
                     }}
                   />
                   <button class="btn primary" type="submit" disabled={busy || !renaming.name.trim()}>
-                    Guardar
+                    {t('Guardar')}
                   </button>
                   <button class="btn quiet" type="button" onclick={() => (renaming = null)}>
-                    Cancelar
+                    {t('Cancelar')}
                   </button>
                 </form>
               {:else if deleting === channel.id}
                 <span class="confirm">
-                  ¿Eliminar <strong>{channel.name}</strong>{channel.kind === 'text'
-                    ? ' y todos sus mensajes'
-                    : ''}? Es para todos y no se puede deshacer.
+                  <Rich
+                    text={channel.kind === 'text'
+                      ? t('¿Eliminar {name} y todos sus mensajes? Es para todos y no se puede deshacer.')
+                      : t('¿Eliminar {name}? Es para todos y no se puede deshacer.')}
+                    values={{ name: channel.name }}
+                  />
                 </span>
-                <button class="btn quiet" onclick={() => (deleting = null)}>No</button>
+                <button class="btn quiet" onclick={() => (deleting = null)}>{t('No')}</button>
                 <button class="btn danger" onclick={() => remove(channel)} disabled={busy}>
-                  Sí, eliminar
+                  {t('Sí, eliminar')}
                 </button>
               {:else}
                 <span class="glyph">
@@ -362,8 +375,8 @@
                   class="icon-btn"
                   onclick={() => move(i, -1)}
                   disabled={busy || i === 0}
-                  title="Subir"
-                  aria-label="Subir {channel.name}"
+                  title={t('Subir')}
+                  aria-label={t('Subir {name}', { name: channel.name })}
                 >
                   <Icon name="chevronUp" size={16} />
                 </button>
@@ -371,8 +384,8 @@
                   class="icon-btn"
                   onclick={() => move(i, 1)}
                   disabled={busy || i === app.channels.length - 1}
-                  title="Bajar"
-                  aria-label="Bajar {channel.name}"
+                  title={t('Bajar')}
+                  aria-label={t('Bajar {name}', { name: channel.name })}
                 >
                   <Icon name="chevronDown" size={16} />
                 </button>
@@ -383,8 +396,8 @@
                     renaming = { id: channel.id, name: channel.name };
                   }}
                   disabled={busy}
-                  title="Cambiar el nombre"
-                  aria-label="Cambiar el nombre de {channel.name}"
+                  title={t('Cambiar el nombre')}
+                  aria-label={t('Cambiar el nombre de {name}', { name: channel.name })}
                 >
                   <Icon name="pencil" size={16} />
                 </button>
@@ -395,8 +408,8 @@
                     deleting = channel.id;
                   }}
                   disabled={busy || last}
-                  title={last ? 'El servidor necesita al menos un canal de texto' : 'Eliminar'}
-                  aria-label="Eliminar {channel.name}"
+                  title={last ? t('El servidor necesita al menos un canal de texto') : t('Eliminar')}
+                  aria-label={t('Eliminar {name}', { name: channel.name })}
                 >
                   <Icon name="trash" size={16} />
                 </button>
@@ -410,24 +423,24 @@
             bind:value={newName}
             maxlength="64"
             autocomplete="off"
-            placeholder="Canal nuevo"
-            aria-label="Nombre del canal nuevo"
+            placeholder={t('Canal nuevo')}
+            aria-label={t('Nombre del canal nuevo')}
           />
-          <select class="input kind" bind:value={newKind} aria-label="Tipo de canal">
-            <option value="text">Texto</option>
-            <option value="voice">Voz</option>
+          <select class="input kind" bind:value={newKind} aria-label={t('Tipo de canal')}>
+            <option value="text">{t('Texto')}</option>
+            <option value="voice">{t('Voz')}</option>
           </select>
-          <button class="btn quiet" type="submit" disabled={busy || !newName.trim()}>Crear</button>
+          <button class="btn quiet" type="submit" disabled={busy || !newName.trim()}>{t('Crear')}</button>
         </form>
-        <p class="hint">El orden y los nombres cambian para todos los miembros.</p>
+        <p class="hint">{t('El orden y los nombres cambian para todos los miembros.')}</p>
       {:else if section === 'members'}
         <label class="search">
           <Icon name="search" size={16} />
           <input
             type="text"
             bind:value={memberQuery}
-            placeholder="Buscar miembro"
-            aria-label="Buscar miembro"
+            placeholder={t('Buscar miembro')}
+            aria-label={t('Buscar miembro')}
             spellcheck="false"
             autocomplete="off"
           />
@@ -437,31 +450,35 @@
             <li>
               {#if expelling === member.id}
                 <span class="confirm">
-                  ¿Expulsar a <strong>{member.name}</strong>? Deja de ver el servidor. Podrá volver
-                  si alguien le da otra invitación.
+                  <Rich
+                    text={t(
+                      '¿Expulsar a {name}? Deja de ver el servidor. Podrá volver si alguien le da otra invitación.',
+                    )}
+                    values={{ name: member.name }}
+                  />
                 </span>
-                <button class="btn quiet" onclick={() => (expelling = null)}>No</button>
+                <button class="btn quiet" onclick={() => (expelling = null)}>{t('No')}</button>
                 <button class="btn danger" onclick={() => expel(member)} disabled={busy}>
-                  Sí, expulsar
+                  {t('Sí, expulsar')}
                 </button>
               {:else}
                 <Avatar id={member.id} name={member.name} size={28} status={member.status} />
-                <span class="channel-name">{member.name}{member.isMe ? ' (tú)' : ''}</span>
+                <span class="channel-name">{member.name}{member.isMe ? ` ${t('(tú)')}` : ''}</span>
                 {#if member.isOwner}
-                  <span class="role"><Icon name="crown" size={14} /> Dueño</span>
+                  <span class="role"><Icon name="crown" size={14} /> {t('Dueño')}</span>
                 {:else}
                   {#if member.isAdmin}
-                    <span class="role"><Icon name="shield" size={14} /> Admin</span>
+                    <span class="role"><Icon name="shield" size={14} /> {t('Admin')}</span>
                   {/if}
                   <button class="btn quiet small" onclick={() => setAdmin(member)} disabled={busy}>
-                    {member.isAdmin ? 'Quitar admin' : 'Hacer admin'}
+                    {member.isAdmin ? t('Quitar admin') : t('Hacer admin')}
                   </button>
                   <button
                     class="icon-btn danger"
                     onclick={() => (expelling = member.id)}
                     disabled={busy}
-                    title="Expulsar"
-                    aria-label="Expulsar a {member.name}"
+                    title={t('Expulsar')}
+                    aria-label={t('Expulsar a {name}', { name: member.name })}
                   >
                     <Icon name="userMinus" size={16} />
                   </button>
@@ -469,12 +486,13 @@
               {/if}
             </li>
           {:else}
-            <li class="none">Nadie se llama así.</li>
+            <li class="none">{t('Nadie se llama así.')}</li>
           {/each}
         </ul>
         <p class="hint">
-          Los administradores pueden crear, ordenar y eliminar canales, y decidir quién invita.
-          Solo tú puedes expulsar y nombrar administradores.
+          {t(
+            'Los administradores pueden crear, ordenar y eliminar canales, y decidir quién invita. Solo tú puedes expulsar y nombrar administradores.',
+          )}
         </p>
       {:else if section === 'invites'}
         {#if manages}
@@ -486,9 +504,9 @@
             onclick={toggleInvitesOpen}
           >
             <span class="switch-text">
-              <span class="switch-title">Solo el dueño y los administradores invitan</span>
+              <span class="switch-title">{t('Solo el dueño y los administradores invitan')}</span>
               <span class="switch-hint">
-                Si lo activas, las invitaciones del resto de miembros dejan de servir.
+                {t('Si lo activas, las invitaciones del resto de miembros dejan de servir.')}
               </span>
             </span>
             <span class="switch" class:on={!server.invitesOpen} aria-hidden="true"></span>
@@ -497,7 +515,7 @@
         {#if server.canInvite}
           <form class="inline new" onsubmit={createInvite}>
             <label class="pick">
-              <span>Caduca</span>
+              <span>{t('Caduca')}</span>
               <select class="input" bind:value={lifetime}>
                 {#each lifetimes as l (l.secs)}
                   <option value={l.secs}>{l.label}</option>
@@ -505,20 +523,20 @@
               </select>
             </label>
             <label class="pick">
-              <span>Usos</span>
+              <span>{t('Usos')}</span>
               <select class="input" bind:value={limit}>
                 {#each limits as n (n)}
-                  <option value={n}>{n || 'Sin límite'}</option>
+                  <option value={n}>{n || t('Sin límite')}</option>
                 {/each}
               </select>
             </label>
-            <button class="btn primary" type="submit" disabled={busy}>Crear invitación</button>
+            <button class="btn primary" type="submit" disabled={busy}>{t('Crear invitación')}</button>
           </form>
           {#if invites === null}
-            <p class="hint"><span class="spinner"></span> Cargando…</p>
+            <p class="hint"><span class="spinner"></span> {t('Cargando…')}</p>
           {:else if invites.length === 0}
             <p class="empty">
-              No tienes invitaciones activas. Crea una y envíale el código a quien quieras invitar.
+              {t('No tienes invitaciones activas. Crea una y envíale el código a quien quieras invitar.')}
             </p>
           {:else}
             <ul class="rows">
@@ -527,19 +545,19 @@
                   <span class="invite">
                     <span class="terms">{expiry(invite)} · {usage(invite)}</span>
                     {#if invite.created}
-                      <span class="meta">Creada el {created(invite)}</span>
+                      <span class="meta">{t('Creada el {date}', { date: created(invite) })}</span>
                     {/if}
                   </span>
                   <button class="btn quiet small" onclick={() => copyCode(invite)}>
                     <Icon name={copied === invite.id ? 'check' : 'copy'} size={14} />
-                    {copied === invite.id ? 'Copiado' : 'Copiar'}
+                    {copied === invite.id ? t('Copiado') : t('Copiar')}
                   </button>
                   <button
                     class="icon-btn danger"
                     onclick={() => revoke(invite)}
                     disabled={busy}
-                    title="Anular"
-                    aria-label="Anular la invitación"
+                    title={t('Anular')}
+                    aria-label={t('Anular la invitación')}
                   >
                     <Icon name="trash" size={16} />
                   </button>
@@ -548,11 +566,12 @@
             </ul>
           {/if}
           <p class="hint">
-            Aquí solo ves las tuyas. La entrada pasa por tu equipo: tienes que tener la app abierta
-            cuando alguien use el código.
+            {t(
+              'Aquí solo ves las tuyas. La entrada pasa por tu equipo: tienes que tener la app abierta cuando alguien use el código.',
+            )}
           </p>
         {:else}
-          <p class="empty">En este servidor solo invitan el dueño y los administradores.</p>
+          <p class="empty">{t('En este servidor solo invitan el dueño y los administradores.')}</p>
         {/if}
       {:else}
         <button
@@ -563,10 +582,11 @@
           onclick={toggleMuted}
         >
           <span class="switch-text">
-            <span class="switch-title">Silenciar este servidor</span>
+            <span class="switch-title">{t('Silenciar este servidor')}</span>
             <span class="switch-hint">
-              No se marca como pendiente en la barra de servidores cuando hay mensajes nuevos.
-              Dentro del servidor sigues viendo qué canales tienen novedades.
+              {t(
+                'No se marca como pendiente en la barra de servidores cuando hay mensajes nuevos. Dentro del servidor sigues viendo qué canales tienen novedades.',
+              )}
             </span>
           </span>
           <span class="switch" class:on={server.muted} aria-hidden="true"></span>
@@ -574,22 +594,22 @@
 
         <div class="leave">
           <div class="leave-text">
-            <strong>Salir del servidor</strong>
+            <strong>{t('Salir del servidor')}</strong>
             {#if server.isOwner}
-              <span>El servidor es tuyo: no puedes salir de él.</span>
+              <span>{t('El servidor es tuyo: no puedes salir de él.')}</span>
             {:else}
               <span>
-                Dejas de verlo y de recibir lo suyo. Para volver necesitarás otra invitación.
+                {t('Dejas de verlo y de recibir lo suyo. Para volver necesitarás otra invitación.')}
               </span>
             {/if}
           </div>
           {#if !server.isOwner}
             {#if leaving}
-              <button class="btn quiet" onclick={() => (leaving = false)}>No</button>
-              <button class="btn danger" onclick={leave} disabled={busy}>Sí, salir</button>
+              <button class="btn quiet" onclick={() => (leaving = false)}>{t('No')}</button>
+              <button class="btn danger" onclick={leave} disabled={busy}>{t('Sí, salir')}</button>
             {:else}
               <button class="btn quiet out" onclick={() => (leaving = true)}>
-                <Icon name="logOut" size={16} /> Salir
+                <Icon name="logOut" size={16} /> {t('Salir')}
               </button>
             {/if}
           {/if}

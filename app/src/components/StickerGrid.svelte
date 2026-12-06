@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Pestaña de stickers: mis packs y los guardados, y crear o cambiar los míos.
   import { onDestroy } from 'svelte';
   import { call, type StickerInfo, type StickerPack } from '../lib/api';
@@ -78,7 +79,7 @@
       const why = stickerRejection(file);
       if (why) problem ??= why;
       else if (good.length < room) good.push(file);
-      else problem ??= `En un pack caben ${MAX_PACK_STICKERS} stickers como mucho.`;
+      else problem ??= t('En un pack caben {max} stickers como mucho.', { max: MAX_PACK_STICKERS });
     }
     if (problem) app.notify(problem, 'error');
     return good;
@@ -92,7 +93,7 @@
       const pack = stickers.has(editing.pack);
       if (!pack) return;
       const files = accepted(MAX_PACK_STICKERS - pack.stickers.length);
-      if (files.length > 0) await change('Añadiendo…', { add: files });
+      if (files.length > 0) await change(t('Añadiendo…'), { add: files });
     }
   }
 
@@ -116,15 +117,15 @@
   async function create() {
     if (!creating || busy) return;
     const { name, images } = creating;
-    busy = `Creando… 0 de ${images.length}`;
+    busy = t('Creando… {done} de {total}', { done: 0, total: images.length });
     try {
       const pack = await stickers.create(
         name.trim(),
         images.map((d) => d.file),
-        (done) => (busy = `Creando… ${done} de ${images.length}`),
+        (done) => (busy = t('Creando… {done} de {total}', { done, total: images.length })),
       );
       cancelCreating();
-      app.notify(`Pack «${name.trim()}» creado`);
+      app.notify(t('Pack «{name}» creado', { name: name.trim() }));
       requestAnimationFrame(() => jump(pack));
     } catch (e) {
       // Si se creó a medias, se enseña lo que haya.
@@ -156,17 +157,21 @@
     if (!editing || busy) return;
     const pack = stickers.has(editing.pack);
     const name = editing.name.trim();
-    if (pack && name && name !== pack.name) await change('Guardando…', { name });
+    if (pack && name && name !== pack.name) await change(t('Guardando…'), { name });
     editing = null;
   }
 
   async function removePack(pack: StickerPack) {
     if (busy) return;
-    busy = 'Quitando…';
+    busy = t('Quitando…');
     try {
       await stickers.remove(pack.id);
       editing = null;
-      app.notify(pack.mine ? `Pack «${pack.name}» eliminado` : `«${pack.name}» ya no está en tus stickers`);
+      app.notify(
+        pack.mine
+          ? t('Pack «{name}» eliminado', { name: pack.name })
+          : t('«{name}» ya no está en tus stickers', { name: pack.name }),
+      );
     } catch (e) {
       app.notify(errorText(e), 'error');
     } finally {
@@ -198,7 +203,7 @@
       void create();
     }}
   >
-    <label class="label" for="pack-name">Pack nuevo</label>
+    <label class="label" for="pack-name">{t('Pack nuevo')}</label>
     <!-- svelte-ignore a11y_autofocus -->
     <input
       id="pack-name"
@@ -206,7 +211,7 @@
       type="text"
       bind:value={creating.name}
       maxlength="40"
-      placeholder="Nombre del pack"
+      placeholder={t('Nombre del pack')}
       autocomplete="off"
       disabled={!!busy}
     />
@@ -220,8 +225,8 @@
               class="drop"
               onclick={() => dropDraft(draft)}
               disabled={!!busy}
-              title="Quitar"
-              aria-label="Quitar {stickerName(draft.file.name)}"
+              title={t('Quitar')}
+              aria-label={t('Quitar {name}', { name: stickerName(draft.file.name) })}
             >
               <Icon name="x" size={12} />
             </button>
@@ -233,46 +238,49 @@
             class="cell add"
             onclick={choose}
             disabled={!!busy}
-            title="Añadir imágenes"
-            aria-label="Añadir imágenes"
+            title={t('Añadir imágenes')}
+            aria-label={t('Añadir imágenes')}
           >
             <Icon name="plus" size={22} />
           </button>
         {/if}
       </div>
-      <p class="hint">Imágenes PNG, WebP, GIF o JPEG de 2 MB como mucho. Las animadas se mueven.</p>
+      <p class="hint">
+        {t('Imágenes PNG, WebP, GIF o JPEG de 2 MB como mucho. Las animadas se mueven.')}
+      </p>
     </div>
     <div class="actions">
       {#if busy}<span class="busy" role="status">{busy}</span>{/if}
       <button type="button" class="btn quiet" onclick={cancelCreating} disabled={!!busy}>
-        Cancelar
+        {t('Cancelar')}
       </button>
       <button
         type="submit"
         class="btn primary"
         disabled={!!busy || !creating.name.trim() || creating.images.length === 0}
       >
-        Crear pack
+        {t('Crear pack')}
       </button>
     </div>
   </form>
 {:else if failedLoad && !stickers.loaded}
-  <p class="state">No se pudieron cargar los stickers.</p>
+  <p class="state">{t('No se pudieron cargar los stickers.')}</p>
 {:else if !stickers.loaded}
   <p class="state"><span class="spinner"></span></p>
 {:else if stickers.packs.length === 0}
   <div class="state empty">
     <p>
-      Aún no tienes stickers. Crea un pack con tus imágenes, o toca un sticker que te envíen para
-      guardar su pack.
+      {t(
+        'Aún no tienes stickers. Crea un pack con tus imágenes, o toca un sticker que te envíen para guardar su pack.',
+      )}
     </p>
-    <button class="btn primary" onclick={startCreating}>Crear un pack</button>
+    <button class="btn primary" onclick={startCreating}>{t('Crear un pack')}</button>
   </div>
 {:else}
   {#if !needle}
-    <nav class="nav" aria-label="Packs">
+    <nav class="nav" aria-label={t('Packs')}>
       {#each stickers.packs as pack (pack.id)}
-        <button onclick={() => jump(pack.id)} title={pack.name} aria-label="Ir a {pack.name}">
+        <button onclick={() => jump(pack.id)} title={pack.name} aria-label={t('Ir a {name}', { name: pack.name })}>
           {#if pack.stickers[0]}
             <Sticker id={pack.stickers[0].id} ready={pack.stickers[0].ready} />
           {:else}
@@ -280,14 +288,14 @@
           {/if}
         </button>
       {/each}
-      <button class="plus" onclick={startCreating} title="Crear un pack" aria-label="Crear un pack">
+      <button class="plus" onclick={startCreating} title={t('Crear un pack')} aria-label={t('Crear un pack')}>
         <Icon name="plus" size={18} />
       </button>
     </nav>
   {/if}
   <div class="scroll" bind:this={scroller}>
     {#if shown.length === 0}
-      <p class="state">Ningún sticker coincide con «{query.trim()}».</p>
+      <p class="state">{t('Ningún sticker coincide con «{query}».', { query: query.trim() })}</p>
     {/if}
     {#each shown as pack (pack.id)}
       {@const edit = editing?.pack === pack.id ? editing : null}
@@ -299,14 +307,14 @@
               type="text"
               bind:value={edit.name}
               maxlength="40"
-              aria-label="Nombre del pack"
+              aria-label={t('Nombre del pack')}
               disabled={!!busy}
               onkeydown={(e) => {
                 if (e.key === 'Enter') void finishEditing();
               }}
             />
             <button class="text" onclick={finishEditing} disabled={!!busy || !edit.name.trim()}>
-              Listo
+              {t('Listo')}
             </button>
           {:else}
             <h3>{pack.name}</h3>
@@ -315,8 +323,8 @@
                 class="icon"
                 onclick={() => (editing = { pack: pack.id, name: pack.name, confirmDelete: false })}
                 disabled={!!busy}
-                title="Cambiar este pack"
-                aria-label="Cambiar el pack {pack.name}"
+                title={t('Cambiar este pack')}
+                aria-label={t('Cambiar el pack {name}', { name: pack.name })}
               >
                 <Icon name="pencil" size={14} />
               </button>
@@ -325,8 +333,8 @@
                 class="icon"
                 onclick={() => removePack(pack)}
                 disabled={!!busy}
-                title="Quitar de mis stickers"
-                aria-label="Quitar {pack.name} de mis stickers"
+                title={t('Quitar de mis stickers')}
+                aria-label={t('Quitar {name} de mis stickers', { name: pack.name })}
               >
                 <Icon name="trash" size={14} />
               </button>
@@ -338,25 +346,25 @@
             {#if busy}
               <span class="busy" role="status">{busy}</span>
             {:else if edit.confirmDelete}
-              <span class="busy">¿Eliminar el pack entero?</span>
-              <button class="text" onclick={() => (edit.confirmDelete = false)}>No</button>
-              <button class="text danger" onclick={() => removePack(pack)}>Sí, eliminar</button>
+              <span class="busy">{t('¿Eliminar el pack entero?')}</span>
+              <button class="text" onclick={() => (edit.confirmDelete = false)}>{t('No')}</button>
+              <button class="text danger" onclick={() => removePack(pack)}>{t('Sí, eliminar')}</button>
             {:else}
               <button
                 class="text"
                 onclick={choose}
                 disabled={pack.stickers.length >= MAX_PACK_STICKERS}
               >
-                <Icon name="plus" size={14} /> Añadir imágenes
+                <Icon name="plus" size={14} /> {t('Añadir imágenes')}
               </button>
               <button class="text danger" onclick={() => (edit.confirmDelete = true)}>
-                <Icon name="trash" size={14} /> Eliminar pack
+                <Icon name="trash" size={14} /> {t('Eliminar pack')}
               </button>
             {/if}
           </div>
         {/if}
         {#if !pack.ready}
-          <p class="saving"><span class="spinner"></span> Guardando el pack…</p>
+          <p class="saving"><span class="spinner"></span> {t('Guardando el pack…')}</p>
         {:else}
           <div class="grid">
             {#each pack.stickers as sticker (sticker.id)}
@@ -366,10 +374,10 @@
                   <Sticker id={sticker.id} {name} ready={sticker.ready} />
                   <button
                     class="drop"
-                    onclick={() => change('Quitando…', { remove: [sticker.id] })}
+                    onclick={() => change(t('Quitando…'), { remove: [sticker.id] })}
                     disabled={!!busy}
-                    title="Quitar del pack"
-                    aria-label="Quitar {name} del pack"
+                    title={t('Quitar del pack')}
+                    aria-label={t('Quitar {name} del pack', { name })}
                   >
                     <Icon name="x" size={12} />
                   </button>
@@ -379,7 +387,7 @@
                   class="cell"
                   onclick={() => pick(pack, sticker)}
                   title={name}
-                  aria-label="Enviar el sticker {name}"
+                  aria-label={t('Enviar el sticker {name}', { name })}
                 >
                   <Sticker id={sticker.id} {name} ready={sticker.ready} />
                 </button>

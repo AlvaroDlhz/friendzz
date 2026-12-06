@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Las cámaras encendidas en la llamada, en recuadros sobre el chat.
   import { app } from '../lib/state.svelte';
   import { callVideo } from '../lib/video.svelte';
@@ -20,7 +21,7 @@
   const known = new Map<string, string>();
 
   function nameOf(id: string): string {
-    if (id === app.me?.id) return 'Tú';
+    if (id === app.me?.id) return t('Tú');
     const name = names.get(id);
     if (name) known.set(id, name);
     return name ?? known.get(id) ?? id.slice(0, 8);
@@ -38,7 +39,7 @@
   }
 </script>
 
-<section class="stage" class:expanded={expanded || alone} aria-label="Vídeo de la llamada">
+<section class="stage" class:expanded={expanded || alone} aria-label={t('Vídeo de la llamada')}>
   <div class="tiles" style:--columns={columns}>
     {#each callVideo.peers as peer (peer)}
       <div class="cell">
@@ -51,11 +52,11 @@
             <p class="problem">{callVideo.problems[peer]}</p>
           {/if}
           {#if states.get(peer)?.deafened}
-            <span class="off" role="img" title="No oye" aria-label="No oye">
+            <span class="off" role="img" title={t('No oye')} aria-label={t('No oye')}>
               <Icon name="headphonesOff" size={16} />
             </span>
           {:else if states.get(peer)?.muted}
-            <span class="off" role="img" title="Micrófono silenciado" aria-label="Micrófono silenciado">
+            <span class="off" role="img" title={t('Micrófono silenciado')} aria-label={t('Micrófono silenciado')}>
               <Icon name="micOff" size={16} />
             </span>
           {/if}
@@ -68,8 +69,8 @@
   <button
     class="size"
     onclick={() => (expanded = !expanded)}
-    title={expanded ? 'Reducir el vídeo' : 'Ampliar el vídeo'}
-    aria-label={expanded ? 'Reducir el vídeo' : 'Ampliar el vídeo'}
+    title={expanded ? t('Reducir el vídeo') : t('Ampliar el vídeo')}
+    aria-label={expanded ? t('Reducir el vídeo') : t('Ampliar el vídeo')}
     aria-pressed={expanded}
   >
     <Icon name={expanded ? 'minimize' : 'maximize'} size={16} />

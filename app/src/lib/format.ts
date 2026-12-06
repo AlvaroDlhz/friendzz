@@ -1,13 +1,23 @@
-const time = new Intl.DateTimeFormat('es', { hour: '2-digit', minute: '2-digit' });
-const day = new Intl.DateTimeFormat('es', { weekday: 'long', day: 'numeric', month: 'long' });
-const dayWithYear = new Intl.DateTimeFormat('es', {
-  day: 'numeric',
-  month: 'long',
-  year: 'numeric',
-});
+import { dateFormat, i18n, t } from './i18n.svelte';
+
+// Los formatos de fecha se hacen una vez por idioma.
+let made: { locale: string; time: Intl.DateTimeFormat; day: Intl.DateTimeFormat; dayWithYear: Intl.DateTimeFormat } | null =
+  null;
+
+function formats() {
+  if (made?.locale !== i18n.locale) {
+    made = {
+      locale: i18n.locale,
+      time: dateFormat({ hour: '2-digit', minute: '2-digit' }),
+      day: dateFormat({ weekday: 'long', day: 'numeric', month: 'long' }),
+      dayWithYear: dateFormat({ day: 'numeric', month: 'long', year: 'numeric' }),
+    };
+  }
+  return made;
+}
 
 export function formatTime(ts: number): string {
-  return time.format(ts);
+  return formats().time.format(ts);
 }
 
 export function sameDay(a: number, b: number): boolean {
@@ -17,8 +27,9 @@ export function sameDay(a: number, b: number): boolean {
 export function formatDay(ts: number): string {
   const now = new Date();
   const date = new Date(ts);
-  if (sameDay(ts, now.getTime())) return 'Hoy';
-  if (sameDay(ts, now.getTime() - 86_400_000)) return 'Ayer';
+  if (sameDay(ts, now.getTime())) return t('Hoy');
+  if (sameDay(ts, now.getTime() - 86_400_000)) return t('Ayer');
+  const { day, dayWithYear } = formats();
   const text = (date.getFullYear() === now.getFullYear() ? day : dayWithYear).format(date);
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -45,16 +56,19 @@ export async function copy(text: string): Promise<boolean> {
   }
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  online: 'En línea',
-  away: 'Ausente',
-  dnd: 'No molestar',
-  invisible: 'Invisible',
-  offline: 'Desconectado',
-};
-
 export function statusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? STATUS_LABELS.offline;
+  switch (status) {
+    case 'online':
+      return t('En línea');
+    case 'away':
+      return t('Ausente');
+    case 'dnd':
+      return t('No molestar');
+    case 'invisible':
+      return t('Invisible');
+    default:
+      return t('Desconectado');
+  }
 }
 
 /** Minúsculas y sin acentos, y a qué posición del original corresponde cada letra. */

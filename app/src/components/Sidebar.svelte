@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t, tError } from '../lib/i18n.svelte';
   import { statusLabel } from '../lib/format';
   import { app } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
@@ -35,8 +36,8 @@
           app.serverSection = 'general';
           app.dialog = 'serverSettings';
         }}
-        title="Ajustes del servidor"
-        aria-label="Ajustes del servidor"
+        title={t('Ajustes del servidor')}
+        aria-label={t('Ajustes del servidor')}
       >
         <Icon name="settings" />
       </button>
@@ -44,8 +45,8 @@
         <button
           class="icon-btn"
           onclick={() => (app.dialog = 'invite')}
-          title="Invitar a alguien"
-          aria-label="Invitar a alguien"
+          title={t('Invitar a alguien')}
+          aria-label={t('Invitar a alguien')}
         >
           <Icon name="userPlus" />
         </button>
@@ -54,10 +55,10 @@
 
     <div class="tabs" role="tablist">
       <button role="tab" aria-selected={tab === 'channels'} onclick={() => (tab = 'channels')}>
-        Canales
+        {t('Canales')}
       </button>
       <button role="tab" aria-selected={tab === 'members'} onclick={() => (tab = 'members')}>
-        Miembros <span class="total">{app.members.length}</span>
+        {t('Miembros')} <span class="total">{app.members.length}</span>
       </button>
     </div>
 
@@ -69,7 +70,7 @@
         <li>
           <button class="row create" onclick={() => (app.dialog = 'channel')}>
             <Icon name="plus" size={16} />
-            <span class="name">Crear canal</span>
+            <span class="name">{t('Crear canal')}</span>
           </button>
         </li>
       {/if}
@@ -82,7 +83,7 @@
               class="row"
               class:joined={here}
               onclick={() => join(channel)}
-              title={here ? 'Estás en este canal de voz' : 'Entrar al canal de voz'}
+              title={here ? t('Estás en este canal de voz') : t('Entrar al canal de voz')}
             >
               <Icon name="volume" size={16} />
               <span class="name">{channel.name}</span>
@@ -99,9 +100,9 @@
                     <Avatar id={person.id} {name} size={24} />
                     <span class="name">{name}</span>
                     {#if person.deafened}
-                      <span class="off" title="No oye"><Icon name="headphonesOff" size={14} /></span>
+                      <span class="off" title={t('No oye')}><Icon name="headphonesOff" size={14} /></span>
                     {:else if person.muted}
-                      <span class="off" title="Micrófono silenciado">
+                      <span class="off" title={t('Micrófono silenciado')}>
                         <Icon name="micOff" size={14} />
                       </span>
                     {/if}
@@ -131,12 +132,12 @@
   {:else}
     {@const view = app.view}
     <header>
-      <h2>Mensajes directos</h2>
+      <h2>{t('Mensajes directos')}</h2>
       <button
         class="icon-btn"
         onclick={() => (app.dialog = 'contact')}
-        title="Añadir contacto"
-        aria-label="Añadir contacto"
+        title={t('Añadir contacto')}
+        aria-label={t('Añadir contacto')}
       >
         <Icon name="userPlus" />
       </button>
@@ -152,17 +153,17 @@
         >
           <span class="notes"><Icon name="notes" size={18} /></span>
           <span class="who">
-            <span class="name">Notas privadas</span>
-            <span class="hint phrase">Solo las ves tú</span>
+            <span class="name">{t('Notas privadas')}</span>
+            <span class="hint phrase">{t('Solo las ves tú')}</span>
           </span>
         </button>
       </div>
     {/if}
     {#if app.contacts.length === 0}
       <div class="empty">
-        <p>Todavía no tienes contactos.</p>
-        <p class="hint">Intercambia tu código con alguien para empezar a hablar.</p>
-        <button class="btn quiet" onclick={() => (app.dialog = 'contact')}>Añadir contacto</button>
+        <p>{t('Todavía no tienes contactos.')}</p>
+        <p class="hint">{t('Intercambia tu código con alguien para empezar a hablar.')}</p>
+        <button class="btn quiet" onclick={() => (app.dialog = 'contact')}>{t('Añadir contacto')}</button>
       </div>
     {:else}
       <ul class="contacts">
@@ -195,10 +196,12 @@
       <div class="call">
         <div class="call-info">
           <span class="call-state" class:warn={!!call.error}>
-            {call.error ? 'Voz con problemas' : 'Voz conectada'}
+            {call.error ? t('Voz con problemas') : t('Voz conectada')}
           </span>
-          <span class="hint phrase" title={call.error ?? undefined}>
-            {call.error ?? `${app.voiceLabel?.channel ?? 'Canal de voz'} · ${app.voiceLabel?.server ?? ''}`}
+          <span class="hint phrase" title={call.error ? tError(call.error) : undefined}>
+            {call.error
+              ? tError(call.error)
+              : `${app.voiceLabel?.channel ?? t('Canal de voz')} · ${app.voiceLabel?.server ?? ''}`}
           </span>
         </div>
         <div class="call-actions">
@@ -206,8 +209,8 @@
             class:off={call.muted || call.deafened}
             onclick={() => act(app.setVoice({ muted: !(call.muted || call.deafened) }))}
             aria-pressed={call.muted || call.deafened}
-            title={call.muted || call.deafened ? 'Activar micrófono' : 'Silenciar micrófono'}
-            aria-label={call.muted || call.deafened ? 'Activar micrófono' : 'Silenciar micrófono'}
+            title={call.muted || call.deafened ? t('Activar micrófono') : t('Silenciar micrófono')}
+            aria-label={call.muted || call.deafened ? t('Activar micrófono') : t('Silenciar micrófono')}
           >
             <Icon name={call.muted || call.deafened ? 'micOff' : 'mic'} size={18} />
           </button>
@@ -215,8 +218,8 @@
             class:off={call.deafened}
             onclick={() => act(app.setVoice({ deafened: !call.deafened }))}
             aria-pressed={call.deafened}
-            title={call.deafened ? 'Volver a oír' : 'Dejar de oír'}
-            aria-label={call.deafened ? 'Volver a oír' : 'Dejar de oír'}
+            title={call.deafened ? t('Volver a oír') : t('Dejar de oír')}
+            aria-label={call.deafened ? t('Volver a oír') : t('Dejar de oír')}
           >
             <Icon name={call.deafened ? 'headphonesOff' : 'headphones'} size={18} />
           </button>
@@ -224,16 +227,16 @@
             class:on={call.video}
             onclick={() => act(app.setVideo(!call.video))}
             aria-pressed={call.video}
-            title={call.video ? 'Apagar la cámara' : 'Encender la cámara'}
-            aria-label={call.video ? 'Apagar la cámara' : 'Encender la cámara'}
+            title={call.video ? t('Apagar la cámara') : t('Encender la cámara')}
+            aria-label={call.video ? t('Apagar la cámara') : t('Encender la cámara')}
           >
             <Icon name={call.video ? 'video' : 'videoOff'} size={18} />
           </button>
           <button
             class="leave"
             onclick={() => act(app.leaveVoice())}
-            title="Salir del canal de voz"
-            aria-label="Salir del canal de voz"
+            title={t('Salir del canal de voz')}
+            aria-label={t('Salir del canal de voz')}
           >
             <Icon name="hangUp" size={18} />
           </button>
@@ -246,7 +249,7 @@
         app.settingsSection = 'profile';
         app.dialog = 'settings';
       }}
-      title="Tu perfil"
+      title={t('Tu perfil')}
     >
       <Avatar id={app.me?.id ?? ''} name={app.me?.name ?? ''} size={32} status={app.me?.status ?? 'online'} />
       <span class="who">

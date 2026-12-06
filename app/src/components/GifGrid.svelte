@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Pestaña de GIFs: mis favoritos y los que han pasado por mis chats.
   import { call, fileUrl, type FileInfo } from '../lib/api';
   import { fold } from '../lib/emoji';
@@ -68,7 +69,7 @@
     {#each list as gif (gif.file.id)}
       {@const name = label(gif.file.name)}
       <div class="tile">
-        <button class="gif" onclick={() => pick(gif)} title={name} aria-label="Enviar el GIF {name}">
+        <button class="gif" onclick={() => pick(gif)} title={name} aria-label={t('Enviar el GIF {name}', { name })}>
           {#if here(gif.file)}
             <img src={fileUrl(gif.file.id)} alt="" loading="lazy" draggable="false" />
           {:else if gif.file.thumb}
@@ -82,8 +83,8 @@
           class="star"
           class:on={gif.favorite}
           onclick={() => toggle(gif)}
-          title={gif.favorite ? 'Quitar de favoritos' : 'Guardar en favoritos'}
-          aria-label="{gif.favorite ? 'Quitar de favoritos' : 'Guardar en favoritos'} {name}"
+          title={gif.favorite ? t('Quitar de favoritos') : t('Guardar en favoritos')}
+          aria-label="{gif.favorite ? t('Quitar de favoritos') : t('Guardar en favoritos')}: {name}"
           aria-pressed={gif.favorite}
         >
           <Icon name="star" size={14} />
@@ -94,27 +95,28 @@
 {/snippet}
 
 {#if failed && !gifs}
-  <p class="state">No se pudieron cargar los GIFs.</p>
+  <p class="state">{t('No se pudieron cargar los GIFs.')}</p>
 {:else if !gifs}
   <p class="state"><span class="spinner"></span></p>
 {:else if gifs.length === 0}
   <p class="state">
-    Aquí aparecen los GIFs que envías o recibes en tus chats. Marca con la estrella los que
-    quieras tener siempre a mano.
+    {t(
+      'Aquí aparecen los GIFs que envías o recibes en tus chats. Marca con la estrella los que quieras tener siempre a mano.',
+    )}
   </p>
 {:else if found.length === 0}
-  <p class="state">Ningún GIF coincide con «{query.trim()}».</p>
+  <p class="state">{t('Ningún GIF coincide con «{query}».', { query: query.trim() })}</p>
 {:else}
   <div class="scroll">
     {#if favorites.length > 0}
       <section>
-        <h3>Favoritos</h3>
+        <h3>{t('Favoritos')}</h3>
         {@render tiles(favorites)}
       </section>
     {/if}
     {#if recent.length > 0}
       <section>
-        <h3>De tus chats</h3>
+        <h3>{t('De tus chats')}</h3>
         {@render tiles(recent)}
       </section>
     {/if}

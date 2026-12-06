@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   import { app } from '../lib/state.svelte';
   import { copy } from '../lib/format';
   import Icon from './Icon.svelte';
@@ -14,7 +15,7 @@
       copied = true;
       setTimeout(() => (copied = false), 1800);
     } else {
-      app.notify('No se pudo copiar. Selecciona el código y cópialo a mano.', 'error');
+      app.notify(t('No se pudo copiar. Selecciona el código y cópialo a mano.'), 'error');
     }
   }
 </script>
@@ -25,11 +26,11 @@
     {#if code}
       <code>{code}</code>
     {:else}
-      <span class="wait"><span class="spinner"></span> Generando…</span>
+      <span class="wait"><span class="spinner"></span> {t('Generando…')}</span>
     {/if}
     <button class="btn {primary ? 'primary' : 'quiet'}" onclick={onCopy} disabled={!code}>
       <Icon name={copied ? 'check' : 'copy'} size={16} />
-      {copied ? 'Copiado' : 'Copiar'}
+      {copied ? t('Copiado') : t('Copiar')}
     </button>
   </div>
 </div>

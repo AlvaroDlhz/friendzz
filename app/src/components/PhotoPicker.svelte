@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   import { message as errorText } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
   import ImageCropper from './ImageCropper.svelte';
@@ -34,17 +35,17 @@
     if (!file) return;
     error = '';
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      error = 'Elige una imagen PNG, JPG o WebP.';
+      error = t('Elige una imagen PNG, JPG o WebP.');
       return;
     }
     if (file.size > MAX_FILE) {
-      error = 'Esa imagen pesa más de 20 MB. Elige una más pequeña.';
+      error = t('Esa imagen pesa más de 20 MB. Elige una más pequeña.');
       return;
     }
     // Como `data:` URL y no `blob:`, que la política de contenido no admite.
     const reader = new FileReader();
     reader.onload = () => (source = reader.result as string);
-    reader.onerror = () => (error = 'No se pudo leer el archivo.');
+    reader.onerror = () => (error = t('No se pudo leer el archivo.'));
     reader.readAsDataURL(file);
   }
 
@@ -73,7 +74,7 @@
       onconfirm={apply}
       onerror={() => {
         source = null;
-        error = 'No se pudo abrir esa imagen. Prueba con otra.';
+        error = t('No se pudo abrir esa imagen. Prueba con otra.');
       }}
     />
   {:else}
@@ -81,16 +82,16 @@
       <Avatar {id} {name} size={72} {image} />
       <div class="actions">
         <button class="btn quiet" type="button" onclick={() => input?.click()} disabled={busy}>
-          {image ? 'Cambiar imagen' : 'Subir imagen'}
+          {image ? t('Cambiar imagen') : t('Subir imagen')}
         </button>
         {#if image}
           <button class="btn quiet remove" type="button" onclick={() => apply(null)} disabled={busy}>
-            Quitar
+            {t('Quitar')}
           </button>
         {/if}
       </div>
     </div>
-    <p class="hint">PNG, JPG o WebP. Podrás recortarla antes de guardarla.</p>
+    <p class="hint">{t('PNG, JPG o WebP. Podrás recortarla antes de guardarla.')}</p>
   {/if}
   {#if error}<p class="error">{error}</p>{/if}
   <input

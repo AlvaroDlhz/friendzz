@@ -2,6 +2,7 @@
 // compresión y descompresión a 1080p y 60 fps. Su informe decide por dónde se
 // construyen las videollamadas; no forma parte de ellas.
 
+import { t } from './i18n.svelte';
 import { inTauri } from './api';
 
 const WIDTH = 1920;
@@ -244,7 +245,7 @@ export async function probeVideo(step: (doing: string) => void): Promise<string>
   if (!media?.getUserMedia) {
     line('La vista web no ofrece acceso a la cámara.');
   } else {
-    step('Pidiendo la cámara…');
+    step(t('Pidiendo la cámara…'));
     let stream: MediaStream | null = null;
     try {
       stream = await timeout(
@@ -265,7 +266,7 @@ export async function probeVideo(step: (doing: string) => void): Promise<string>
           `Máximo: ${caps.width?.max ?? '?'}x${caps.height?.max ?? '?'} a ${caps.frameRate?.max?.toFixed(0) ?? '?'} fps`,
         );
       }
-      step('Midiendo la cámara…');
+      step(t('Midiendo la cámara…'));
       const rate = await cameraRate(stream).catch(() => null);
       line(`Medido: ${rate === null ? 'no se pudo medir' : `${rate.toFixed(1)} fps`}`);
     } catch (e) {
@@ -290,7 +291,7 @@ export async function probeVideo(step: (doing: string) => void): Promise<string>
     for (const codec of CODECS) {
       for (const mode of MODES) {
         const tag = `${codec.name} (${mode.label})`;
-        step(`Probando ${tag}…`);
+        step(t('Probando {what}…', { what: tag }));
         const config = encoderConfig(codec, mode.value);
         let canEncode = false;
         let canDecode = false;

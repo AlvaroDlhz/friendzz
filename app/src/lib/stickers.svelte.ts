@@ -1,5 +1,6 @@
 // Stickers: mis packs y los que he guardado, crearlos y cambiarlos.
 
+import { t } from './i18n.svelte';
 import { call, type StickerPack } from './api';
 import { discard, formatSize, upload } from './files.svelte';
 
@@ -12,11 +13,14 @@ const BATCH = 6;
 /** Por qué una imagen no vale de sticker, o `null` si vale. */
 export function stickerRejection(file: File): string | null {
   if (!STICKER_TYPES.includes(file.type)) {
-    return `«${file.name}» no es una imagen PNG, WebP, GIF o JPEG.`;
+    return t('«{name}» no es una imagen PNG, WebP, GIF o JPEG.', { name: file.name });
   }
-  if (file.size === 0) return `«${file.name}» está vacía.`;
+  if (file.size === 0) return t('«{name}» está vacía.', { name: file.name });
   if (file.size > MAX_STICKER_BYTES) {
-    return `«${file.name}» ocupa ${formatSize(file.size)}; un sticker puede ocupar 2 MB como mucho.`;
+    return t('«{name}» ocupa {size}; un sticker puede ocupar 2 MB como mucho.', {
+      name: file.name,
+      size: formatSize(file.size),
+    });
   }
   return null;
 }

@@ -1,6 +1,7 @@
 // Puente con el nodo. Dentro de la app usa Tauri; en un navegador habla con
 // el servidor de desarrollo (`?api=<puerto>`), que expone las mismas órdenes.
 
+import { t } from './i18n.svelte';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
@@ -259,10 +260,10 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   try {
     res = await fetch(`${devBase}/call/${cmd}`, { method: 'POST', body: JSON.stringify(args) });
   } catch {
-    throw new Error(`No hay ningún nodo escuchando en ${devBase}`);
+    throw new Error(t('No hay ningún nodo escuchando en {address}', { address: devBase }));
   }
   const body = await res.json();
-  if (!res.ok) throw new Error(body?.error ?? 'Error desconocido');
+  if (!res.ok) throw new Error(body?.error ?? t('Error desconocido'));
   return body as T;
 }
 

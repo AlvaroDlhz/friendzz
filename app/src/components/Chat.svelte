@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { call, inTauri, openLink, type FileInfo, type Message } from '../lib/api';
@@ -27,6 +28,7 @@
   import MessageMenu from './MessageMenu.svelte';
   import Picker from './Picker.svelte';
   import Modal from './Modal.svelte';
+  import Rich from './Rich.svelte';
 
   /** Mensajes seguidos del mismo autor se agrupan si distan menos de esto. */
   const GROUP_MS = 5 * 60_000;
@@ -41,11 +43,11 @@
   let replyingTo = $state<Message | null>(null);
   let editing = $state<Message | null>(null);
   let deleting = $state<Message | null>(null);
-  const ATTACH: ComposerOption[] = [
-    { id: 'image', icon: 'image', label: 'Imagen', hint: 'Fotos y capturas' },
-    { id: 'video', icon: 'video', label: 'Video', hint: 'Clips y grabaciones' },
-    { id: 'file', icon: 'file', label: 'Archivo', hint: 'Cualquier archivo, hasta 100 MB' },
-  ];
+  const ATTACH = $derived<ComposerOption[]>([
+    { id: 'image', icon: 'image', label: t('Imagen'), hint: t('Fotos y capturas') },
+    { id: 'video', icon: 'video', label: t('Vídeo'), hint: t('Clips y grabaciones') },
+    { id: 'file', icon: 'file', label: t('Archivo'), hint: t('Cualquier archivo, hasta 100 MB') },
+  ]);
   const ACCEPT: Record<string, string> = {
     image: 'image/jpeg,image/png,image/webp,image/gif',
     video: 'video/mp4,video/webm,video/ogg',
@@ -74,18 +76,18 @@
   /** Hay un archivo arrastrándose sobre el chat. */
   let dragging = $state(0);
   /** Pestañas del chat: la conversación y un artefacto por cada uno activado. */
-  const TAB_NAMES: Record<string, { label: string; icon: string }> = {
-    board: { label: 'Tablero', icon: 'board' },
+  const TAB_NAMES: Record<string, { label: () => string; icon: string }> = {
+    board: { label: () => t('Tablero'), icon: 'board' },
   };
   const tabs = $derived(app.artifacts.filter((kind) => kind in TAB_NAMES) as Tab[]);
   const ARTIFACTS = $derived<ComposerOption[]>([
     {
       id: 'board',
       icon: 'board',
-      label: 'Tablero',
+      label: t('Tablero'),
       hint: app.artifacts.includes('board')
-        ? 'Abrir el tablero de este chat'
-        : 'Un lienzo infinito para dibujar entre todos',
+        ? t('Abrir el tablero de este chat')
+        : t('Un lienzo infinito para dibujar entre todos'),
     },
   ]);
 
@@ -212,14 +214,14 @@
   }
 
   const title = $derived(
-    app.isNotes ? 'Notas privadas' : (app.contact?.name ?? app.channel?.name ?? ''),
+    app.isNotes ? t('Notas privadas') : (app.contact?.name ?? app.channel?.name ?? ''),
   );
   const placeholder = $derived(
     app.isNotes
-      ? 'Escribe una nota'
+      ? t('Escribe una nota')
       : app.view.kind === 'dm'
-        ? `Escribe a ${title}`
-        : `Escribe en #${title}`,
+        ? t('Escribe a {name}', { name: title })
+        : t('Escribe en #{name}', { name: title }),
   );
 
   // Al cambiar de chat: ir al final y enfocar el cuadro de texto.
@@ -340,14 +342,14 @@
     const incoming = Array.from(list ?? []);
     if (incoming.length === 0 || upload || staging || app.tab !== 'chat') return;
     if (editing) {
-      app.notify('Termina de editar antes de adjuntar un archivo.', 'error');
+      app.notify(t('Termina de editar antes de adjuntar un archivo.'), 'error');
       return;
     }
     staging = true;
     try {
       for (const file of incoming) {
         if (staged.length >= MAX_STAGED) {
-          app.notify(`Se pueden preparar hasta ${MAX_STAGED} archivos a la vez.`, 'error');
+          app.notify(t('Se pueden preparar hasta {max} archivos a la vez.', { max: MAX_STAGED }), 'error');
           break;
         }
         const problem = files.rejection(file);
@@ -389,7 +391,7 @@
     if (app.tab !== 'chat' || paths.length === 0) return;
     if (upload || staging) return;
     if (editing) {
-      app.notify('Termina de editar antes de adjuntar un archivo.', 'error');
+      app.notify(t('Termina de editar antes de adjuntar un archivo.'), 'error');
       return;
     }
     staging = true;
@@ -448,7 +450,7 @@
     e.preventDefault();
     dragging = 0;
     if (!dropped?.length) {
-      app.notify('No se pudo leer lo que soltaste. Prueba con el botón de adjuntar.', 'error');
+      app.notify(t('No se pudo leer lo que soltaste. Prueba con el botón de adjuntar.'), 'error');
       return;
     }
     void attach(dropped);
@@ -557,8 +559,8 @@
   }
 
   async function copyText(msg: Message) {
-    if (await copy(msg.text)) app.notify('Mensaje copiado');
-    else app.notify('No se pudo copiar el mensaje', 'error');
+    if (await copy(msg.text)) app.notify(t('Mensaje copiado'));
+    else app.notify(t('No se pudo copiar el mensaje'), 'error');
   }
 
   function react(msg: Message, emoji: string) {
@@ -639,25 +641,25 @@
     {:else if app.isNotes}
       <span class="hash"><Icon name="notes" size={20} /></span>
       <h1>{title}</h1>
-      <span class="hint">Solo las ves tú</span>
+      <span class="hint">{t('Solo las ves tú')}</span>
     {:else}
       <span class="hash"><Icon name="hash" size={20} /></span>
       <h1>{title}</h1>
     {/if}
     {#if tabs.length > 0 || app.hasMedia}
-      <div class="tabs" role="tablist" aria-label="Vistas de este chat">
+      <div class="tabs" role="tablist" aria-label={t('Vistas de este chat')}>
         <button role="tab" aria-selected={app.tab === 'chat'} onclick={() => app.setTab('chat')}>
-          <Icon name="message" size={16} /> Chat
+          <Icon name="message" size={16} /> {t('Chat')}
         </button>
         {#each tabs as kind (kind)}
           <button role="tab" aria-selected={app.tab === kind} onclick={() => app.setTab(kind)}>
             <Icon name={TAB_NAMES[kind].icon} size={16} />
-            {TAB_NAMES[kind].label}
+            {TAB_NAMES[kind].label()}
           </button>
         {/each}
         {#if app.hasMedia}
           <button role="tab" aria-selected={app.tab === 'media'} onclick={() => app.setTab('media')}>
-            <Icon name="image" size={16} /> Multimedia
+            <Icon name="image" size={16} /> {t('Multimedia')}
           </button>
         {/if}
       </div>
@@ -670,24 +672,24 @@
           <input
             bind:this={searchInput}
             bind:value={query}
-            placeholder="Buscar en este chat"
-            aria-label="Buscar en este chat"
+            placeholder={t('Buscar en este chat')}
+            aria-label={t('Buscar en este chat')}
             spellcheck="false"
             onkeydown={onSearchKey}
           />
           {#if searchBusy}<span class="spinner small"></span>{/if}
-          <button class="icon-btn small" onclick={closeSearch} title="Cerrar" aria-label="Cerrar búsqueda">
+          <button class="icon-btn small" onclick={closeSearch} title={t('Cerrar')} aria-label={t('Cerrar búsqueda')}>
             <Icon name="x" size={16} />
           </button>
         </div>
         {#if query.trim()}
-        <div class="results" role="listbox" aria-label="Resultados" bind:this={resultsBox}>
+        <div class="results" role="listbox" aria-label={t('Resultados')} bind:this={resultsBox}>
           {#if searchError}
             <p class="note error">{searchError}</p>
           {:else if !searched}
-            <p class="note">Buscando…</p>
+            <p class="note">{t('Buscando…')}</p>
           {:else if results.length === 0}
-            <p class="note">Sin resultados para «{searched}».</p>
+            <p class="note">{t('Sin resultados para «{query}».', { query: searched })}</p>
           {:else}
             {#each results as hit, i (hit.id)}
               <button
@@ -701,7 +703,7 @@
               >
                 <span class="hit-top">
                   <span class="hit-who" style:color={hit.mine ? undefined : avatarColor(hit.author)}>
-                    {hit.mine ? 'Tú' : hit.authorName}
+                    {hit.mine ? t('Tú') : hit.authorName}
                   </span>
                   <span class="hint">{formatDay(hit.ts)} · {formatTime(hit.ts)}</span>
                 </span>
@@ -715,14 +717,14 @@
             {/each}
             {#if searchMore}
               <button class="btn quiet more" onclick={() => runSearch(true)} disabled={searchBusy}>
-                {searchBusy ? 'Cargando…' : 'Más resultados'}
+                {searchBusy ? t('Cargando…') : t('Más resultados')}
               </button>
             {/if}
           {/if}
         </div>
         {/if}
       {:else}
-        <button class="icon-btn" onclick={openSearch} title="Buscar en este chat (Ctrl+F)" aria-label="Buscar en este chat">
+        <button class="icon-btn" onclick={openSearch} title={t('Buscar en este chat (Ctrl+F)')} aria-label={t('Buscar en este chat')}>
           <Icon name="search" />
         </button>
       {/if}
@@ -754,31 +756,34 @@
     {:else if app.messages.length === 0}
       <div class="state">
         {#if app.isNotes}
-          <h2>Tus notas privadas</h2>
+          <h2>{t('Tus notas privadas')}</h2>
           <p class="hint">
-            Un chat contigo mismo para apuntes, enlaces y archivos. Se guarda cifrado en este
-            equipo y no se envía a nadie.
+            {t(
+              'Un chat contigo mismo para apuntes, enlaces y archivos. Se guarda cifrado en este equipo y no se envía a nadie.',
+            )}
           </p>
         {:else if app.view.kind === 'dm'}
-          <h2>Aquí empieza tu conversación con {title}</h2>
+          <h2>{t('Aquí empieza tu conversación con {name}', { name: title })}</h2>
           <p class="hint">
             {#if app.contact?.online}
-              Los mensajes viajan directamente entre vuestros equipos.
+              {t('Los mensajes viajan directamente entre vuestros equipos.')}
             {:else}
-              {title} no está en línea. Lo que escribas se guardará aquí y le llegará cuando
-              coincidáis conectados.
+              {t(
+                '{name} no está en línea. Lo que escribas se guardará aquí y le llegará cuando coincidáis conectados.',
+                { name: title },
+              )}
             {/if}
           </p>
         {:else}
-          <h2>Este es el principio de #{title}</h2>
-          <p class="hint">Aún no hay mensajes. Escribe el primero.</p>
+          <h2>{t('Este es el principio de #{name}', { name: title })}</h2>
+          <p class="hint">{t('Aún no hay mensajes. Escribe el primero.')}</p>
         {/if}
       </div>
     {:else}
       <div class="messages">
         {#if app.hasOlder}
           <button class="btn quiet older" onclick={loadOlder} disabled={loadingOlder}>
-            {loadingOlder ? 'Cargando…' : 'Cargar mensajes anteriores'}
+            {loadingOlder ? t('Cargando…') : t('Cargar mensajes anteriores')}
           </button>
         {/if}
         {#each app.messages as msg, i (msg.id)}
@@ -813,13 +818,13 @@
                     class="quote"
                     disabled={quote.missing}
                     onclick={() => jumpTo(quote.id)}
-                    title={quote.missing ? undefined : 'Ir al mensaje'}
+                    title={quote.missing ? undefined : t('Ir al mensaje')}
                   >
                     {#if quote.missing}
-                      <span class="quote-text">Mensaje eliminado</span>
+                      <span class="quote-text">{t('Mensaje eliminado')}</span>
                     {:else}
                       <span class="quote-author">{quote.authorName}</span>
-                      <span class="quote-text">{quote.text}</span>
+                      <span class="quote-text">{quote.text === 'Sticker' ? t('Sticker') : quote.text}</span>
                     {/if}
                   </button>
                 {/if}
@@ -827,8 +832,8 @@
                   <button
                     class="sticker"
                     onclick={(e) => (stickerInfo = { msg, x: e.clientX, y: e.clientY })}
-                    title="Sticker de «{msg.sticker.packName}»"
-                    aria-label="Sticker del pack {msg.sticker.packName}"
+                    title={t('Sticker de «{name}»', { name: msg.sticker.packName })}
+                    aria-label={t('Sticker del pack {name}', { name: msg.sticker.packName })}
                     aria-haspopup="dialog"
                   >
                     <Sticker id={msg.file.id} ready={msg.file.ready} />
@@ -847,7 +852,7 @@
                         >{:else}{piece.text}{/if}{/each}</span
                   >
                   <span class="meta">
-                    {#if msg.edited}editado ·{/if}
+                    {#if msg.edited}{t('editado')} ·{/if}
                     <time>{formatTime(msg.ts)}</time>
                   </span>
                 </div>
@@ -862,7 +867,7 @@
                       class="chip"
                       class:on={reaction.mine}
                       onclick={() => react(msg, reaction.emoji)}
-                      title={reaction.mine ? 'Quitar tu reacción' : 'Reaccionar también'}
+                      title={reaction.mine ? t('Quitar tu reacción') : t('Reaccionar también')}
                       aria-pressed={reaction.mine}
                     >
                       <span class="emoji">{reaction.emoji}</span>
@@ -875,18 +880,18 @@
             <div class="tools">
               <button
                 onclick={(e) => openMenuAt(e, msg, true)}
-                title="Reaccionar"
-                aria-label="Reaccionar"
+                title={t('Reaccionar')}
+                aria-label={t('Reaccionar')}
               >
                 <Icon name="smile" size={16} />
               </button>
-              <button onclick={() => startReply(msg)} title="Responder" aria-label="Responder">
+              <button onclick={() => startReply(msg)} title={t('Responder')} aria-label={t('Responder')}>
                 <Icon name="reply" size={16} />
               </button>
               <button
                 onclick={(e) => openMenuAt(e, msg, false)}
-                title="Más acciones"
-                aria-label="Más acciones"
+                title={t('Más acciones')}
+                aria-label={t('Más acciones')}
                 aria-haspopup="menu"
               >
                 <Icon name="more" size={16} />
@@ -905,8 +910,8 @@
       class:open={extras === 'artifacts'}
       type="button"
       onclick={() => (extras = extras === 'artifacts' ? null : 'artifacts')}
-      title="Artefactos"
-      aria-label="Artefactos"
+      title={t('Artefactos')}
+      aria-label={t('Artefactos')}
       aria-haspopup="menu"
       aria-expanded={extras === 'artifacts'}
     >
@@ -918,8 +923,8 @@
       class:open={extras === 'attach'}
       type="button"
       onclick={() => (extras = extras === 'attach' ? null : 'attach')}
-      title="Adjuntar"
-      aria-label="Adjuntar"
+      title={t('Adjuntar')}
+      aria-label={t('Adjuntar')}
       aria-haspopup="menu"
       aria-expanded={extras === 'attach'}
     >
@@ -931,13 +936,16 @@
         <Icon name={editing ? 'pencil' : 'reply'} size={16} />
         <span class="banner-text">
           {#if editing}
-            Editando tu mensaje
+            {t('Editando tu mensaje')}
           {:else if replyingTo}
-            Respondiendo a <strong>{replyingTo.mine ? 'ti' : replyingTo.authorName}</strong>:
-            {replyingTo.text || (replyingTo.sticker ? 'Sticker' : replyingTo.file?.name)}
+            <Rich
+              text={t('Respondiendo a {name}:')}
+              values={{ name: replyingTo.mine ? t('ti') : replyingTo.authorName }}
+            />
+            {replyingTo.text || (replyingTo.sticker ? t('Sticker') : replyingTo.file?.name)}
           {/if}
         </span>
-        <button class="icon-btn" onclick={cancelCompose} title="Cancelar (Esc)" aria-label="Cancelar">
+        <button class="icon-btn" onclick={cancelCompose} title={t('Cancelar (Esc)')} aria-label={t('Cancelar')}>
           <Icon name="x" size={16} />
         </button>
       </div>
@@ -958,9 +966,9 @@
               <span class="staged-name">{item.file.name}</span>
               <span class="staged-sub">
                 {#if sending && upload}
-                  Enviando… {Math.round(upload.fraction * 100)} %
+                  {t('Enviando… {percent} %', { percent: Math.round(upload.fraction * 100) })}
                 {:else if upload}
-                  En cola · {files.formatSize(item.file.size)}
+                  {t('En cola')} · {files.formatSize(item.file.size)}
                 {:else}
                   {files.formatSize(item.file.size)}
                 {/if}
@@ -976,8 +984,10 @@
                 class="icon-btn"
                 onclick={() =>
                   upload ? upload.abort.abort() : (staged = staged.filter((s) => s !== item))}
-                title={upload ? 'Cancelar envío' : 'Quitar archivo'}
-                aria-label={upload ? 'Cancelar envío' : `Quitar ${item.file.name}`}
+                title={upload ? t('Cancelar envío') : t('Quitar archivo')}
+                aria-label={upload
+                  ? t('Cancelar envío')
+                  : t('Quitar {name}', { name: item.file.name })}
               >
                 <Icon name="x" size={16} />
               </button>
@@ -1000,8 +1010,8 @@
         onclick={togglePicker}
         disabled={!!upload}
         aria-expanded={!!picking}
-        title="Emojis, stickers y GIFs"
-        aria-label="Emojis, stickers y GIFs"
+        title={t('Emojis, stickers y GIFs')}
+        aria-label={t('Emojis, stickers y GIFs')}
       >
         <Icon name="smile" />
       </button>
@@ -1014,15 +1024,15 @@
         rows="1"
         maxlength="4000"
         disabled={!!upload}
-        placeholder={staged.length > 0 ? 'Añade un mensaje (opcional)' : placeholder}
+        placeholder={staged.length > 0 ? t('Añade un mensaje (opcional)') : placeholder}
         aria-label={placeholder}
       ></textarea>
       <button
         class="send"
         type="submit"
         disabled={upload !== null || (staged.length === 0 && !draft.trim())}
-        title={editing ? 'Guardar (Intro)' : 'Enviar (Intro)'}
-        aria-label={editing ? 'Guardar cambios' : 'Enviar mensaje'}
+        title={editing ? t('Guardar (Intro)') : t('Enviar (Intro)')}
+        aria-label={editing ? t('Guardar cambios') : t('Enviar mensaje')}
       >
         <Icon name={editing ? 'check' : 'send'} />
       </button>
@@ -1040,15 +1050,17 @@
   {#if dragging > 0}
     <div class="dropzone">
       <Icon name="paperclip" size={28} />
-      <strong>Suelta el archivo para adjuntarlo</strong>
-      <span>Uno o varios, hasta 100 MB cada uno. Podrás añadir un mensaje antes de enviar.</span>
+      <strong>{t('Suelta el archivo para adjuntarlo')}</strong>
+      <span>
+        {t('Uno o varios, hasta 100 MB cada uno. Podrás añadir un mensaje antes de enviar.')}
+      </span>
     </div>
   {/if}
 </section>
 
 {#if extras === 'attach' && attachBtn}
   <ComposerMenu
-    title="Adjuntar"
+    title={t('Adjuntar')}
     options={ATTACH}
     anchor={attachBtn}
     onpick={(o) => pickFile(o.id)}
@@ -1056,7 +1068,7 @@
   />
 {:else if extras === 'artifacts' && artifactsBtn}
   <ComposerMenu
-    title="Artefactos"
+    title={t('Artefactos')}
     options={ARTIFACTS}
     anchor={artifactsBtn}
     onpick={(o) => openArtifact(o.id)}
@@ -1128,16 +1140,17 @@
 {/if}
 
 {#if deleting}
-  <Modal title="Eliminar mensaje" onclose={() => (deleting = null)}>
+  <Modal title={t('Eliminar mensaje')} onclose={() => (deleting = null)}>
     <p class="preview">{deleting.text || deleting.file?.name}</p>
     <p class="hint">
-      {#if deleting.file}El archivo adjunto también se borrará de sus equipos.{/if}
-      Se borrará para todos los miembros, también para quienes se conecten más tarde. No se puede
-      deshacer.
+      {#if deleting.file}{t('El archivo adjunto también se borrará de sus equipos.')}{/if}
+      {t(
+        'Se borrará para todos los miembros, también para quienes se conecten más tarde. No se puede deshacer.',
+      )}
     </p>
     <div class="confirm">
-      <button class="btn quiet" onclick={() => (deleting = null)}>Cancelar</button>
-      <button class="btn danger" onclick={confirmDelete}>Eliminar mensaje</button>
+      <button class="btn quiet" onclick={() => (deleting = null)}>{t('Cancelar')}</button>
+      <button class="btn danger" onclick={confirmDelete}>{t('Eliminar mensaje')}</button>
     </div>
   </Modal>
 {/if}
@@ -1655,7 +1668,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .banner strong {
+  .banner :global(strong) {
     color: var(--n-8);
     font-weight: 600;
   }

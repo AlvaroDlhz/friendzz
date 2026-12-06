@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n, t } from './lib/i18n.svelte';
   import { onMount } from 'svelte';
   import { app } from './lib/state.svelte';
   import CallVideo from './components/CallVideo.svelte';
@@ -13,6 +14,11 @@
   import { updates } from './lib/update.svelte';
   import { inTauri } from './lib/api';
   import { callVideo } from './lib/video.svelte';
+
+  // El documento dice en qué idioma está, para lectores de pantalla y guiones.
+  $effect(() => {
+    document.documentElement.lang = i18n.locale;
+  });
 
   const hasVideo = $derived(callVideo.peers.length > 0);
   let videoExpanded = $state(false);
@@ -47,9 +53,9 @@
   <div class="content">
     {#if app.fatal}
       <main class="center">
-        <h1>No se pudo iniciar friendzz</h1>
+        <h1>{t('No se pudo iniciar friendzz')}</h1>
         <p class="hint">{app.fatal}</p>
-        <button class="btn quiet" onclick={() => location.reload()}>Reintentar</button>
+        <button class="btn quiet" onclick={() => location.reload()}>{t('Reintentar')}</button>
       </main>
     {:else if !app.ready}
       <main class="center"><span class="spinner"></span></main>
@@ -73,17 +79,18 @@
           <main class="center"><span class="spinner"></span></main>
         {:else}
           <main class="center welcome">
-            <h1>Hola, {app.me.name}</h1>
+            <h1>{t('Hola, {name}', { name: app.me.name })}</h1>
             <p class="hint">
-              Aquí no hay servidor central: los mensajes van directamente entre los equipos de quienes
-              hablan. Elige por dónde empezar.
+              {t(
+                'Aquí no hay servidor central: los mensajes van directamente entre los equipos de quienes hablan. Elige por dónde empezar.',
+              )}
             </p>
             <div class="actions">
               <button class="btn primary" onclick={() => (app.dialog = 'contact')}>
-                <Icon name="userPlus" size={16} /> Añadir un contacto
+                <Icon name="userPlus" size={16} /> {t('Añadir un contacto')}
               </button>
               <button class="btn quiet" onclick={() => (app.dialog = 'server')}>
-                <Icon name="users" size={16} /> Crear o unirme a un servidor
+                <Icon name="users" size={16} /> {t('Crear o unirme a un servidor')}
               </button>
             </div>
           </main>

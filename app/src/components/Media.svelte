@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Todo lo adjunto en un chat: fotos y vídeos en columnas, archivos y
   // enlaces en lista.
   // El listado lo da el nodo sobre el historial entero, por páginas.
@@ -18,18 +19,37 @@
 
   let { onjump }: { onjump: (messageId: string) => void } = $props();
 
-  const KINDS: { kind: MediaKind; label: string; icon: string; count: () => number }[] = [
-    { kind: 'image', label: 'Fotos', icon: 'image', count: () => app.mediaCounts.images },
-    { kind: 'video', label: 'Vídeos', icon: 'video', count: () => app.mediaCounts.videos },
-    { kind: 'file', label: 'Archivos', icon: 'file', count: () => app.mediaCounts.files },
-    { kind: 'link', label: 'Enlaces', icon: 'link', count: () => app.mediaCounts.links },
+  const KINDS: { kind: MediaKind; label: () => string; icon: string; count: () => number }[] = [
+    { kind: 'image', label: () => t('Fotos'), icon: 'image', count: () => app.mediaCounts.images },
+    { kind: 'video', label: () => t('Vídeos'), icon: 'video', count: () => app.mediaCounts.videos },
+    { kind: 'file', label: () => t('Archivos'), icon: 'file', count: () => app.mediaCounts.files },
+    { kind: 'link', label: () => t('Enlaces'), icon: 'link', count: () => app.mediaCounts.links },
   ];
-  const EMPTY: Record<MediaKind, string> = {
-    image: 'fotos',
-    video: 'vídeos',
-    file: 'archivos',
-    link: 'enlaces',
-  };
+  // Frases enteras por tipo: en otros idiomas no basta con cambiar una palabra.
+  const searchIn = (k: MediaKind) =>
+    k === 'image'
+      ? t('Buscar en fotos')
+      : k === 'video'
+        ? t('Buscar en vídeos')
+        : k === 'file'
+          ? t('Buscar en archivos')
+          : t('Buscar en enlaces');
+  const noMatch = (k: MediaKind, query: string) =>
+    k === 'image'
+      ? t('Nada coincide con «{query}» en fotos.', { query })
+      : k === 'video'
+        ? t('Nada coincide con «{query}» en vídeos.', { query })
+        : k === 'file'
+          ? t('Nada coincide con «{query}» en archivos.', { query })
+          : t('Nada coincide con «{query}» en enlaces.', { query });
+  const noneYet = (k: MediaKind) =>
+    k === 'image'
+      ? t('Aún no hay fotos en este chat.')
+      : k === 'video'
+        ? t('Aún no hay vídeos en este chat.')
+        : k === 'file'
+          ? t('Aún no hay archivos en este chat.')
+          : t('Aún no hay enlaces en este chat.');
   /** Ancho mínimo de una columna del feed. */
   const COLUMN = 220;
 
@@ -137,8 +157,8 @@
 
   const isReady = (f: FileInfo) => f.ready || transfers[f.id]?.state === 'ready';
   const percent = (f: FileInfo) => {
-    const t = transfers[f.id];
-    return t && t.size > 0 ? Math.round((t.done / t.size) * 100) : 0;
+    const moving = transfers[f.id];
+    return moving && moving.size > 0 ? Math.round((moving.done / moving.size) * 100) : 0;
   };
   const isDownloading = (f: FileInfo) => !isReady(f) && transfers[f.id]?.state === 'downloading';
   const when = (ts: number) => `${formatDay(ts)}, ${formatTime(ts)}`;
@@ -160,7 +180,7 @@
     }
     saving = f.id;
     try {
-      if (await save(f)) app.notify('Archivo guardado');
+      if (await save(f)) app.notify(t('Archivo guardado'));
     } catch (e) {
       app.notify(errorText(e), 'error');
     } finally {
@@ -197,7 +217,7 @@
 
 <section class="media-view">
   <div class="bar">
-    <div class="kinds" role="tablist" aria-label="Tipo de adjunto">
+    <div class="kinds" role="tablist" aria-label={t('Tipo de adjunto')}>
       {#each KINDS as k (k.kind)}
         <button
           role="tab"
@@ -206,7 +226,7 @@
           onclick={() => pick(k.kind)}
         >
           <Icon name={k.icon} size={16} />
-          {k.label}
+          {k.label()}
           <span class="count">{k.count()}</span>
         </button>
       {/each}
@@ -217,8 +237,8 @@
       <input
         type="text"
         bind:value={typed}
-        placeholder="Buscar en {EMPTY[kind]}"
-        aria-label="Buscar en {EMPTY[kind]}"
+        placeholder={searchIn(kind)}
+        aria-label={searchIn(kind)}
         spellcheck="false"
         onkeydown={(e) => {
           if (e.key === 'Escape' && typed) {
@@ -228,7 +248,7 @@
         }}
       />
       {#if typed}
-        <button class="icon-btn" onclick={() => (typed = '')} title="Borrar" aria-label="Borrar búsqueda">
+        <button class="icon-btn" onclick={() => (typed = '')} title={t('Borrar')} aria-label={t('Borrar búsqueda')}>
           <Icon name="x" size={14} />
         </button>
       {/if}
@@ -245,18 +265,18 @@
     <div class="inner" bind:clientWidth={width}>
       {#if failed}
         <div class="state">
-          <p>No se pudo cargar: {failed}</p>
-          <button class="btn quiet" onclick={() => load(kind, query)}>Reintentar</button>
+          <p>{t('No se pudo cargar: {reason}', { reason: failed })}</p>
+          <button class="btn quiet" onclick={() => load(kind, query)}>{t('Reintentar')}</button>
         </div>
       {:else if shown === 0 && loading}
         <div class="state"><span class="spinner"></span></div>
       {:else if shown === 0}
         <div class="state">
           {#if query}
-            <p>Nada coincide con «{query}» en {EMPTY[kind]}.</p>
-            <button class="btn quiet" onclick={() => (typed = '')}>Quitar búsqueda</button>
+            <p>{noMatch(kind, query)}</p>
+            <button class="btn quiet" onclick={() => (typed = '')}>{t('Quitar búsqueda')}</button>
           {:else}
-            <p>Aún no hay {EMPTY[kind]} en este chat.</p>
+            <p>{noneYet(kind)}</p>
           {/if}
         </div>
       {:else if kind === 'link'}
@@ -273,13 +293,13 @@
                 <span class="name" title={link.url}>{link.title || link.url}</span>
                 {#if link.description}<span class="about">{link.description}</span>{/if}
                 <span class="sub">
-                  {link.site || link.host} · {item.mine ? 'Tú' : item.authorName} · {when(item.ts)}
+                  {link.site || link.host} · {item.mine ? t('Tú') : item.authorName} · {when(item.ts)}
                 </span>
               </span>
-              <button class="btn quiet" onclick={() => onjump(item.message)}>Ir al mensaje</button>
+              <button class="btn quiet" onclick={() => onjump(item.message)}>{t('Ir al mensaje')}</button>
               <button class="btn quiet" onclick={() => openLink(link.url)} title={link.url}>
                 <Icon name="link" size={16} />
-                Abrir
+                {t('Abrir')}
               </button>
             </li>
           {/each}
@@ -300,19 +320,19 @@
                 <span class="info">
                   <span class="name" title={f.name}>{f.name}</span>
                   <span class="sub">
-                    {formatSize(f.size)} · {m.mine ? 'Tú' : m.authorName} · {when(m.ts)}
-                    {#if isDownloading(f)}· Descargando… {percent(f)} %{/if}
+                    {formatSize(f.size)} · {m.mine ? t('Tú') : m.authorName} · {when(m.ts)}
+                    {#if isDownloading(f)}· {t('Descargando… {percent} %', { percent: percent(f) })}{/if}
                   </span>
                   {#if m.text}<span class="caption">{m.text}</span>{/if}
                 </span>
-                <button class="btn quiet" onclick={() => onjump(m.id)}>Ir al mensaje</button>
+                <button class="btn quiet" onclick={() => onjump(m.id)}>{t('Ir al mensaje')}</button>
                 <button
                   class="btn quiet"
                   onclick={() => saveAs(f)}
                   disabled={isDownloading(f) || saving === f.id}
                 >
                   <Icon name="download" size={16} />
-                  {isReady(f) ? 'Guardar como…' : 'Descargar'}
+                  {isReady(f) ? t('Guardar como…') : t('Descargar')}
                 </button>
               </li>
             {/if}
@@ -330,7 +350,11 @@
                       class="shot"
                       onclick={() => open(f)}
                       disabled={isDownloading(f)}
-                      aria-label="{isReady(f) ? (kind === 'video' ? 'Reproducir' : 'Ver') : 'Descargar'} {f.name}"
+                      aria-label={isReady(f)
+                        ? kind === 'video'
+                          ? t('Reproducir {name}', { name: f.name })
+                          : t('Ver {name}', { name: f.name })
+                        : t('Descargar {name}', { name: f.name })}
                     >
                       {#if f.thumb}
                         <img src={f.thumb} alt="" draggable="false" loading="lazy" />
@@ -350,14 +374,14 @@
                     </button>
                     <div class="meta">
                       <span class="who">
-                        <span class="author">{m.mine ? 'Tú' : m.authorName}</span>
+                        <span class="author">{m.mine ? t('Tú') : m.authorName}</span>
                         <span class="date">{when(m.ts)}</span>
                       </span>
                       <button
                         class="icon-btn"
                         onclick={() => onjump(m.id)}
-                        title="Ir al mensaje"
-                        aria-label="Ir al mensaje de {f.name}"
+                        title={t('Ir al mensaje')}
+                        aria-label={t('Ir al mensaje de {name}', { name: f.name })}
                       >
                         <Icon name="message" size={16} />
                       </button>

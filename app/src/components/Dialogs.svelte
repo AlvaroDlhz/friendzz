@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   import { tick, untrack } from 'svelte';
   import { call, type Invite } from '../lib/api';
   import Icon from './Icon.svelte';
@@ -118,10 +119,10 @@
 </script>
 
 {#if app.dialog === 'contact'}
-  <Modal title="Añadir contacto" onclose={close}>
+  <Modal title={t('Añadir contacto')} onclose={close}>
     <form onsubmit={submit(addContact)}>
       <div class="field">
-        <label for="friend-code">Código de la otra persona</label>
+        <label for="friend-code">{t('Código de la otra persona')}</label>
         <!-- svelte-ignore a11y_autofocus -->
         <input
           id="friend-code"
@@ -135,15 +136,15 @@
         {#if error}<p class="error">{error}</p>{/if}
       </div>
       <button class="btn primary" type="submit" disabled={!value.trim() || busy}>
-        Añadir contacto
+        {t('Añadir contacto')}
       </button>
     </form>
     <hr />
-    <CodeBox label="Tu código, para que te añadan a ti" {code} />
-    <p class="hint">Basta con que uno de los dos añada al otro.</p>
+    <CodeBox label={t('Tu código, para que te añadan a ti')} {code} />
+    <p class="hint">{t('Basta con que uno de los dos añada al otro.')}</p>
   </Modal>
 {:else if app.dialog === 'server'}
-  <Modal title="Añadir un servidor" onclose={close}>
+  <Modal title={t('Añadir un servidor')} onclose={close}>
     <div class="tabs" role="tablist">
       <button
         role="tab"
@@ -151,7 +152,7 @@
         class:on={serverTab === 'create'}
         onclick={() => switchTab('create')}
       >
-        Crear uno nuevo
+        {t('Crear uno nuevo')}
       </button>
       <button
         role="tab"
@@ -159,34 +160,36 @@
         class:on={serverTab === 'join'}
         onclick={() => switchTab('join')}
       >
-        Tengo una invitación
+        {t('Tengo una invitación')}
       </button>
     </div>
     {#if serverTab === 'create'}
       <form onsubmit={submit(createServer)}>
         <div class="field">
-          <label for="server-name">Nombre del servidor</label>
+          <label for="server-name">{t('Nombre del servidor')}</label>
           <!-- svelte-ignore a11y_autofocus -->
           <input
             id="server-name"
             class="input"
             bind:value
             maxlength="64"
-            placeholder="Los del viernes"
+            placeholder={t('Los del viernes')}
             autocomplete="off"
             autofocus
           />
           {#if error}<p class="error">{error}</p>{/if}
-          <p class="hint">Se crea en tu equipo, con un canal #general. Luego podrás invitar gente.</p>
+          <p class="hint">
+            {t('Se crea en tu equipo, con un canal #general. Luego podrás invitar gente.')}
+          </p>
         </div>
         <button class="btn primary" type="submit" disabled={!value.trim() || busy}>
-          Crear servidor
+          {t('Crear servidor')}
         </button>
       </form>
     {:else}
       <form onsubmit={submit(joinServer)}>
         <div class="field">
-          <label for="invite-code">Código de invitación</label>
+          <label for="invite-code">{t('Código de invitación')}</label>
           <!-- svelte-ignore a11y_autofocus -->
           <input
             id="invite-code"
@@ -198,22 +201,24 @@
             autofocus
           />
           {#if error}<p class="error">{error}</p>{/if}
-          <p class="hint">Quien te invitó tiene que tener la app abierta para dejarte entrar.</p>
+          <p class="hint">
+            {t('Quien te invitó tiene que tener la app abierta para dejarte entrar.')}
+          </p>
         </div>
         <button class="btn primary" type="submit" disabled={!value.trim() || busy}>
-          {#if busy}<span class="spinner"></span> Conectando…{:else}Unirme al servidor{/if}
+          {#if busy}<span class="spinner"></span> {t('Conectando…')}{:else}{t('Unirme al servidor')}{/if}
         </button>
       </form>
     {/if}
   </Modal>
 {:else if app.dialog === 'invite'}
-  <Modal title="Invitar a {app.server?.name ?? ''}" onclose={close}>
-    <CodeBox label="Código de invitación" {code} primary />
+  <Modal title={t('Invitar a {name}', { name: app.server?.name ?? '' })} onclose={close}>
+    <CodeBox label={t('Código de invitación')} {code} primary />
     {#if error}<p class="error">{error}</p>{/if}
     <p class="hint">
-      Envíaselo a quien quieras invitar. La entrada pasa por tu equipo, así que tienes que tener
-      la app abierta cuando lo use. Cualquiera que tenga el código puede entrar mientras la
-      invitación siga activa.
+      {t(
+        'Envíaselo a quien quieras invitar. La entrada pasa por tu equipo, así que tienes que tener la app abierta cuando lo use. Cualquiera que tenga el código puede entrar mientras la invitación siga activa.',
+      )}
     </p>
     <button
       class="btn quiet manage"
@@ -222,14 +227,14 @@
         app.dialog = 'serverSettings';
       }}
     >
-      Gestionar invitaciones
+      {t('Gestionar invitaciones')}
     </button>
   </Modal>
 {:else if app.dialog === 'channel'}
-  <Modal title="Crear canal" onclose={close}>
+  <Modal title={t('Crear canal')} onclose={close}>
     <form onsubmit={submit(createChannel)}>
       <div class="field">
-        <span class="label" id="kind-label">Tipo de canal</span>
+        <span class="label" id="kind-label">{t('Tipo de canal')}</span>
         <div class="kinds" role="radiogroup" aria-labelledby="kind-label">
           <button
             type="button"
@@ -240,8 +245,8 @@
           >
             <Icon name="hash" size={20} />
             <span class="kind-text">
-              <strong>Texto</strong>
-              <span>Mensajes, imágenes y archivos</span>
+              <strong>{t('Texto')}</strong>
+              <span>{t('Mensajes, imágenes y archivos')}</span>
             </span>
           </button>
           <button
@@ -253,28 +258,28 @@
           >
             <Icon name="volume" size={20} />
             <span class="kind-text">
-              <strong>Voz</strong>
-              <span>Hablar en directo, hasta 8 personas</span>
+              <strong>{t('Voz')}</strong>
+              <span>{t('Hablar en directo, hasta 8 personas')}</span>
             </span>
           </button>
         </div>
       </div>
       <div class="field">
-        <label for="channel-name">Nombre del canal</label>
+        <label for="channel-name">{t('Nombre del canal')}</label>
         <!-- svelte-ignore a11y_autofocus -->
         <input
           id="channel-name"
           class="input"
           bind:value
           maxlength="64"
-          placeholder={channelKind === 'voice' ? 'Sala de estar' : 'planes'}
+          placeholder={channelKind === 'voice' ? t('Sala de estar') : t('planes')}
           autocomplete="off"
           autofocus
         />
         {#if error}<p class="error">{error}</p>{/if}
       </div>
       <button class="btn primary" type="submit" disabled={!value.trim() || busy}>
-        Crear canal
+        {t('Crear canal')}
       </button>
     </form>
   </Modal>

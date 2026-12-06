@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t, tError } from '../lib/i18n.svelte';
   // Botón de Ajustes que comprueba qué puede hacer este equipo con vídeo y
   // deja el resultado listo para copiar.
   import { copy } from '../lib/format';
@@ -13,34 +14,37 @@
     if (running) return;
     running = true;
     report = '';
-    doing = 'Empezando…';
+    doing = t('Empezando…');
     try {
       report = await probeVideo((s) => (doing = s));
     } catch (e) {
-      report = `La prueba se interrumpió: ${e instanceof Error ? e.message : String(e)}`;
+      report = t('La prueba se interrumpió: {reason}', {
+        reason: tError(e instanceof Error ? e.message : String(e)),
+      });
     } finally {
       running = false;
     }
   }
 
   async function copyReport() {
-    if (await copy(report)) app.notify('Informe copiado');
-    else app.notify('No se pudo copiar', 'error');
+    if (await copy(report)) app.notify(t('Informe copiado'));
+    else app.notify(t('No se pudo copiar'), 'error');
   }
 </script>
 
 <div class="field">
-  <span class="label">Prueba de vídeo</span>
+  <span class="label">{t('Prueba de vídeo')}</span>
   <p class="hint">
-    Comprueba si este equipo puede con videollamadas a 1080p y 60 fps: abre la cámara un momento y
-    mide la compresión. Tarda alrededor de un minuto y no envía nada a nadie.
+    {t(
+      'Comprueba si este equipo puede con videollamadas a 1080p y 60 fps: abre la cámara un momento y mide la compresión. Tarda alrededor de un minuto y no envía nada a nadie.',
+    )}
   </p>
   <div class="actions">
     <button class="btn quiet" onclick={run} disabled={running}>
-      {running ? 'Probando…' : report ? 'Repetir la prueba' : 'Probar vídeo'}
+      {running ? t('Probando…') : report ? t('Repetir la prueba') : t('Probar vídeo')}
     </button>
     {#if report && !running}
-      <button class="btn quiet" onclick={copyReport}>Copiar informe</button>
+      <button class="btn quiet" onclick={copyReport}>{t('Copiar informe')}</button>
     {/if}
     {#if running}<span class="doing" aria-live="polite">{doing}</span>{/if}
   </div>

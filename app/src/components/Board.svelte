@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Tablero infinito del chat abierto. Lo dibujado se guarda en el registro
   // del chat, como los mensajes; los cursores y lo que alguien tiene a medio
   // dibujar viajan aparte y no se guardan.
@@ -31,17 +32,17 @@
   import { app, message as errorText, type BoardEvent } from '../lib/state.svelte';
   import Icon from './Icon.svelte';
 
-  const TOOLS: { id: Tool; icon: string; label: string; key: string }[] = [
-    { id: 'select', icon: 'cursor', label: 'Seleccionar', key: 'V' },
-    { id: 'hand', icon: 'hand', label: 'Mover la vista', key: 'H' },
-    { id: 'pen', icon: 'pencil', label: 'Lápiz', key: 'P' },
-    { id: 'rect', icon: 'square', label: 'Rectángulo', key: 'R' },
-    { id: 'ellipse', icon: 'circle', label: 'Elipse', key: 'O' },
-    { id: 'line', icon: 'line', label: 'Línea', key: 'L' },
-    { id: 'arrow', icon: 'arrow', label: 'Flecha', key: 'A' },
-    { id: 'text', icon: 'type', label: 'Texto', key: 'T' },
+  const TOOLS: { id: Tool; icon: string; label: () => string; key: string }[] = [
+    { id: 'select', icon: 'cursor', label: () => t('Seleccionar'), key: 'V' },
+    { id: 'hand', icon: 'hand', label: () => t('Mover la vista'), key: 'H' },
+    { id: 'pen', icon: 'pencil', label: () => t('Lápiz'), key: 'P' },
+    { id: 'rect', icon: 'square', label: () => t('Rectángulo'), key: 'R' },
+    { id: 'ellipse', icon: 'circle', label: () => t('Elipse'), key: 'O' },
+    { id: 'line', icon: 'line', label: () => t('Línea'), key: 'L' },
+    { id: 'arrow', icon: 'arrow', label: () => t('Flecha'), key: 'A' },
+    { id: 'text', icon: 'type', label: () => t('Texto'), key: 'T' },
   ];
-  const SIZE_NAMES = ['Fino', 'Medio', 'Grueso'];
+  const SIZE_NAMES = [() => t('Fino'), () => t('Medio'), () => t('Grueso')];
   const MIN_ZOOM = 0.1;
   const MAX_ZOOM = 8;
   /** Cada cuánto se avisa a los demás de dónde estoy, como mucho. */
@@ -184,7 +185,7 @@
     return (
       app.members.find((m) => m.id === id)?.name ??
       app.contacts.find((c) => c.id === id)?.name ??
-      'Alguien'
+      t('Alguien')
     );
   }
 
@@ -846,7 +847,7 @@
       e.preventDefault();
       spaceHeld = true;
     } else {
-      const match = TOOLS.find((t) => t.key.toLowerCase() === k);
+      const match = TOOLS.find((entry) => entry.key.toLowerCase() === k);
       if (!match) return;
       tool = match.id;
     }
@@ -970,7 +971,7 @@
       style:color={editing.color}
       rows="1"
       spellcheck="false"
-      placeholder="Escribe…"
+      placeholder={t('Escribe…')}
       oninput={placeEditor}
       onblur={finishText}
       onkeydown={(e) => {
@@ -986,43 +987,44 @@
     <div class="center"><span class="spinner"></span></div>
   {:else if empty && !editing}
     <div class="center">
-      <p class="lead">El tablero está vacío</p>
+      <p class="lead">{t('El tablero está vacío')}</p>
       <p class="hint">
-        Elige una herramienta y dibuja. Todos los de este chat ven lo mismo, al momento.
+        {t('Elige una herramienta y dibuja. Todos los de este chat ven lo mismo, al momento.')}
       </p>
     </div>
   {/if}
 
-  <div class="toolbar" role="toolbar" aria-label="Herramientas">
-    {#each TOOLS as t (t.id)}
+  <div class="toolbar" role="toolbar" aria-label={t('Herramientas')}>
+    {#each TOOLS as entry (entry.id)}
       <button
         class="tool"
-        class:on={tool === t.id}
-        onclick={() => chooseTool(t.id)}
-        title="{t.label} ({t.key})"
-        aria-label={t.label}
-        aria-pressed={tool === t.id}
+        class:on={tool === entry.id}
+        onclick={() => chooseTool(entry.id)}
+        title="{entry.label()} ({entry.key})"
+        aria-label={entry.label()}
+        aria-pressed={tool === entry.id}
       >
-        <Icon name={t.icon} size={18} />
+        <Icon name={entry.icon} size={18} />
       </button>
     {/each}
   </div>
 
   <div class="styles">
-    <div class="swatches" role="group" aria-label="Color">
+    <div class="swatches" role="group" aria-label={t('Color')}>
       {#each COLORS as c (c)}
         <button
           class="swatch"
           class:on={color === c}
           style:--c={c}
           onclick={() => restyle({ color: c })}
-          aria-label="Color {c}"
+          aria-label={t('Color {color}', { color: c })}
           aria-pressed={color === c}
         ></button>
       {/each}
     </div>
-    <div class="sizes" role="group" aria-label="Grosor">
-      {#each SIZE_NAMES as name, i (name)}
+    <div class="sizes" role="group" aria-label={t('Grosor')}>
+      {#each SIZE_NAMES as sizeName, i (i)}
+        {@const name = sizeName()}
         <button
           class="tool"
           class:on={sizeIndex === i}
@@ -1036,39 +1038,39 @@
       {/each}
     </div>
     {#if selectedCount > 0}
-      <button class="tool danger" onclick={removeSelected} title="Eliminar (Supr)" aria-label="Eliminar">
+      <button class="tool danger" onclick={removeSelected} title={t('Eliminar (Supr)')} aria-label={t('Eliminar')}>
         <Icon name="trash" size={18} />
       </button>
     {/if}
   </div>
 
   <div class="corner">
-    <button class="tool" onclick={undo} disabled={!canUndo} title="Deshacer (Ctrl+Z)" aria-label="Deshacer">
+    <button class="tool" onclick={undo} disabled={!canUndo} title={t('Deshacer (Ctrl+Z)')} aria-label={t('Deshacer')}>
       <Icon name="undo" size={18} />
     </button>
     <button
       class="tool"
       onclick={redo}
       disabled={!canRedo}
-      title="Rehacer (Ctrl+Mayús+Z)"
-      aria-label="Rehacer"
+      title={t('Rehacer (Ctrl+Mayús+Z)')}
+      aria-label={t('Rehacer')}
     >
       <Icon name="redo" size={18} />
     </button>
     <span class="sep"></span>
-    <button class="tool" onclick={() => zoomBy(1 / 1.25)} title="Alejar" aria-label="Alejar">
+    <button class="tool" onclick={() => zoomBy(1 / 1.25)} title={t('Alejar')} aria-label={t('Alejar')}>
       <Icon name="minus" size={18} />
     </button>
-    <button class="zoom" onclick={fit} title="Encuadrar todo">{zoomShown}%</button>
-    <button class="tool" onclick={() => zoomBy(1.25)} title="Acercar" aria-label="Acercar">
+    <button class="zoom" onclick={fit} title={t('Encuadrar todo')}>{zoomShown}%</button>
+    <button class="tool" onclick={() => zoomBy(1.25)} title={t('Acercar')} aria-label={t('Acercar')}>
       <Icon name="plus" size={18} />
     </button>
   </div>
 
   {#if others.length > 0}
-    <div class="people" aria-label="En el tablero ahora">
+    <div class="people" aria-label={t('En el tablero ahora')}>
       {#each others as person (person.id)}
-        <span class="person" style:--c={person.color} title="{person.name} está en el tablero">
+        <span class="person" style:--c={person.color} title={t('{name} está en el tablero', { name: person.name })}>
           {person.name}
         </span>
       {/each}

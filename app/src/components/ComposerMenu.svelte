@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Menú que se abre hacia arriba desde un botón de la barra de escritura.
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
@@ -98,7 +99,7 @@
         <span class="name">{option.label}</span>
         <span class="hint">{option.hint}</span>
       </span>
-      {#if option.soon}<span class="soon">Pronto</span>{/if}
+      {#if option.soon}<span class="soon">{t('Pronto')}</span>{/if}
     </button>
   {/each}
 </div>

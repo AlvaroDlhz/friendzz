@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   import { app } from '../lib/state.svelte';
   import { fold } from '../lib/emoji';
   import { initial } from '../lib/format';
@@ -40,7 +41,7 @@
      (o al entrar con el teclado), por encima del resto sin mover nada. -->
 <div class="edge" class:unread>
   <span class="grip" aria-hidden="true"></span>
-<nav class="rail" aria-label="Servidores">
+<nav class="rail" aria-label={t('Servidores')}>
   <button class="row" class:active={app.view.kind !== 'server'} onclick={() => app.openHome()}>
     <span class="item">
       <Icon name="message" size={22} />
@@ -48,7 +49,7 @@
         <span class="badge">{app.dmUnread > 99 ? '99+' : app.dmUnread}</span>
       {/if}
     </span>
-    <span class="name">Mensajes directos</span>
+    <span class="name">{t('Mensajes directos')}</span>
   </button>
 
   <span class="rule"></span>
@@ -59,14 +60,14 @@
       <input
         type="text"
         bind:value={query}
-        placeholder="Buscar servidor"
-        aria-label="Buscar servidor"
+        placeholder={t('Buscar servidor')}
+        aria-label={t('Buscar servidor')}
         spellcheck="false"
         autocomplete="off"
         onkeydown={onSearchKey}
       />
       {#if query}
-        <button onclick={() => (query = '')} title="Borrar" aria-label="Borrar búsqueda">
+        <button onclick={() => (query = '')} title={t('Borrar')} aria-label={t('Borrar búsqueda')}>
           <Icon name="x" size={14} />
         </button>
       {/if}
@@ -75,7 +76,7 @@
 
   <div class="list">
     {#if needle && shown.length === 0}
-      <p class="none">Ningún servidor se llama así.</p>
+      <p class="none">{t('Ningún servidor se llama así.')}</p>
     {/if}
     {#each shown as server (server.id)}
       {@const count = app.serverUnread(server.id)}
@@ -102,7 +103,7 @@
     {#if !needle}
       <button class="row quiet" onclick={() => (app.dialog = 'server')}>
         <span class="item add"><Icon name="plus" size={22} /></span>
-        <span class="name">Añadir servidor</span>
+        <span class="name">{t('Añadir servidor')}</span>
       </button>
     {/if}
   </div>
@@ -111,7 +112,7 @@
   <div class="bottom">
     <button class="row quiet" onclick={() => (app.dialog = 'settings')}>
       <span class="item plain"><Icon name="settings" size={20} /></span>
-      <span class="name">Ajustes</span>
+      <span class="name">{t('Ajustes')}</span>
     </button>
   </div>
 </nav>

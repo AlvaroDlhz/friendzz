@@ -1,6 +1,7 @@
 // Estado de la interfaz. La verdad está en el nodo; aquí solo se guarda lo
 // que se muestra y se refresca cuando el nodo avisa de cambios.
 
+import { t, tError } from './i18n.svelte';
 import { onFileEvent } from './files.svelte';
 import { stickers } from './stickers.svelte';
 import { hasLink } from './links';
@@ -55,7 +56,7 @@ export type Dialog =
 export type ServerSection = 'general' | 'channels' | 'members' | 'invites' | 'you';
 
 /** Secciones de los ajustes del programa. */
-export type SettingsSection = 'profile' | 'media' | 'privacy' | 'security' | 'about';
+export type SettingsSection = 'profile' | 'language' | 'media' | 'privacy' | 'security' | 'about';
 
 const PAGE = 80;
 /** Resultados que trae cada tanda de una búsqueda. */
@@ -463,7 +464,7 @@ class AppState {
     // La cámara se apagó sola: se dice por qué, una vez.
     const failed = voice.current?.videoError;
     if (failed && failed !== this.voice.current?.videoError) {
-      this.notify(`La cámara se apagó: ${failed}`, 'error');
+      this.notify(t('La cámara se apagó: {reason}', { reason: tError(failed) }), 'error');
     }
     this.voice = voice;
     this.speaking = Object.fromEntries(
@@ -594,7 +595,7 @@ class AppState {
       case 'joinDenied':
         break;
       case 'expelled':
-        this.notify(`Te han expulsado de «${event.name}»`);
+        this.notify(t('Te han expulsado de «{name}»', { name: event.name }));
         this.#scheduleRefresh();
         break;
       case 'artifacts':
@@ -638,8 +639,9 @@ class AppState {
   }
 }
 
+/** El texto de un error, en el idioma elegido. */
 export function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  return tError(e instanceof Error ? e.message : String(e));
 }
 
 export const app = new AppState();

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Recorte cuadrado: la imagen se arrastra y se amplía dentro del marco, y
   // se guarda reducida a 256 px.
 
@@ -116,7 +117,9 @@
     style:width="{FRAME}px"
     style:height="{FRAME}px"
     role="application"
-    aria-label="Recorte de la imagen. Arrastra o usa las flechas para moverla y + o - para ampliarla."
+    aria-label={t(
+      'Recorte de la imagen. Arrastra o usa las flechas para moverla y + o - para ampliarla.',
+    )}
     tabindex="0"
     onpointerdown={down}
     onpointermove={move}
@@ -140,7 +143,7 @@
   </div>
 
   <label class="zoom">
-    <span class="hint">Zoom</span>
+    <span class="hint">{t('Zoom')}</span>
     <input
       type="range"
       min="1"
@@ -151,13 +154,13 @@
       disabled={!natural}
     />
   </label>
-  <p class="hint">Arrastra la imagen para encuadrarla.</p>
+  <p class="hint">{t('Arrastra la imagen para encuadrarla.')}</p>
 
   <div class="buttons">
-    <button class="btn quiet" type="button" onclick={oncancel} disabled={busy}>Cancelar</button>
+    <button class="btn quiet" type="button" onclick={oncancel} disabled={busy}>{t('Cancelar')}</button>
     <button class="btn primary" type="button" onclick={confirm} disabled={!natural || busy}>
       {#if busy}<span class="spinner"></span>{/if}
-      Usar esta imagen
+      {t('Usar esta imagen')}
     </button>
   </div>
 </div>

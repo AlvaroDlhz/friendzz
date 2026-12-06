@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Menú flotante de un mensaje: el del clic derecho y el de los botones
   // que aparecen al pasar el ratón.
   import { onMount, tick } from 'svelte';
@@ -107,8 +108,10 @@
         role="menuitem"
         class:mine
         onclick={pick(() => onreact(emoji))}
-        title={mine ? 'Quitar reacción' : 'Reaccionar'}
-        aria-label="{mine ? 'Quitar reacción' : 'Reaccionar con'} {emoji}"
+        title={mine ? t('Quitar reacción') : t('Reaccionar')}
+        aria-label={mine
+          ? t('Quitar la reacción {emoji}', { emoji })
+          : t('Reaccionar con {emoji}', { emoji })}
       >
         {emoji}
       </button>
@@ -117,28 +120,28 @@
       role="menuitem"
       class="more"
       onclick={pick(onmore)}
-      title="Más emojis"
-      aria-label="Reaccionar con otro emoji"
+      title={t('Más emojis')}
+      aria-label={t('Reaccionar con otro emoji')}
     >
       <Icon name="plus" size={18} />
     </button>
   </div>
   {#if !emojiOnly}
     <div class="items">
-      <button role="menuitem" onclick={pick(onreply)}><Icon name="reply" size={16} /> Responder</button>
+      <button role="menuitem" onclick={pick(onreply)}><Icon name="reply" size={16} /> {t('Responder')}</button>
       {#if msg.text}
         <button role="menuitem" onclick={pick(oncopy)}>
-          <Icon name="copy" size={16} /> Copiar texto
+          <Icon name="copy" size={16} /> {t('Copiar texto')}
         </button>
       {/if}
       {#if msg.mine}
         {#if msg.text}
           <button role="menuitem" onclick={pick(onedit)}>
-            <Icon name="pencil" size={16} /> Editar
+            <Icon name="pencil" size={16} /> {t('Editar')}
           </button>
         {/if}
         <button role="menuitem" class="danger" onclick={pick(ondelete)}>
-          <Icon name="trash" size={16} /> Eliminar
+          <Icon name="trash" size={16} /> {t('Eliminar')}
         </button>
       {/if}
     </div>

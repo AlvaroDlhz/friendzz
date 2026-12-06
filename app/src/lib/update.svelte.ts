@@ -1,5 +1,6 @@
 // Actualizaciones del programa: buscar, avisar e instalar.
 
+import { tError } from './i18n.svelte';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { inTauri } from './api';
@@ -59,7 +60,7 @@ class Updates {
       }
     } catch (e) {
       // Sin conexión es lo normal: solo se cuenta si lo pidió el usuario.
-      if (manual) this.error = String(e);
+      if (manual) this.error = tError(String(e));
     } finally {
       this.checking = false;
     }
@@ -74,7 +75,7 @@ class Updates {
     try {
       await invoke('update_install');
     } catch (e) {
-      this.error = String(e);
+      this.error = tError(String(e));
       this.installing = false;
     }
   }

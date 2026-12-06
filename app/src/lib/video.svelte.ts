@@ -1,6 +1,7 @@
 // Vídeo de la llamada: recibe del nodo las imágenes comprimidas de cada
 // persona (también las mías), las descomprime y las pinta en su recuadro.
 
+import { t } from './i18n.svelte';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { devBase, inTauri } from './api';
 
@@ -69,7 +70,7 @@ class Feed {
 
   #decode(frame: Incoming) {
     if (typeof VideoDecoder === 'undefined') {
-      this.onfail('Este equipo no puede mostrar vídeo.');
+      this.onfail(t('Este equipo no puede mostrar vídeo.'));
       return this.#wait();
     }
     if (this.#decoder && this.#decoder.decodeQueueSize > MAX_QUEUE && !frame.key) {
@@ -114,7 +115,7 @@ class Feed {
   #failed() {
     this.#close();
     this.#wait();
-    if (this.#packed) this.onfail('Este equipo no puede mostrar este vídeo.');
+    if (this.#packed) this.onfail(t('Este equipo no puede mostrar este vídeo.'));
     else this.#packed = true;
   }
 

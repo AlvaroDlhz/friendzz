@@ -65,7 +65,7 @@ fn misplaced(s: &str) -> Error {
     if s.starts_with(INVITE_PREFIX) {
         Error::Invalid(
             "esto es una invitación a un servidor, no el código de una persona; \
-             pégala en «Unirme a un servidor»",
+             úsala en «Añadir servidor»",
         )
     } else if s.starts_with(FRIEND_PREFIX) {
         Error::Invalid(

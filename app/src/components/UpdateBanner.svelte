@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   import { app } from '../lib/state.svelte';
   import { updates } from '../lib/update.svelte';
   import Icon from './Icon.svelte';
@@ -17,8 +18,9 @@
   <div class="banner" role="status">
     <span class="spinner small"></span>
     <span class="text">
-      Descargando la versión nueva{percent === null ? '…' : ` · ${percent} %`}. friendzz se
-      reiniciará solo.
+      {percent === null
+        ? t('Descargando la versión nueva… friendzz se reiniciará solo.')
+        : t('Descargando la versión nueva · {percent} %. friendzz se reiniciará solo.', { percent })}
     </span>
   </div>
 {:else if offer}
@@ -28,21 +30,23 @@
       {#if updates.error}
         {updates.error}
       {:else if app.outdated}
-        Hay una versión nueva de friendzz ({offer.version}). La necesitas para ver todo lo que
-        envían los demás.
+        {t(
+          'Hay una versión nueva de friendzz ({version}). La necesitas para ver todo lo que envían los demás.',
+          { version: offer.version },
+        )}
       {:else}
-        Hay una versión nueva de friendzz ({offer.version}).
+        {t('Hay una versión nueva de friendzz ({version}).', { version: offer.version })}
       {/if}
     </span>
     <button class="act" onclick={() => updates.install()}>
-      {updates.error ? 'Reintentar' : 'Actualizar y reiniciar'}
+      {updates.error ? t('Reintentar') : t('Actualizar y reiniciar')}
     </button>
-    {#if app.voice.current}<span class="note">Cortará la llamada de voz</span>{/if}
+    {#if app.voice.current}<span class="note">{t('Cortará la llamada de voz')}</span>{/if}
     <button
       class="close"
       onclick={() => (updates.dismissed = offer.version)}
-      title="Ahora no"
-      aria-label="Ahora no"
+      title={t('Ahora no')}
+      aria-label={t('Ahora no')}
     >
       <Icon name="x" size={16} />
     </button>
@@ -51,11 +55,11 @@
   <div class="banner warn" role="status">
     <Icon name="download" size={16} />
     <span class="text">
-      Alguien usa una versión más nueva de friendzz. Actualiza para ver todo lo que envía.
+      {t('Alguien usa una versión más nueva de friendzz. Actualiza para ver todo lo que envía.')}
     </span>
     {#if updates.enabled}
       <button class="act" onclick={() => updates.check(true)} disabled={updates.checking}>
-        {updates.checking ? 'Buscando…' : 'Buscar actualización'}
+        {updates.checking ? t('Buscando…') : t('Buscar actualización')}
       </button>
     {/if}
   </div>

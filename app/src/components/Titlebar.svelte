@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Barra superior propia: sustituye a la del gestor de ventanas.
   import { onMount } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -23,17 +24,17 @@
     {title}
   </span>
   <div class="controls">
-    <button onclick={() => win.minimize()} title="Minimizar" aria-label="Minimizar">
+    <button onclick={() => win.minimize()} title={t('Minimizar')} aria-label={t('Minimizar')}>
       <Icon name="minus" size={16} />
     </button>
     <button
       onclick={() => win.toggleMaximize()}
-      title={maximized ? 'Restaurar' : 'Maximizar'}
-      aria-label={maximized ? 'Restaurar' : 'Maximizar'}
+      title={maximized ? t('Restaurar') : t('Maximizar')}
+      aria-label={maximized ? t('Restaurar') : t('Maximizar')}
     >
       <Icon name={maximized ? 'restore' : 'square'} size={14} />
     </button>
-    <button class="close" onclick={() => win.close()} title="Cerrar" aria-label="Cerrar">
+    <button class="close" onclick={() => win.close()} title={t('Cerrar')} aria-label={t('Cerrar')}>
       <Icon name="x" size={16} />
     </button>
   </div>

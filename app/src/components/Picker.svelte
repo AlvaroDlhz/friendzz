@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Panel flotante para elegir un emoji, un sticker o un GIF. Se abre
   // encima del punto que se le indica y se cierra al pulsar fuera.
   import { onMount, tick, untrack } from 'svelte';
@@ -9,11 +10,12 @@
   import StickerGrid from './StickerGrid.svelte';
 
   type Tab = 'emoji' | 'sticker' | 'gif';
-  const TABS: { tab: Tab; label: string; search: string }[] = [
-    { tab: 'emoji', label: 'Emojis', search: 'Buscar emojis' },
-    { tab: 'sticker', label: 'Stickers', search: 'Buscar stickers' },
-    { tab: 'gif', label: 'GIFs', search: 'Buscar GIFs' },
-  ];
+  const TABS = $derived<{ tab: Tab; label: string; search: string }[]>([
+    { tab: 'emoji', label: t('Emojis'), search: t('Buscar emojis') },
+    { tab: 'sticker', label: t('Stickers'), search: t('Buscar stickers') },
+    { tab: 'gif', label: t('GIFs'), search: t('Buscar GIFs') },
+  ]);
+  const TAB_IDS: Tab[] = ['emoji', 'sticker', 'gif'];
   const LAST_TAB = 'friendzz.picker.tab';
 
   let {
@@ -45,9 +47,9 @@
   let tab = $state<Tab>(
     untrack(() => emojiOnly)
       ? 'emoji'
-      : (TABS.find((t) => t.tab === localStorage.getItem(LAST_TAB))?.tab ?? 'emoji'),
+      : (TAB_IDS.find((id) => id === localStorage.getItem(LAST_TAB)) ?? 'emoji'),
   );
-  const current = $derived(TABS.find((t) => t.tab === tab)!);
+  const current = $derived(TABS.find((entry) => entry.tab === tab)!);
 
   function place() {
     if (!panel) return;
@@ -101,15 +103,15 @@
   style:left="{left}px"
   style:top="{top}px"
   role="dialog"
-  aria-label={emojiOnly ? 'Elegir un emoji' : 'Emojis, stickers y GIFs'}
+  aria-label={emojiOnly ? t('Elegir un emoji') : t('Emojis, stickers y GIFs')}
   tabindex="-1"
   onkeydown={onKey}
 >
   {#if !emojiOnly}
-    <div class="tabs" role="tablist" aria-label="Qué enviar">
-      {#each TABS as t (t.tab)}
-        <button role="tab" aria-selected={tab === t.tab} onclick={() => show(t.tab)}>
-          {t.label}
+    <div class="tabs" role="tablist" aria-label={t('Qué enviar')}>
+      {#each TABS as entry (entry.tab)}
+        <button role="tab" aria-selected={tab === entry.tab} onclick={() => show(entry.tab)}>
+          {entry.label}
         </button>
       {/each}
     </div>
@@ -126,7 +128,7 @@
       autocomplete="off"
     />
     {#if query}
-      <button class="icon-btn" onclick={() => (query = '')} title="Borrar" aria-label="Borrar búsqueda">
+      <button class="icon-btn" onclick={() => (query = '')} title={t('Borrar')} aria-label={t('Borrar búsqueda')}>
         <Icon name="x" size={14} />
       </button>
     {/if}

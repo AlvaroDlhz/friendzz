@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n, t } from '../lib/i18n.svelte';
   // Todos los emojis, por grupos, con los usados hace poco arriba.
   import { emojiGroups, fold, recentEmojis, type EmojiGroup } from '../lib/emoji';
 
@@ -12,10 +13,15 @@
   let recent = $state(recentEmojis());
   let scroller = $state<HTMLDivElement>();
 
-  emojiGroups().then(
-    (g) => (groups = g),
-    () => (failed = true),
-  );
+  // Los nombres van en el idioma de la app.
+  $effect(() => {
+    const locale = i18n.locale;
+    failed = false;
+    emojiGroups(locale).then(
+      (g) => locale === i18n.locale && (groups = g),
+      () => locale === i18n.locale && (failed = true),
+    );
+  });
 
   const names = $derived(
     new Map((groups ?? []).flatMap((g) => g.emojis.map((e) => [e[0], e[1]] as const))),
@@ -37,13 +43,13 @@
 </script>
 
 {#if failed}
-  <p class="state">No se pudieron cargar los emojis.</p>
+  <p class="state">{t('No se pudieron cargar los emojis.')}</p>
 {:else if !groups}
   <p class="state"><span class="spinner"></span></p>
 {:else if found}
   <div class="scroll">
     {#if found.length === 0}
-      <p class="state">Ningún emoji coincide con «{query.trim()}».</p>
+      <p class="state">{t('Ningún emoji coincide con «{query}».', { query: query.trim() })}</p>
     {:else}
       <div class="grid">
         {#each found as e (e[0])}
@@ -53,9 +59,9 @@
     {/if}
   </div>
 {:else}
-  <nav aria-label="Grupos de emojis">
+  <nav aria-label={t('Grupos de emojis')}>
     {#if recent.length > 0}
-      <button onclick={() => jump('recent')} title="Usados hace poco" aria-label="Usados hace poco">
+      <button onclick={() => jump('recent')} title={t('Usados hace poco')} aria-label={t('Usados hace poco')}>
         🕒
       </button>
     {/if}
@@ -66,7 +72,7 @@
   <div class="scroll" bind:this={scroller}>
     {#if recent.length > 0}
       <section data-group="recent">
-        <h3>Usados hace poco</h3>
+        <h3>{t('Usados hace poco')}</h3>
         <div class="grid">
           {#each recent as emoji (emoji)}
             <button

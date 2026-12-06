@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // Tarjeta que sale al tocar un sticker del chat: de qué pack es y
   // guardarlo entre los míos.
   import { onMount, tick } from 'svelte';
@@ -54,7 +55,7 @@
     saving = true;
     try {
       await stickers.save(app.chatId, msg.id);
-      app.notify(`«${info.packName}» guardado en tus stickers`);
+      app.notify(t('«{name}» guardado en tus stickers', { name: info.packName }));
       onclose();
     } catch (e) {
       app.notify(errorText(e), 'error');
@@ -72,7 +73,7 @@
   style:left="{left}px"
   style:top="{top}px"
   role="dialog"
-  aria-label="Pack de stickers {info.packName}"
+  aria-label={t('Pack de stickers {name}', { name: info.packName })}
   tabindex="-1"
   onkeydown={(e) => {
     if (e.key === 'Escape') {
@@ -81,15 +82,15 @@
     }
   }}
 >
-  <p class="kind">Pack de stickers</p>
+  <p class="kind">{t('Pack de stickers')}</p>
   <p class="name">{info.packName}</p>
   {#if owned?.mine}
-    <p class="note">Es uno de tus packs.</p>
+    <p class="note">{t('Es uno de tus packs.')}</p>
   {:else if owned}
-    <p class="note">{owned.ready ? 'Ya está en tus stickers.' : 'Guardándolo…'}</p>
+    <p class="note">{owned.ready ? t('Ya está en tus stickers.') : t('Guardándolo…')}</p>
   {:else}
     <button class="btn primary" onclick={save} disabled={saving}>
-      {saving ? 'Guardando…' : 'Guardar pack'}
+      {saving ? t('Guardando…') : t('Guardar pack')}
     </button>
   {/if}
 </div>

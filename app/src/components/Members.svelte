@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   import { app } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -7,8 +8,8 @@
   const offline = $derived(app.members.filter((m) => !m.online));
 </script>
 
-<div class="members" role="tabpanel" aria-label="Miembros">
-  {#each [{ title: 'En línea', list: online }, { title: 'Desconectados', list: offline }] as group (group.title)}
+<div class="members" role="tabpanel" aria-label={t('Miembros')}>
+  {#each [{ title: t('En línea'), list: online }, { title: t('Desconectados'), list: offline }] as group, g (g)}
     {#if group.list.length > 0}
       <span class="label">{group.title} — {group.list.length}</span>
       <ul>
@@ -16,15 +17,15 @@
           <li class:off={!member.online}>
             <Avatar id={member.id} name={member.name} size={28} status={member.status} />
             <span class="who">
-              <span class="name">{member.name}{member.isMe ? ' (tú)' : ''}</span>
+              <span class="name">{member.name}{member.isMe ? ` ${t('(tú)')}` : ''}</span>
               {#if member.statusText}
                 <span class="hint phrase" title={member.statusText}>{member.statusText}</span>
               {/if}
             </span>
             {#if member.isOwner}
-              <span class="owner" title="Creó el servidor"><Icon name="crown" size={14} /></span>
+              <span class="owner" title={t('Creó el servidor')}><Icon name="crown" size={14} /></span>
             {:else if member.isAdmin}
-              <span class="owner" title="Administra el servidor">
+              <span class="owner" title={t('Administra el servidor')}>
                 <Icon name="shield" size={14} />
               </span>
             {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   // La imagen de un sticker, o cómo va su descarga si aún no está aquí.
   import { call, fileUrl } from '../lib/api';
   import { transfers } from '../lib/files.svelte';
@@ -29,7 +30,7 @@
 {#if here && !broken}
   <img src={fileUrl(id)} alt={name} draggable="false" loading="lazy" onerror={() => (broken = true)} />
 {:else if failed || broken}
-  <span class="missing" title="No disponible ahora: nadie conectado lo tiene">
+  <span class="missing" title={t('No disponible ahora: nadie conectado lo tiene')}>
     <Icon name="image" size={22} />
   </span>
 {:else}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { LOCALES, i18n, t, type Locale } from '../lib/i18n.svelte';
   // Ajustes del programa, por secciones: lo de uno mismo, los aparatos de
   // voz y vídeo, la privacidad, la seguridad y la versión.
   import { untrack } from 'svelte';
@@ -22,13 +23,14 @@
 
   const PROJECT = 'https://github.com/AlvaroDlhz/friendzz';
 
-  const sections: { id: SettingsSection; label: string }[] = [
-    { id: 'profile', label: 'Perfil' },
-    { id: 'media', label: 'Voz y vídeo' },
-    { id: 'privacy', label: 'Privacidad' },
-    { id: 'security', label: 'Seguridad' },
-    { id: 'about', label: 'Acerca de' },
-  ];
+  const sections = $derived<{ id: SettingsSection; label: string }[]>([
+    { id: 'profile', label: t('Perfil') },
+    { id: 'language', label: t('Idioma') },
+    { id: 'media', label: t('Voz y vídeo') },
+    { id: 'privacy', label: t('Privacidad') },
+    { id: 'security', label: t('Seguridad') },
+    { id: 'about', label: t('Acerca de') },
+  ]);
   const section = $derived(app.settingsSection);
 
   let busy = $state(false);
@@ -132,7 +134,7 @@
       await app.refresh();
       name = name.trim();
       phrase = phrase.trim();
-      app.notify('Perfil actualizado');
+      app.notify(t('Perfil actualizado'));
     });
   }
 
@@ -190,17 +192,17 @@
 {#snippet pending(error: string, retry: () => void)}
   {#if error}
     <div class="failed" role="alert">
-      <span>No se pudo cargar: {error}</span>
-      <button class="btn quiet" onclick={retry}>Reintentar</button>
+      <span>{t('No se pudo cargar: {reason}', { reason: error })}</span>
+      <button class="btn quiet" onclick={retry}>{t('Reintentar')}</button>
     </div>
   {:else}
-    <p class="hint"><span class="spinner"></span> Cargando…</p>
+    <p class="hint"><span class="spinner"></span> {t('Cargando…')}</p>
   {/if}
 {/snippet}
 
-<Modal title="Ajustes" {onclose} wide>
+<Modal title={t('Ajustes')} {onclose} wide>
   <div class="layout">
-    <div class="nav" role="tablist" aria-label="Secciones" aria-orientation="vertical">
+    <div class="nav" role="tablist" aria-label={t('Secciones')} aria-orientation="vertical">
       {#each sections as s (s.id)}
         <button
           role="tab"
@@ -215,14 +217,14 @@
     <div class="content" role="tabpanel">
       {#if section === 'profile'}
         <PhotoPicker
-          label="Foto de perfil"
+          label={t('Foto de perfil')}
           id={app.me?.id ?? ''}
           name={app.me?.name ?? ''}
           image={app.me?.avatar ?? null}
           save={(data) => app.setAvatar(data)}
         />
         <div class="field">
-          <span class="label" id="status-label">Estado</span>
+          <span class="label" id="status-label">{t('Estado')}</span>
           <div class="statuses" role="radiogroup" aria-labelledby="status-label">
             {#each STATUSES as status (status)}
               <button
@@ -239,80 +241,100 @@
             {/each}
           </div>
           {#if app.me?.status === 'invisible'}
-            <p class="hint">Los demás te ven desconectado, pero sigues recibiendo mensajes.</p>
+            <p class="hint">
+              {t('Los demás te ven desconectado, pero sigues recibiendo mensajes.')}
+            </p>
           {/if}
         </div>
         <form onsubmit={saveProfile}>
           <div class="field">
-            <label for="my-name">Nombre</label>
+            <label for="my-name">{t('Nombre')}</label>
             <input id="my-name" class="input" bind:value={name} maxlength="64" autocomplete="off" />
           </div>
           <div class="field">
-            <label for="my-phrase">Frase de estado</label>
+            <label for="my-phrase">{t('Frase de estado')}</label>
             <input
               id="my-phrase"
               class="input"
               bind:value={phrase}
               maxlength="80"
-              placeholder="En clase, jugando, de viaje…"
+              placeholder={t('En clase, jugando, de viaje…')}
               autocomplete="off"
             />
             {#if profileError}<p class="error">{profileError}</p>{/if}
           </div>
           <button class="btn primary" type="submit" disabled={!name.trim() || busy || !profileChanged}>
-            Guardar cambios
+            {t('Guardar cambios')}
           </button>
         </form>
         <hr />
         {#if codeError}
           {@render pending(codeError, loadCode)}
         {:else}
-          <CodeBox label="Tu código de contacto" {code} />
-          <p class="hint">Compártelo con quien quieras que te añada.</p>
+          <CodeBox label={t('Tu código de contacto')} {code} />
+          <p class="hint">{t('Compártelo con quien quieras que te añada.')}</p>
         {/if}
+      {:else if section === 'language'}
+        <div class="field">
+          <label for="language">{t('Idioma de friendzz')}</label>
+          <select
+            id="language"
+            class="input"
+            value={i18n.choice ?? ''}
+            onchange={(e) => i18n.set((e.currentTarget.value || null) as Locale | null)}
+          >
+            <option value="">{t('Automático (el del sistema)')}</option>
+            {#each LOCALES as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
+          </select>
+          <p class="hint">
+            {t(
+              'Cambia el idioma de los menús y los avisos. Lo que escribe la gente se queda como está.',
+            )}
+          </p>
+        </div>
       {:else if section === 'media'}
         <div class="field">
-          <span class="label">Voz</span>
+          <span class="label">{t('Voz')}</span>
           {#if audio}
             {@const devices = audio}
             <div class="device">
-              <label for="mic">Micrófono</label>
+              <label for="mic">{t('Micrófono')}</label>
               <select
                 id="mic"
                 class="input"
                 value={devices.input ?? ''}
                 onchange={(e) => setDevice('input', e.currentTarget.value)}
               >
-                <option value="">Predeterminado del sistema</option>
+                <option value="">{t('Predeterminado del sistema')}</option>
                 {#each devices.inputs as device (device)}<option value={device}>{device}</option>{/each}
                 {#if devices.input && !devices.inputs.includes(devices.input)}
-                  <option value={devices.input}>{devices.input} (no conectado)</option>
+                  <option value={devices.input}>{t('{name} (no conectado)', { name: devices.input })}</option>
                 {/if}
               </select>
             </div>
             <div class="device">
-              <label for="speakers">Altavoces o auriculares</label>
+              <label for="speakers">{t('Altavoces o auriculares')}</label>
               <select
                 id="speakers"
                 class="input"
                 value={devices.output ?? ''}
                 onchange={(e) => setDevice('output', e.currentTarget.value)}
               >
-                <option value="">Predeterminado del sistema</option>
+                <option value="">{t('Predeterminado del sistema')}</option>
                 {#each devices.outputs as device (device)}<option value={device}>{device}</option>{/each}
                 {#if devices.output && !devices.outputs.includes(devices.output)}
-                  <option value={devices.output}>{devices.output} (no conectado)</option>
+                  <option value={devices.output}>{t('{name} (no conectado)', { name: devices.output })}</option>
                 {/if}
               </select>
             </div>
             <div class="mic-test">
               <button class="btn quiet" onclick={toggleMicTest} disabled={!!app.voice.current}>
-                {testing ? 'Terminar prueba' : 'Probar micrófono'}
+                {testing ? t('Terminar prueba') : t('Probar micrófono')}
               </button>
               <span
                 class="meter"
                 role="meter"
-                aria-label="Nivel del micrófono"
+                aria-label={t('Nivel del micrófono')}
                 aria-valuemin="0"
                 aria-valuemax="100"
                 aria-valuenow={Math.round((testing ? app.micLevel : 0) * 100)}
@@ -322,11 +344,11 @@
             </div>
             <p class="hint">
               {#if app.voice.current}
-                Sal del canal de voz para probar el micrófono.
+                {t('Sal del canal de voz para probar el micrófono.')}
               {:else if testing}
-                Habla: la barra debe moverse. Nadie te oye durante la prueba.
+                {t('Habla: la barra debe moverse. Nadie te oye durante la prueba.')}
               {:else}
-                Con altavoces puede oírse eco; con auriculares, no.
+                {t('Con altavoces puede oírse eco; con auriculares, no.')}
               {/if}
             </p>
           {:else}
@@ -334,11 +356,11 @@
           {/if}
         </div>
         <div class="field">
-          <span class="label">Vídeo</span>
+          <span class="label">{t('Vídeo')}</span>
           {#if cameras}
             {@const found = cameras}
             <div class="device">
-              <label for="camera">Cámara</label>
+              <label for="camera">{t('Cámara')}</label>
               <div class="camera">
                 <select
                   id="camera"
@@ -348,23 +370,25 @@
                   disabled={found.cameras.length === 0 && !found.camera}
                 >
                   <option value="">
-                    {found.cameras.length ? `La primera (${found.cameras[0]})` : 'Ninguna conectada'}
+                    {found.cameras.length
+                      ? t('La primera ({name})', { name: found.cameras[0] })
+                      : t('Ninguna conectada')}
                   </option>
                   {#each found.cameras as device (device)}<option value={device}>{device}</option>{/each}
                   {#if found.camera && !found.cameras.includes(found.camera)}
-                    <option value={found.camera}>{found.camera} (no conectada)</option>
+                    <option value={found.camera}>{t('{name} (no conectada)', { name: found.camera })}</option>
                   {/if}
                 </select>
-                <button class="btn quiet" onclick={loadCameras}>Buscar de nuevo</button>
+                <button class="btn quiet" onclick={loadCameras}>{t('Buscar de nuevo')}</button>
               </div>
             </div>
             <p class="hint">
               {#if found.cameras.length === 0}
-                Conecta una cámara y pulsa «Buscar de nuevo».
+                {t('Conecta una cámara y pulsa «Buscar de nuevo».')}
               {:else if found.camera && !found.cameras.includes(found.camera)}
-                La cámara elegida no está conectada: mientras tanto se usa la primera.
+                {t('La cámara elegida no está conectada: mientras tanto se usa la primera.')}
               {:else}
-                Si cambias de cámara durante una llamada, el vídeo sigue con la nueva.
+                {t('Si cambias de cámara durante una llamada, el vídeo sigue con la nueva.')}
               {/if}
             </p>
           {:else}
@@ -383,18 +407,19 @@
             onclick={() => toggle('setRelayOnly', !sec.relayOnly)}
           >
             <span class="switch-text">
-              <span class="switch-title">Ocultar mi dirección IP</span>
+              <span class="switch-title">{t('Ocultar mi dirección IP')}</span>
               <span class="switch-hint">
-                Todo pasa por un servidor intermedio: tus contactos no ven tu IP, pero ese servidor
-                sí, y la conexión es más lenta. Nadie más puede leer los mensajes.
+                {t(
+                  'Todo pasa por un servidor intermedio: tus contactos no ven tu IP, pero ese servidor sí, y la conexión es más lenta. Nadie más puede leer los mensajes.',
+                )}
               </span>
             </span>
             <span class="switch" class:on={sec.relayOnly} aria-hidden="true"></span>
           </button>
           {#if !sec.publicNetwork}
-            <p class="hint">No disponible en la red local de pruebas.</p>
+            <p class="hint">{t('No disponible en la red local de pruebas.')}</p>
           {:else if sec.relayOnly !== sec.relayOnlyActive}
-            <p class="notice">Reinicia friendzz para aplicar el cambio.</p>
+            <p class="notice">{t('Reinicia friendzz para aplicar el cambio.')}</p>
           {/if}
           <button
             class="switch-row"
@@ -404,66 +429,69 @@
             onclick={() => toggle('setLinkPreviews', !sec.linkPreviews)}
           >
             <span class="switch-text">
-              <span class="switch-title">Vista previa de los enlaces que envío</span>
+              <span class="switch-title">{t('Vista previa de los enlaces que envío')}</span>
               <span class="switch-hint">
-                Al enviar un enlace, tu equipo visita esa página para sacar su título e imagen, y
-                los adjunta cifrados al mensaje. Ese sitio ve tu IP; quien recibe el mensaje no
-                visita nada.
+                {t(
+                  'Al enviar un enlace, tu equipo visita esa página para sacar su título e imagen, y los adjunta cifrados al mensaje. Ese sitio ve tu IP; quien recibe el mensaje no visita nada.',
+                )}
               </span>
             </span>
             <span class="switch" class:on={sec.linkPreviews && !sec.relayOnly} aria-hidden="true"
             ></span>
           </button>
           {#if sec.relayOnly}
-            <p class="hint">Desactivada mientras ocultas tu dirección IP.</p>
+            <p class="hint">{t('Desactivada mientras ocultas tu dirección IP.')}</p>
           {/if}
         {:else}
           {@render pending(securityError, loadSecurity)}
         {/if}
       {:else if section === 'security'}
         <div class="field">
-          <span class="label">Identidad de este equipo</span>
+          <span class="label">{t('Identidad de este equipo')}</span>
           <code class="identity">{app.me?.id}</code>
           <p class="hint">
-            Tu identidad es una clave guardada solo en este equipo. Si borras los datos de la app,
-            no se puede recuperar.
+            {t(
+              'Tu identidad es una clave guardada solo en este equipo. Si borras los datos de la app, no se puede recuperar.',
+            )}
           </p>
         </div>
         <div class="field">
-          <span class="label">Cifrado</span>
+          <span class="label">{t('Cifrado')}</span>
           {#if security}
             <ul class="facts">
               <li>
-                <strong>Datos en este equipo</strong>
+                <strong>{t('Datos en este equipo')}</strong>
                 {#if security.keyStore === 'keyring'}
-                  Cifrados. La clave está en el llavero del sistema.
+                  {t('Cifrados. La clave está en el llavero del sistema.')}
                 {:else if security.keyStore === 'file'}
-                  Cifrados. No hay llavero del sistema disponible, así que la clave está en un
-                  archivo junto a los datos: protege menos si alguien copia la carpeta entera.
+                  {t(
+                    'Cifrados. No hay llavero del sistema disponible, así que la clave está en un archivo junto a los datos: protege menos si alguien copia la carpeta entera.',
+                  )}
                 {:else}
-                  Sin cifrar.
+                  {t('Sin cifrar.')}
                 {/if}
               </li>
               <li>
-                <strong>Mensajes</strong>
-                Cifrados de extremo a extremo, con claves que rotan y protección frente a
-                ordenadores cuánticos (X25519 + ML-KEM-768).
+                <strong>{t('Mensajes')}</strong>
+                {t(
+                  'Cifrados de extremo a extremo, con claves que rotan y protección frente a ordenadores cuánticos (X25519 + ML-KEM-768).',
+                )}
               </li>
               <li>
-                <strong>Firmas</strong>
-                Cada mensaje va firmado con Ed25519 y ML-DSA-65.
+                <strong>{t('Firmas')}</strong>
+                {t('Cada mensaje va firmado con Ed25519 y ML-DSA-65.')}
               </li>
             </ul>
-            <p class="hint">Este diseño no ha sido auditado por terceros.</p>
+            <p class="hint">{t('Este diseño no ha sido auditado por terceros.')}</p>
           {:else}
             {@render pending(securityError, loadSecurity)}
           {/if}
         </div>
       {:else}
         <div class="field">
-          <span class="label">Versión</span>
+          <span class="label">{t('Versión')}</span>
           <div class="version">
-            <span>friendzz {updates.current ?? 'en desarrollo'}</span>
+            <span>friendzz {updates.current ?? t('en desarrollo')}</span>
             {#if updates.enabled}
               {#if updates.available}
                 <button
@@ -471,7 +499,9 @@
                   onclick={() => updates.install()}
                   disabled={updates.installing}
                 >
-                  {updates.installing ? 'Instalando…' : `Actualizar a ${updates.available.version}`}
+                  {updates.installing
+                    ? t('Instalando…')
+                    : t('Actualizar a {version}', { version: updates.available.version })}
                 </button>
               {:else}
                 <button
@@ -479,7 +509,7 @@
                   onclick={() => updates.check(true)}
                   disabled={updates.checking}
                 >
-                  {updates.checking ? 'Buscando…' : 'Buscar actualizaciones'}
+                  {updates.checking ? t('Buscando…') : t('Buscar actualizaciones')}
                 </button>
               {/if}
             {/if}
@@ -488,25 +518,27 @@
             <p class="error">{updates.error}</p>
           {:else if !updates.enabled}
             <p class="hint">
-              Esta copia no se actualiza sola: solo lo hacen las versiones descargadas de la página
-              del proyecto.
+              {t(
+                'Esta copia no se actualiza sola: solo lo hacen las versiones descargadas de la página del proyecto.',
+              )}
             </p>
           {:else if updates.available}
-            <p class="hint">Se descarga, se comprueba su firma y friendzz se reinicia.</p>
+            <p class="hint">{t('Se descarga, se comprueba su firma y friendzz se reinicia.')}</p>
           {:else if updates.upToDate}
-            <p class="hint">Tienes la última versión.</p>
+            <p class="hint">{t('Tienes la última versión.')}</p>
           {:else}
-            <p class="hint">Se busca sola al abrir friendzz y cada pocas horas.</p>
+            <p class="hint">{t('Se busca sola al abrir friendzz y cada pocas horas.')}</p>
           {/if}
         </div>
         <div class="field">
-          <span class="label">Proyecto</span>
+          <span class="label">{t('Proyecto')}</span>
           <p class="hint">
-            friendzz es software libre: el código, las versiones y el sitio donde avisar de fallos
-            están en su página.
+            {t(
+              'friendzz es software libre: el código, las versiones y el sitio donde avisar de fallos están en su página.',
+            )}
           </p>
           <button class="btn quiet project" onclick={() => openLink(PROJECT)}>
-            Abrir la página del proyecto
+            {t('Abrir la página del proyecto')}
           </button>
         </div>
       {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
   import { call } from '../lib/api';
   import { app, message as errorText } from '../lib/state.svelte';
 
@@ -25,12 +26,12 @@
 <main>
   <form onsubmit={submit}>
     <span class="brand">friendzz</span>
-    <h1>¿Cómo quieres que te vean?</h1>
+    <h1>{t('¿Cómo quieres que te vean?')}</h1>
     <p class="lead">
-      No hay cuentas ni contraseñas: tu identidad se acaba de crear en este equipo y aquí se queda.
+      {t('No hay cuentas ni contraseñas: tu identidad se acaba de crear en este equipo y aquí se queda.')}
     </p>
     <div class="field">
-      <label for="name">Tu nombre</label>
+      <label for="name">{t('Tu nombre')}</label>
       <!-- svelte-ignore a11y_autofocus -->
       <input
         id="name"
@@ -42,9 +43,9 @@
         autofocus
       />
       {#if error}<p class="error">{error}</p>{/if}
-      <p class="hint">Podrás cambiarlo cuando quieras.</p>
+      <p class="hint">{t('Podrás cambiarlo cuando quieras.')}</p>
     </div>
-    <button class="btn primary" type="submit" disabled={!name.trim() || busy}>Empezar</button>
+    <button class="btn primary" type="submit" disabled={!name.trim() || busy}>{t('Empezar')}</button>
   </form>
 </main>
 
