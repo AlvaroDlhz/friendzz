@@ -38,13 +38,14 @@ fetch "https://github.com/intel/libva/archive/refs/tags/$LIBVA.tar.gz" libva
 fetch "https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n$NVCODEC.tar.gz" nv-codec-headers
 fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.gz" ffmpeg
 
-# Los controladores se buscan donde los deja cada distribución.
+# Los controladores se buscan donde los deja cada distribución. (La carpeta
+# `build` de libva ya existe y es otra cosa: se compila en una aparte.)
 drivers=/usr/lib/x86_64-linux-gnu/dri:/usr/lib64/dri:/usr/lib/dri:/usr/lib/x86_64-linux-gnu/dri-nonfree
-[ -d "$work/libva/build" ] || meson setup "$work/libva/build" "$work/libva" \
+[ -d "$work/libva/_obj" ] || meson setup "$work/libva/_obj" "$work/libva" \
     --prefix "$prefix" --libdir lib --buildtype release \
     -Ddriverdir="$drivers" \
     -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no -Dwith_win32=no -Denable_docs=false
-ninja -C "$work/libva/build" install
+ninja -C "$work/libva/_obj" install
 
 make -C "$work/nv-codec-headers" install PREFIX="$prefix" >/dev/null
 

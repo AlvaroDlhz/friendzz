@@ -73,6 +73,9 @@ jobs:
         run: |
           app/scripts/ffmpeg-windows.ps1 vendor/ffmpeg
           "FFMPEG_DIR=$PWD\vendor\ffmpeg" >> $env:GITHUB_ENV
+          # Leer las cabeceras de FFmpeg al compilar pide más pila de la que
+          # Windows da por defecto a un programa.
+          "RUSTFLAGS=-C link-arg=/STACK:16777216" >> $env:GITHUB_ENV
 
       - uses: pnpm/action-setup@v4
         with:
