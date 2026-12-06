@@ -7,7 +7,7 @@ description = "Núcleo P2P de friendzz: identidad, red, sincronización y almace
 
 [dependencies]
 iroh = "1.6"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
 rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -24,6 +24,14 @@ chacha20poly1305 = "0.11"
 zeroize = "1"
 cpal = { version = "0.18", optional = true }
 opus-pure = "0.2"
+unicode-normalization = "0.1"
+friendzz-video = { path = "../video", optional = true }
+# Vistas previas de enlaces: se visita la página y se reduce su imagen.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+url = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # En Linux se habla con PulseAudio/PipeWire, que da los nombres reales de
@@ -34,6 +42,9 @@ cpal = { version = "0.18", optional = true, features = ["pulseaudio"] }
 default = ["audio"]
 # Micrófono y altavoces reales. Sin esto, la voz funciona pero en silencio.
 audio = ["dep:cpal"]
+# Cámara y compresión de vídeo, sobre el FFmpeg del sistema. Sin esto se
+# recibe el vídeo de los demás, pero no se puede enviar el propio.
+video = ["dep:friendzz-video"]
 
 [dev-dependencies]
 tracing-subscriber = "0.3"

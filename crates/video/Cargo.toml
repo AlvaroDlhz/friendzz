@@ -1,0 +1,18 @@
+[package]
+name = "friendzz-video"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Vídeo de friendzz: compresión por la gráfica del equipo, sobre FFmpeg"
+
+[dependencies]
+# Enlaza con FFmpeg (LGPL) sin copiarlo dentro del binario: el del sistema al
+# desarrollar y, en los instaladores, uno mínimo que va junto a la app.
+# Solo las partes que se usan: cámara, formatos, compresores y conversión.
+ffmpeg-sys-next = { version = "9.1", default-features = false, features = [
+    "avcodec",
+    "avdevice",
+    "avformat",
+    "swscale",
+] }
+thiserror = "2"

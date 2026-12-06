@@ -1,15 +1,31 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
-  import type { FileInfo, Message } from '../lib/api';
+  import { onMount, tick, untrack } from 'svelte';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import { call, inTauri, openLink, type FileInfo, type Message } from '../lib/api';
+  import { pieces } from '../lib/links';
   import * as files from '../lib/files.svelte';
-  import { app, message as errorText } from '../lib/state.svelte';
-  import { avatarColor, copy, formatDay, formatTime, sameDay, statusLabel } from '../lib/format';
+  import { app, message as errorText, SEARCH_PAGE, type Tab } from '../lib/state.svelte';
+  import {
+    avatarColor,
+    copy,
+    excerpt,
+    formatDay,
+    formatTime,
+    sameDay,
+    statusLabel,
+  } from '../lib/format';
   import Attachment from './Attachment.svelte';
+  import Sticker from './Sticker.svelte';
+  import StickerCard from './StickerCard.svelte';
   import Avatar from './Avatar.svelte';
+  import Board from './Board.svelte';
   import ComposerMenu, { type ComposerOption } from './ComposerMenu.svelte';
   import Icon from './Icon.svelte';
+  import LinkCard from './LinkCard.svelte';
+  import Media from './Media.svelte';
   import MediaViewer from './MediaViewer.svelte';
   import MessageMenu from './MessageMenu.svelte';
+  import Picker from './Picker.svelte';
   import Modal from './Modal.svelte';
 
   /** Mensajes seguidos del mismo autor se agrupan si distan menos de esto. */
@@ -38,28 +54,172 @@
 
   let picker = $state<HTMLInputElement>();
   /** Archivo elegido, a la espera de enviarse. */
-  let staged = $state<files.Staged | null>(null);
+  let staged = $state<files.Staged[]>([]);
+  /** Cuántos archivos se pueden preparar a la vez. */
+  const MAX_STAGED = 10;
   let staging = $state(false);
   /** Envío en curso: fracción entregada y cómo cancelarlo. */
-  let upload = $state<{ fraction: number; abort: AbortController } | null>(null);
+  let upload = $state<{ fraction: number; abort: AbortController; item: files.Staged } | null>(
+    null,
+  );
   let viewing = $state<FileInfo | null>(null);
+  /** Imágenes y vídeos del chat ya descargados, para pasar de uno a otro. */
+  const media = $derived(
+    app.messages.flatMap((m) =>
+      m.file && m.file.kind !== 'file' && (m.file.ready || files.transfers[m.file.id]?.state === 'ready')
+        ? [m.file]
+        : [],
+    ),
+  );
   /** Hay un archivo arrastrándose sobre el chat. */
   let dragging = $state(0);
-  const ARTIFACTS: ComposerOption[] = [
-    { id: 'board', icon: 'board', label: 'Tablero', hint: 'Un espacio compartido en este chat', soon: true },
-  ];
+  /** Pestañas del chat: la conversación y un artefacto por cada uno activado. */
+  const TAB_NAMES: Record<string, { label: string; icon: string }> = {
+    board: { label: 'Tablero', icon: 'board' },
+  };
+  const tabs = $derived(app.artifacts.filter((kind) => kind in TAB_NAMES) as Tab[]);
+  const ARTIFACTS = $derived<ComposerOption[]>([
+    {
+      id: 'board',
+      icon: 'board',
+      label: 'Tablero',
+      hint: app.artifacts.includes('board')
+        ? 'Abrir el tablero de este chat'
+        : 'Un lienzo infinito para dibujar entre todos',
+    },
+  ]);
+
+  function openArtifact(kind: string) {
+    if (kind === 'board') app.openBoard().catch((e) => app.notify(errorText(e), 'error'));
+  }
+
+  // Al volver a la conversación se retoma por donde iba.
+  $effect(() => {
+    if (app.tab === 'chat' && pinned) void tick().then(toBottom);
+  });
 
   let extras = $state<'attach' | 'artifacts' | null>(null);
   let attachBtn = $state<HTMLButtonElement>();
   let artifactsBtn = $state<HTMLButtonElement>();
 
   let menu = $state<{ msg: Message; x: number; y: number; emojiOnly: boolean } | null>(null);
+  /** Panel de emojis, stickers y GIFs del cuadro de escribir. */
+  let picking = $state<{ x: number; y: number } | null>(null);
+  /** Panel de emojis para reaccionar a un mensaje. */
+  let reacting = $state<{ msg: Message; x: number; y: number } | null>(null);
   /** Mensaje resaltado un momento tras saltar a él desde una cita. */
   let flashed = $state<string | null>(null);
 
-  const title = $derived(app.contact?.name ?? app.channel?.name ?? '');
+  // ── Buscador ────────────────────────────────────────────────────────
+
+  let searchOpen = $state(false);
+  let searchInput = $state<HTMLInputElement>();
+  let searchBox = $state<HTMLElement>();
+  let query = $state('');
+  /** Lo que se buscó para obtener `results`; vacío si aún no se ha buscado. */
+  let searched = $state('');
+  let results = $state<Message[]>([]);
+  let searchBusy = $state(false);
+  let searchMore = $state(false);
+  let searchError = $state('');
+  let searchRun = 0;
+  /** Resultado marcado, el que abre Enter. */
+  let active = $state(0);
+  let resultsBox = $state<HTMLElement>();
+
+  function onSearchKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') return closeSearch();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const hit = results[active];
+      if (hit) choose(hit);
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    if (results.length === 0) return;
+    const next = active + (e.key === 'ArrowDown' ? 1 : -1);
+    active = Math.max(0, Math.min(results.length - 1, next));
+    void tick().then(() =>
+      resultsBox?.querySelector('.hit.active')?.scrollIntoView({ block: 'nearest' }),
+    );
+  }
+
+  /** Va al mensaje encontrado y deja el chat a la vista. */
+  function choose(hit: Message) {
+    searchOpen = false;
+    void jumpTo(hit.id);
+  }
+
+  async function openSearch() {
+    searchOpen = true;
+    await tick();
+    searchInput?.focus();
+    searchInput?.select();
+  }
+
+  function closeSearch() {
+    searchOpen = false;
+    input?.focus();
+  }
+
+  async function runSearch(more = false) {
+    const text = query.trim();
+    const run = ++searchRun;
+    if (!text) {
+      results = [];
+      active = 0;
+      searched = '';
+      searchBusy = searchMore = false;
+      searchError = '';
+      return;
+    }
+    searchBusy = true;
+    try {
+      const before = more ? results[results.length - 1]?.ts : undefined;
+      const page = await app.search(text, before);
+      if (run !== searchRun) return;
+      results = more ? [...results, ...page] : page;
+      if (!more) active = 0;
+      searchMore = page.length === SEARCH_PAGE;
+      searched = text;
+      searchError = '';
+    } catch (e) {
+      if (run !== searchRun) return;
+      searchError = errorText(e);
+    } finally {
+      if (run === searchRun) searchBusy = false;
+    }
+  }
+
+  // Busca al dejar de escribir un momento.
+  $effect(() => {
+    void query;
+    const timer = setTimeout(() => void runSearch(), 180);
+    return () => clearTimeout(timer);
+  });
+
+  function onWindowKey(e: KeyboardEvent) {
+    if (app.tab !== 'chat') return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      void openSearch();
+    }
+  }
+
+  function onWindowPointer(e: PointerEvent) {
+    if (searchOpen && searchBox && !searchBox.contains(e.target as Node)) searchOpen = false;
+  }
+
+  const title = $derived(
+    app.isNotes ? 'Notas privadas' : (app.contact?.name ?? app.channel?.name ?? ''),
+  );
   const placeholder = $derived(
-    app.view.kind === 'dm' ? `Escribe a ${title}` : `Escribe en #${title}`,
+    app.isNotes
+      ? 'Escribe una nota'
+      : app.view.kind === 'dm'
+        ? `Escribe a ${title}`
+        : `Escribe en #${title}`,
   );
 
   // Al cambiar de chat: ir al final y enfocar el cuadro de texto.
@@ -70,9 +230,13 @@
     replyingTo = null;
     editing = null;
     menu = null;
-    staged = null;
+    picking = null;
+    reacting = null;
+    staged = [];
     viewing = null;
     dragging = 0;
+    searchOpen = false;
+    query = '';
     // Sin `untrack`, empezar un envío contaría como cambiar de chat.
     untrack(() => upload?.abort.abort());
     void tick().then(() => input?.focus());
@@ -118,6 +282,50 @@
     input?.focus();
   }
 
+  /** Escribe `text` donde está el cursor, sin perder lo ya escrito. */
+  async function insertText(text: string) {
+    if (!input || input.disabled) return;
+    const [from, to] = [input.selectionStart ?? draft.length, input.selectionEnd ?? draft.length];
+    if (draft.length - (to - from) + text.length > 4000) return;
+    draft = draft.slice(0, from) + text + draft.slice(to);
+    await tick();
+    resize();
+    input.setSelectionRange(from + text.length, from + text.length);
+  }
+
+  /** Sticker del chat que se ha tocado, para enseñar su pack. */
+  let stickerInfo = $state<{ msg: Message; x: number; y: number } | null>(null);
+
+  function sendSticker(pack: string, sticker: string) {
+    return sendPicked('sendSticker', { pack, id: sticker });
+  }
+
+  /** Envía algo elegido en el panel (un sticker o un GIF) y lo cierra. */
+  async function sendPicked(cmd: 'sendSticker' | 'sendGif', what: Record<string, string>) {
+    const target = app.target;
+    if (!target || editing) return;
+    const reply = replyingTo;
+    replyingTo = null;
+    picking = null;
+    pinned = true;
+    try {
+      await call(cmd, { ...target, ...what, replyTo: reply?.id });
+    } catch (e) {
+      replyingTo ??= reply;
+      app.notify(errorText(e), 'error');
+    }
+    input?.focus();
+  }
+
+  function togglePicker(e: MouseEvent) {
+    if (picking) {
+      picking = null;
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    picking = { x: rect.left - 8, y: rect.top - 12 };
+  }
+
   // ── Adjuntos ────────────────────────────────────────────────────────
 
   function pickFile(kind: string) {
@@ -127,20 +335,28 @@
     picker.click();
   }
 
-  async function attach(file: File | undefined | null) {
-    if (!file || upload || staging) return;
+  /** Añade archivos a los que ya están preparados para enviar. */
+  async function attach(list: Iterable<File> | null | undefined) {
+    const incoming = Array.from(list ?? []);
+    if (incoming.length === 0 || upload || staging || app.tab !== 'chat') return;
     if (editing) {
       app.notify('Termina de editar antes de adjuntar un archivo.', 'error');
       return;
     }
-    const problem = files.rejection(file);
-    if (problem) {
-      app.notify(problem, 'error');
-      return;
-    }
     staging = true;
     try {
-      staged = await files.stage(file);
+      for (const file of incoming) {
+        if (staged.length >= MAX_STAGED) {
+          app.notify(`Se pueden preparar hasta ${MAX_STAGED} archivos a la vez.`, 'error');
+          break;
+        }
+        const problem = files.rejection(file);
+        if (problem) {
+          app.notify(incoming.length > 1 ? `${file.name}: ${problem}` : problem, 'error');
+          continue;
+        }
+        staged = [...staged, await files.stage(file)];
+      }
     } finally {
       staging = false;
     }
@@ -148,39 +364,121 @@
   }
 
   function onPaste(e: ClipboardEvent) {
-    const file = Array.from(e.clipboardData?.files ?? [])[0];
-    if (!file) return;
+    const pasted = Array.from(e.clipboardData?.files ?? []);
+    if (pasted.length === 0) return;
     e.preventDefault();
-    void attach(file);
+    void attach(pasted);
   }
 
-  const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files') ?? false;
+  /**
+   * Si lo que se arrastra son archivos de fuera. La ventana de la app en
+   * Linux no siempre lo anuncia como `Files` mientras se arrastra: a veces
+   * solo da la lista de direcciones.
+   */
+  function hasFiles(e: DragEvent): boolean {
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    return (
+      types.includes('Files') ||
+      types.includes('application/x-moz-file') ||
+      (types.includes('text/uri-list') && !types.includes('text/html'))
+    );
+  }
+
+  /** Archivos soltados sobre la ventana de la app, que los entrega como rutas. */
+  async function onNativeDrop(paths: string[]) {
+    if (app.tab !== 'chat' || paths.length === 0) return;
+    if (upload || staging) return;
+    if (editing) {
+      app.notify('Termina de editar antes de adjuntar un archivo.', 'error');
+      return;
+    }
+    staging = true;
+    const read: File[] = [];
+    try {
+      for (const path of paths.slice(0, MAX_STAGED)) {
+        try {
+          read.push(await files.fromDroppedPath(path));
+        } catch (e) {
+          app.notify(errorText(e), 'error');
+        }
+      }
+    } finally {
+      staging = false;
+    }
+    await attach(read);
+  }
+
+  // En la app, quien ve los archivos arrastrados es la ventana, no la página.
+  onMount(() => {
+    if (!inTauri) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const drag = event.payload;
+        if (drag.type === 'enter' || drag.type === 'over') {
+          dragging = app.tab === 'chat' ? 1 : 0;
+        } else {
+          dragging = 0;
+          if (drag.type === 'drop') void onNativeDrop(drag.paths);
+        }
+      })
+      .then((unlisten) => {
+        if (gone) unlisten();
+        else stop = unlisten;
+      });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  });
+
+  /** El arrastre terminó o salió de la ventana: fuera el aviso de soltar. */
+  function onDragGone(e: DragEvent) {
+    const outside =
+      e.type !== 'dragleave' ||
+      (e.relatedTarget === null &&
+        (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight));
+    if (outside) dragging = 0;
+  }
 
   function onDrop(e: DragEvent) {
-    if (!hasFiles(e)) return;
+    const dropped = e.dataTransfer?.files;
+    if (!dropped?.length && !hasFiles(e)) return;
     e.preventDefault();
     dragging = 0;
-    const dropped = e.dataTransfer?.files;
-    if (dropped && dropped.length > 1) app.notify('Los archivos se envían de uno en uno.');
-    void attach(dropped?.[0]);
+    if (!dropped?.length) {
+      app.notify('No se pudo leer lo que soltaste. Prueba con el botón de adjuntar.', 'error');
+      return;
+    }
+    void attach(dropped);
   }
 
-  async function sendFile() {
+  /** Envía los archivos preparados, uno por mensaje; el texto va con el primero. */
+  async function sendFiles() {
     const target = app.target;
-    const item = staged;
-    if (!target || !item || upload) return;
+    const queue = [...staged];
+    if (!target || queue.length === 0 || upload) return;
     const text = draft.trim();
     const reply = replyingTo;
     const abort = new AbortController();
-    upload = { fraction: 0, abort };
     try {
-      await files.send(target, item, text, reply?.id, (f) => upload && (upload.fraction = f), abort.signal);
-      pinned = true;
-      // Solo se limpia si sigue siendo el mismo borrador.
-      if (staged === item) {
-        staged = null;
-        replyingTo = null;
-        await setDraft('');
+      for (const [i, item] of queue.entries()) {
+        upload = { fraction: 0, abort, item };
+        await files.send(
+          target,
+          item,
+          i === 0 ? text : '',
+          i === 0 ? reply?.id : undefined,
+          (f) => upload && (upload.fraction = f),
+          abort.signal,
+        );
+        pinned = true;
+        staged = staged.filter((s) => s !== item);
+        if (i === 0) {
+          replyingTo = null;
+          await setDraft('');
+        }
       }
     } catch (e) {
       if (!abort.signal.aborted) app.notify(errorText(e), 'error');
@@ -190,7 +488,7 @@
   }
 
   async function send() {
-    if (staged) return sendFile();
+    if (staged.length > 0) return sendFiles();
     const text = draft.trim();
     if (!text) return;
     const edit = editing;
@@ -223,9 +521,10 @@
     } else if (e.key === 'Escape' && (editing || replyingTo)) {
       e.preventDefault();
       cancelCompose();
-    } else if (e.key === 'Escape' && staged && !upload) {
+    } else if (e.key === 'Escape' && staged.length > 0 && !upload) {
+      // Esc quita el último archivo preparado.
       e.preventDefault();
-      staged = null;
+      staged = staged.slice(0, -1);
     }
   }
 
@@ -288,19 +587,37 @@
     menu = { msg, x: rect.left, y: rect.bottom + 4, emojiOnly };
   }
 
-  function jumpTo(id: string) {
-    const target = document.getElementById(`msg-${id}`);
+  async function jumpTo(id: string) {
+    let target = document.getElementById(`msg-${id}`);
     if (!target) {
-      app.notify('Ese mensaje no está cargado. Sube para cargar mensajes anteriores.');
-      return;
+      // Es anterior a lo cargado: se trae el historial desde ese mensaje.
+      try {
+        await app.showMessage(id);
+      } catch (e) {
+        app.notify(errorText(e), 'error');
+        return;
+      }
+      await tick();
+      target = document.getElementById(`msg-${id}`);
+      if (!target) return;
+      target.scrollIntoView({ block: 'center' });
+    } else {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
-    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
     flashed = id;
     setTimeout(() => {
       if (flashed === id) flashed = null;
     }, 1600);
   }
 </script>
+
+<svelte:window
+  onkeydown={onWindowKey}
+  onpointerdown={onWindowPointer}
+  ondragleave={onDragGone}
+  ondragend={onDragGone}
+  ondrop={onDragGone}
+/>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section
@@ -319,18 +636,130 @@
           ? ` · ${app.contact.statusText}`
           : ''}
       </span>
+    {:else if app.isNotes}
+      <span class="hash"><Icon name="notes" size={20} /></span>
+      <h1>{title}</h1>
+      <span class="hint">Solo las ves tú</span>
     {:else}
       <span class="hash"><Icon name="hash" size={20} /></span>
       <h1>{title}</h1>
     {/if}
+    {#if tabs.length > 0 || app.hasMedia}
+      <div class="tabs" role="tablist" aria-label="Vistas de este chat">
+        <button role="tab" aria-selected={app.tab === 'chat'} onclick={() => app.setTab('chat')}>
+          <Icon name="message" size={16} /> Chat
+        </button>
+        {#each tabs as kind (kind)}
+          <button role="tab" aria-selected={app.tab === kind} onclick={() => app.setTab(kind)}>
+            <Icon name={TAB_NAMES[kind].icon} size={16} />
+            {TAB_NAMES[kind].label}
+          </button>
+        {/each}
+        {#if app.hasMedia}
+          <button role="tab" aria-selected={app.tab === 'media'} onclick={() => app.setTab('media')}>
+            <Icon name="image" size={16} /> Multimedia
+          </button>
+        {/if}
+      </div>
+    {/if}
+    <span class="grow"></span>
+    <div class="search" class:gone={app.tab !== 'chat'} bind:this={searchBox}>
+      {#if searchOpen}
+        <div class="find">
+          <Icon name="search" size={16} />
+          <input
+            bind:this={searchInput}
+            bind:value={query}
+            placeholder="Buscar en este chat"
+            aria-label="Buscar en este chat"
+            spellcheck="false"
+            onkeydown={onSearchKey}
+          />
+          {#if searchBusy}<span class="spinner small"></span>{/if}
+          <button class="icon-btn small" onclick={closeSearch} title="Cerrar" aria-label="Cerrar búsqueda">
+            <Icon name="x" size={16} />
+          </button>
+        </div>
+        {#if query.trim()}
+        <div class="results" role="listbox" aria-label="Resultados" bind:this={resultsBox}>
+          {#if searchError}
+            <p class="note error">{searchError}</p>
+          {:else if !searched}
+            <p class="note">Buscando…</p>
+          {:else if results.length === 0}
+            <p class="note">Sin resultados para «{searched}».</p>
+          {:else}
+            {#each results as hit, i (hit.id)}
+              <button
+                class="hit"
+                class:active={i === active}
+                role="option"
+                aria-selected={i === active}
+                tabindex="-1"
+                onpointermove={() => (active = i)}
+                onclick={() => choose(hit)}
+              >
+                <span class="hit-top">
+                  <span class="hit-who" style:color={hit.mine ? undefined : avatarColor(hit.author)}>
+                    {hit.mine ? 'Tú' : hit.authorName}
+                  </span>
+                  <span class="hint">{formatDay(hit.ts)} · {formatTime(hit.ts)}</span>
+                </span>
+                <span class="hit-text">
+                  {#if !hit.text && hit.file}<Icon name="paperclip" size={14} />{/if}
+                  {#each excerpt(hit.text || (hit.file?.name ?? ''), searched) as part}
+                    {#if part.hit}<mark>{part.text}</mark>{:else}{part.text}{/if}
+                  {/each}
+                </span>
+              </button>
+            {/each}
+            {#if searchMore}
+              <button class="btn quiet more" onclick={() => runSearch(true)} disabled={searchBusy}>
+                {searchBusy ? 'Cargando…' : 'Más resultados'}
+              </button>
+            {/if}
+          {/if}
+        </div>
+        {/if}
+      {:else}
+        <button class="icon-btn" onclick={openSearch} title="Buscar en este chat (Ctrl+F)" aria-label="Buscar en este chat">
+          <Icon name="search" />
+        </button>
+      {/if}
+    </div>
   </header>
 
+  {#if app.tab === 'board'}
+    {#key app.chatKey}
+      <Board />
+    {/key}
+  {/if}
+  {#if app.tab === 'media'}
+    {#key app.chatKey}
+      <Media
+        onjump={async (id) => {
+          app.setTab('chat');
+          await tick();
+          await jumpTo(id);
+        }}
+      />
+    {/key}
+  {/if}
+  <!-- La conversación sigue montada bajo el artefacto para no perder el
+       borrador ni por dónde se iba leyendo. -->
+  <div class="pane" class:gone={app.tab !== 'chat'}>
   <div class="scroller" bind:this={scroller} onscroll={onScroll}>
     {#if app.messagesLoading}
       <div class="state"><span class="spinner"></span></div>
     {:else if app.messages.length === 0}
       <div class="state">
-        {#if app.view.kind === 'dm'}
+        {#if app.isNotes}
+          <h2>Tus notas privadas</h2>
+          <p class="hint">
+            Un chat contigo mismo para apuntes, enlaces y archivos. Se guarda cifrado en este
+            equipo y no se envía a nadie.
+          </p>
+        {:else if app.view.kind === 'dm'}
           <h2>Aquí empieza tu conversación con {title}</h2>
           <p class="hint">
             {#if app.contact?.online}
@@ -377,7 +806,7 @@
               {#if head && !msg.mine && app.view.kind === 'server'}
                 <span class="author" style:color={avatarColor(msg.author)}>{msg.authorName}</span>
               {/if}
-              <div class="bubble">
+              <div class="bubble" class:bare={!!msg.sticker}>
                 {#if msg.replyTo}
                   {@const quote = msg.replyTo}
                   <button
@@ -394,16 +823,37 @@
                     {/if}
                   </button>
                 {/if}
-                {#if msg.file}
+                {#if msg.sticker && msg.file}
+                  <button
+                    class="sticker"
+                    onclick={(e) => (stickerInfo = { msg, x: e.clientX, y: e.clientY })}
+                    title="Sticker de «{msg.sticker.packName}»"
+                    aria-label="Sticker del pack {msg.sticker.packName}"
+                    aria-haspopup="dialog"
+                  >
+                    <Sticker id={msg.file.id} ready={msg.file.ready} />
+                  </button>
+                {:else if msg.file}
                   <Attachment file={msg.file} onview={(f) => (viewing = f)} />
                 {/if}
                 <div class="line">
-                  <span class="text">{msg.text}</span>
+                  <span class="text"
+                    >{#each pieces(msg.text) as piece, i (i)}{#if piece.url}<a
+                          href={piece.url}
+                          onclick={(e) => {
+                            e.preventDefault();
+                            openLink(piece.url!);
+                          }}>{piece.text}</a
+                        >{:else}{piece.text}{/if}{/each}</span
+                  >
                   <span class="meta">
                     {#if msg.edited}editado ·{/if}
                     <time>{formatTime(msg.ts)}</time>
                   </span>
                 </div>
+                {#each msg.links as link (link.url)}
+                  <LinkCard {link} />
+                {/each}
               </div>
               {#if msg.reactions.length > 0}
                 <div class="reactions">
@@ -484,7 +934,7 @@
             Editando tu mensaje
           {:else if replyingTo}
             Respondiendo a <strong>{replyingTo.mine ? 'ti' : replyingTo.authorName}</strong>:
-            {replyingTo.text || replyingTo.file?.name}
+            {replyingTo.text || (replyingTo.sticker ? 'Sticker' : replyingTo.file?.name)}
           {/if}
         </span>
         <button class="icon-btn" onclick={cancelCompose} title="Cancelar (Esc)" aria-label="Cancelar">
@@ -492,37 +942,48 @@
         </button>
       </div>
     {/if}
-    {#if staged}
-      {@const item = staged}
-      <div class="staged" class:joined={editing || replyingTo}>
-        <span class="staged-thumb">
-          {#if item.preview}
-            <img src={item.preview} alt="" />
-          {:else}
-            <Icon name={item.kind} size={20} />
-          {/if}
-        </span>
-        <span class="staged-info">
-          <span class="staged-name">{item.file.name}</span>
-          <span class="staged-sub">
-            {#if upload}
-              Enviando… {Math.round(upload.fraction * 100)} %
-            {:else}
-              {files.formatSize(item.file.size)}
+    {#if staged.length > 0}
+      <div class="staged-list">
+        {#each staged as item, i (item)}
+          {@const sending = upload?.item === item}
+          <div class="staged" class:joined={editing || replyingTo || i > 0}>
+            <span class="staged-thumb">
+              {#if item.preview}
+                <img src={item.preview} alt="" />
+              {:else}
+                <Icon name={item.kind} size={20} />
+              {/if}
+            </span>
+            <span class="staged-info">
+              <span class="staged-name">{item.file.name}</span>
+              <span class="staged-sub">
+                {#if sending && upload}
+                  Enviando… {Math.round(upload.fraction * 100)} %
+                {:else if upload}
+                  En cola · {files.formatSize(item.file.size)}
+                {:else}
+                  {files.formatSize(item.file.size)}
+                {/if}
+              </span>
+              {#if sending && upload}
+                <span class="track">
+                  <span class="fill" style:width="{upload.fraction * 100}%"></span>
+                </span>
+              {/if}
+            </span>
+            {#if !upload || sending}
+              <button
+                class="icon-btn"
+                onclick={() =>
+                  upload ? upload.abort.abort() : (staged = staged.filter((s) => s !== item))}
+                title={upload ? 'Cancelar envío' : 'Quitar archivo'}
+                aria-label={upload ? 'Cancelar envío' : `Quitar ${item.file.name}`}
+              >
+                <Icon name="x" size={16} />
+              </button>
             {/if}
-          </span>
-          {#if upload}
-            <span class="track"><span class="fill" style:width="{upload.fraction * 100}%"></span></span>
-          {/if}
-        </span>
-        <button
-          class="icon-btn"
-          onclick={() => (upload ? upload.abort.abort() : (staged = null))}
-          title={upload ? 'Cancelar envío' : 'Quitar archivo (Esc)'}
-          aria-label={upload ? 'Cancelar envío' : 'Quitar archivo'}
-        >
-          <Icon name="x" size={16} />
-        </button>
+          </div>
+        {/each}
       </div>
     {/if}
     <form
@@ -532,6 +993,18 @@
         void send();
       }}
     >
+      <button
+        class="emoji"
+        type="button"
+        data-picker-toggle
+        onclick={togglePicker}
+        disabled={!!upload}
+        aria-expanded={!!picking}
+        title="Emojis, stickers y GIFs"
+        aria-label="Emojis, stickers y GIFs"
+      >
+        <Icon name="smile" />
+      </button>
       <textarea
         bind:this={input}
         bind:value={draft}
@@ -541,13 +1014,13 @@
         rows="1"
         maxlength="4000"
         disabled={!!upload}
-        placeholder={staged ? 'Añade un mensaje (opcional)' : placeholder}
+        placeholder={staged.length > 0 ? 'Añade un mensaje (opcional)' : placeholder}
         aria-label={placeholder}
       ></textarea>
       <button
         class="send"
         type="submit"
-        disabled={upload !== null || (!staged && !draft.trim())}
+        disabled={upload !== null || (staged.length === 0 && !draft.trim())}
         title={editing ? 'Guardar (Intro)' : 'Enviar (Intro)'}
         aria-label={editing ? 'Guardar cambios' : 'Enviar mensaje'}
       >
@@ -556,17 +1029,19 @@
     </form>
     </div>
   </div>
+  </div>
   <input
     bind:this={picker}
     type="file"
+    multiple
     hidden
-    onchange={() => attach(picker?.files?.[0])}
+    onchange={() => attach(picker?.files)}
   />
   {#if dragging > 0}
     <div class="dropzone">
       <Icon name="paperclip" size={28} />
       <strong>Suelta el archivo para adjuntarlo</strong>
-      <span>Hasta 100 MB. Podrás añadir un mensaje antes de enviarlo.</span>
+      <span>Uno o varios, hasta 100 MB cada uno. Podrás añadir un mensaje antes de enviar.</span>
     </div>
   {/if}
 </section>
@@ -584,7 +1059,7 @@
     title="Artefactos"
     options={ARTIFACTS}
     anchor={artifactsBtn}
-    onpick={(o) => app.notify(`${o.label}: todavía no disponible`)}
+    onpick={(o) => openArtifact(o.id)}
     onclose={() => (extras = null)}
   />
 {/if}
@@ -597,6 +1072,7 @@
     y={menu.y}
     emojiOnly={menu.emojiOnly}
     onreact={(emoji) => react(target, emoji)}
+    onmore={() => (reacting = { msg: target, x: menu!.x, y: menu!.y })}
     onreply={() => startReply(target)}
     oncopy={() => copyText(target)}
     onedit={() => startEdit(target)}
@@ -605,8 +1081,50 @@
   />
 {/if}
 
+{#if picking}
+  <Picker
+    x={picking.x}
+    y={picking.y}
+    onemoji={(emoji) => void insertText(emoji)}
+    onsticker={sendSticker}
+    ongif={(id) => sendPicked('sendGif', { id })}
+    onclose={() => {
+      picking = null;
+      input?.focus();
+    }}
+  />
+{/if}
+
+{#if stickerInfo}
+  <StickerCard
+    msg={stickerInfo.msg}
+    x={stickerInfo.x}
+    y={stickerInfo.y}
+    onclose={() => (stickerInfo = null)}
+  />
+{/if}
+
+{#if reacting}
+  {@const target = reacting.msg}
+  <Picker
+    x={reacting.x}
+    y={reacting.y + 420}
+    emojiOnly
+    onemoji={(emoji) => {
+      react(target, emoji);
+      reacting = null;
+    }}
+    onclose={() => (reacting = null)}
+  />
+{/if}
+
 {#if viewing}
-  <MediaViewer file={viewing} onclose={() => (viewing = null)} />
+  <MediaViewer
+    file={viewing}
+    files={media}
+    onchange={(f) => (viewing = f)}
+    onclose={() => (viewing = null)}
+  />
 {/if}
 
 {#if deleting}
@@ -647,6 +1165,175 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .grow {
+    flex: 1;
+  }
+  .gone {
+    display: none !important;
+  }
+  .pane {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .tabs {
+    flex: none;
+    display: flex;
+    gap: 2px;
+    margin-left: var(--s-2);
+    padding: 3px;
+    background: var(--n-1);
+    border-radius: var(--r-sm);
+  }
+  .tabs button {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    height: 28px;
+    padding: 0 var(--s-3);
+    border-radius: 6px;
+    color: var(--n-6);
+    font-size: var(--t-sm);
+    font-weight: 600;
+    transition:
+      background var(--fast),
+      color var(--fast);
+  }
+  .tabs button:hover {
+    color: var(--n-8);
+  }
+  .tabs button[aria-selected='true'] {
+    background: var(--n-3);
+    color: var(--n-8);
+  }
+  h1,
+  header > .hint {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .search {
+    position: relative;
+    flex: none;
+    display: flex;
+  }
+  .find {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    width: min(320px, 46vw);
+    height: 34px;
+    padding: 0 var(--s-1) 0 var(--s-3);
+    background: var(--n-0);
+    border: 1px solid var(--n-4);
+    border-radius: var(--r-sm);
+    color: var(--n-6);
+  }
+  .find:focus-within {
+    border-color: var(--accent);
+  }
+  .find input {
+    flex: 1;
+    min-width: 0;
+    background: none;
+    border: 0;
+    outline: none;
+    color: var(--n-8);
+    font-size: var(--t-sm);
+  }
+  .find input::placeholder {
+    color: var(--n-5);
+  }
+  .find .icon-btn {
+    width: 24px;
+    height: 24px;
+  }
+  .spinner.small {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .results {
+    position: absolute;
+    top: calc(100% + var(--s-2));
+    right: 0;
+    z-index: 4;
+    width: min(420px, calc(100vw - 2 * var(--s-4)));
+    max-height: min(60vh, 520px);
+    overflow-y: auto;
+    padding: var(--s-1);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: var(--n-1);
+    border: 1px solid var(--n-4);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-pop);
+  }
+  .note {
+    margin: 0;
+    padding: var(--s-3);
+    font-size: var(--t-sm);
+    color: var(--n-6);
+  }
+  .note.error {
+    color: var(--danger);
+  }
+  .hit {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--s-2) var(--s-3);
+    border-radius: var(--r-sm);
+    text-align: left;
+    transition: background var(--fast);
+  }
+  .hit.active {
+    background: var(--n-3);
+  }
+  .hit-text :global(svg) {
+    display: inline-block;
+    vertical-align: -2px;
+    margin-right: var(--s-1);
+  }
+  .hit-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--s-3);
+  }
+  .hit-who {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--t-sm);
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .hit-top .hint {
+    flex: none;
+  }
+  .hit-text {
+    font-size: var(--t-sm);
+    color: var(--n-7);
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  .hit-text mark {
+    background: var(--accent-soft);
+    color: var(--n-8);
+    border-radius: 3px;
+    padding: 0 1px;
+    font-weight: 600;
+  }
+  .more {
+    margin: var(--s-1);
   }
   .hash {
     color: var(--n-6);
@@ -717,7 +1404,8 @@
     transition: background 400ms ease-out;
   }
   .msg.flash {
-    background: var(--accent-soft);
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+    border-radius: var(--r-sm);
   }
   .msg.head {
     margin-top: var(--s-3);
@@ -759,6 +1447,36 @@
   .mine .bubble {
     background: var(--bubble-mine);
   }
+  /* Un sticker va suelto, sin globo. */
+  .bubble.bare,
+  .mine .bubble.bare {
+    padding: 0;
+    background: none;
+  }
+  .mine .bubble.bare {
+    align-items: flex-end;
+  }
+  .bare .quote {
+    background: var(--n-2);
+  }
+  .bare .meta,
+  .mine .bare .meta {
+    color: var(--n-6);
+  }
+  .sticker {
+    width: 144px;
+    height: 144px;
+    border-radius: var(--r-md);
+    transition: transform var(--fast);
+  }
+  .sticker:hover {
+    transform: scale(1.03);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sticker:hover {
+      transform: none;
+    }
+  }
   /* La esquina junto al autor se afila en el primer mensaje del grupo. */
   .head:not(.mine) .bubble {
     border-top-left-radius: var(--s-1);
@@ -779,6 +1497,15 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;
+  }
+  .text a {
+    color: inherit;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+    text-underline-offset: 2px;
+  }
+  .text a:hover {
+    text-decoration-color: currentColor;
   }
   .meta {
     flex: none;
@@ -953,7 +1680,11 @@
   .staged.joined {
     border-radius: 0;
   }
-  .staged + .composer {
+  .staged-list {
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .staged-list + .composer {
     border-top-left-radius: 0;
     border-top-right-radius: 0;
   }
@@ -1076,7 +1807,7 @@
     display: flex;
     align-items: flex-end;
     gap: var(--s-2);
-    padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3);
+    padding: var(--s-1);
     background: var(--n-3);
     border: 1px solid transparent;
     border-radius: var(--r-md);
@@ -1096,6 +1827,26 @@
     padding: 9px 0;
     line-height: 1.4;
     max-height: 200px;
+  }
+  .emoji {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    border-radius: var(--r-sm);
+    color: var(--n-6);
+    transition:
+      background var(--fast),
+      color var(--fast);
+  }
+  .emoji:hover:not(:disabled),
+  .emoji[aria-expanded='true'] {
+    background: var(--n-4);
+    color: var(--n-8);
+  }
+  .emoji:disabled {
+    opacity: 0.5;
   }
   textarea::placeholder {
     color: var(--n-6);

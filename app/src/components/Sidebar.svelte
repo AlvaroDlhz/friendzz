@@ -3,8 +3,12 @@
   import { app } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import Members from './Members.svelte';
   import { message as errorText } from '../lib/state.svelte';
   import type { Channel } from '../lib/api';
+
+  /** Qué enseña la barra dentro de un servidor. */
+  let tab = $state<'channels' | 'members'>('channels');
 
   const call = $derived(app.voice.current);
   const memberNames = $derived(new Map(app.members.map((m) => [m.id, m.name])));
@@ -25,40 +29,50 @@
     {@const view = app.view}
     <header>
       <h2 title={app.server?.name}>{app.server?.name ?? ''}</h2>
-      {#if app.server?.isOwner}
-        <button
-          class="icon-btn"
-          onclick={() => (app.dialog = 'serverSettings')}
-          title="Ajustes del servidor"
-          aria-label="Ajustes del servidor"
-        >
-          <Icon name="settings" />
-        </button>
-      {/if}
       <button
         class="icon-btn"
-        onclick={() => (app.dialog = 'invite')}
-        title="Invitar a alguien"
-        aria-label="Invitar a alguien"
+        onclick={() => {
+          app.serverSection = 'general';
+          app.dialog = 'serverSettings';
+        }}
+        title="Ajustes del servidor"
+        aria-label="Ajustes del servidor"
       >
-        <Icon name="userPlus" />
+        <Icon name="settings" />
       </button>
-    </header>
-
-    <div class="section">
-      <span class="label">Canales</span>
-      {#if app.server?.isOwner}
+      {#if app.server?.canInvite}
         <button
-          class="icon-btn small"
-          onclick={() => (app.dialog = 'channel')}
-          title="Crear canal"
-          aria-label="Crear canal"
+          class="icon-btn"
+          onclick={() => (app.dialog = 'invite')}
+          title="Invitar a alguien"
+          aria-label="Invitar a alguien"
         >
-          <Icon name="plus" size={16} />
+          <Icon name="userPlus" />
         </button>
       {/if}
+    </header>
+
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected={tab === 'channels'} onclick={() => (tab = 'channels')}>
+        Canales
+      </button>
+      <button role="tab" aria-selected={tab === 'members'} onclick={() => (tab = 'members')}>
+        Miembros <span class="total">{app.members.length}</span>
+      </button>
     </div>
-    <ul>
+
+    {#if tab === 'members'}
+      <Members />
+    {:else}
+    <ul class="channels">
+      {#if app.server?.isOwner || app.server?.isAdmin}
+        <li>
+          <button class="row create" onclick={() => (app.dialog = 'channel')}>
+            <Icon name="plus" size={16} />
+            <span class="name">Crear canal</span>
+          </button>
+        </li>
+      {/if}
       {#each app.channels as channel (channel.id)}
         {#if channel.kind === 'voice'}
           {@const people = inside(view.server, channel.id)}
@@ -113,6 +127,7 @@
         {/if}
       {/each}
     </ul>
+    {/if}
   {:else}
     {@const view = app.view}
     <header>
@@ -127,6 +142,22 @@
       </button>
     </header>
 
+    {#if app.notesChat}
+      <!-- Siempre está, aunque no haya contactos. -->
+      <div class="fixed">
+        <button
+          class="row tall"
+          class:active={view.kind === 'dm' && view.chat === app.notesChat}
+          onclick={() => app.notesChat && app.openDm(app.notesChat)}
+        >
+          <span class="notes"><Icon name="notes" size={18} /></span>
+          <span class="who">
+            <span class="name">Notas privadas</span>
+            <span class="hint phrase">Solo las ves tú</span>
+          </span>
+        </button>
+      </div>
+    {/if}
     {#if app.contacts.length === 0}
       <div class="empty">
         <p>Todavía no tienes contactos.</p>
@@ -190,6 +221,15 @@
             <Icon name={call.deafened ? 'headphonesOff' : 'headphones'} size={18} />
           </button>
           <button
+            class:on={call.video}
+            onclick={() => act(app.setVideo(!call.video))}
+            aria-pressed={call.video}
+            title={call.video ? 'Apagar la cámara' : 'Encender la cámara'}
+            aria-label={call.video ? 'Apagar la cámara' : 'Encender la cámara'}
+          >
+            <Icon name={call.video ? 'video' : 'videoOff'} size={18} />
+          </button>
+          <button
             class="leave"
             onclick={() => act(app.leaveVoice())}
             title="Salir del canal de voz"
@@ -238,21 +278,43 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .section {
+  .tabs {
+    flex: none;
+    display: flex;
+    gap: var(--s-1);
+    padding: var(--s-2);
+  }
+  .tabs button {
+    flex: 1;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: center;
+    gap: var(--s-2);
     height: 32px;
-    margin-top: var(--s-3);
-    padding: 0 var(--s-2) 0 var(--s-4);
+    border-radius: var(--r-sm);
+    color: var(--n-6);
+    font-size: var(--t-sm);
+    font-weight: 600;
+    transition:
+      background var(--fast),
+      color var(--fast);
   }
-  .label {
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
+  .tabs button:hover {
+    background: var(--n-3);
+    color: var(--n-7);
   }
-  .icon-btn.small {
-    width: 24px;
-    height: 24px;
+  .tabs button[aria-selected='true'] {
+    background: var(--n-3);
+    color: var(--n-8);
+  }
+  .total {
+    font-size: var(--t-xs);
+    font-weight: 600;
+    color: var(--n-6);
+  }
+  .row.create {
+    color: var(--n-6);
+    margin-bottom: var(--s-1);
   }
   ul {
     list-style: none;
@@ -266,7 +328,21 @@
     min-height: 0;
   }
   ul.contacts {
-    padding-top: var(--s-2);
+    padding-top: 2px;
+  }
+  .fixed {
+    flex: none;
+    padding: var(--s-2) var(--s-2) 0;
+  }
+  .notes {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--r-md);
+    background: var(--accent-soft);
+    color: var(--accent);
   }
   .row {
     width: 100%;
@@ -362,7 +438,7 @@
   }
   .call-actions {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: var(--s-1);
   }
   .call-actions button {
@@ -383,6 +459,10 @@
   .call-actions button.off {
     background: var(--danger-soft);
     color: var(--danger);
+  }
+  .call-actions button.on {
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .call-actions button.leave:hover {
     background: var(--danger);

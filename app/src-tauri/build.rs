@@ -22,5 +22,12 @@ fn main() {
         println!("cargo:rustc-env=FRIENDZZ_UPDATE_PUBKEY={key}");
         println!("cargo:rustc-env=FRIENDZZ_UPDATE_URL={url}");
     }
+    // En el paquete .deb, el FFmpeg propio va en una carpeta aparte de las
+    // bibliotecas del sistema; aquí se le dice al programa dónde buscarlo.
+    // Con la forma antigua de anotarlo vale también para lo que esas
+    // bibliotecas cargan a su vez.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib/friendzz");
+    }
     tauri_build::build()
 }

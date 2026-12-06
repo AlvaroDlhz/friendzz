@@ -21,7 +21,9 @@ pub const ALPN: &[u8] = b"friendzz/1";
 /// Versión del protocolo que habla este programa. Sube en uno cada vez que
 /// se añade un mensaje o un tipo de evento, para que quien se quedó atrás
 /// sepa que le conviene actualizar.
-pub const PROTO_VERSION: u32 = 1;
+pub const PROTO_VERSION: u32 = 2;
+/// Primera versión que sabe recibir vídeo.
+pub const VIDEO_VERSION: u32 = 2;
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 /// Tamaño orientativo de cada lote de eventos al sincronizar.
@@ -102,6 +104,13 @@ pub enum Msg {
     },
     /// Qué versión del protocolo hablo; se envía al conectar.
     Version(u32),
+    /// Algo pasajero del tablero de un canal: dónde tengo el cursor, qué
+    /// estoy dibujando. No se guarda; solo lo interpreta la interfaz.
+    BoardLive {
+        log: Id32,
+        channel: ChannelId,
+        data: String,
+    },
     /// Mensaje de una versión más nueva que esta. No viaja: es como se lee
     /// aquí uno que no se entiende.
     #[serde(skip)]

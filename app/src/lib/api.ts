@@ -1,7 +1,7 @@
 // Puente con el nodo. Dentro de la app usa Tauri; en un navegador habla con
 // el servidor de desarrollo (`?api=<puerto>`), que expone las mismas órdenes.
 
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 /** Estado que elijo yo. */
@@ -22,6 +22,8 @@ export interface Security {
   keyStore: 'keyring' | 'file' | 'none';
   /** Ajuste guardado de no usar conexiones directas. */
   relayOnly: boolean;
+  /** Si se sacan vistas previas de los enlaces que envío. */
+  linkPreviews: boolean;
   /** Si ya está en uso; cambia al reiniciar. */
   relayOnlyActive: boolean;
   publicNetwork: boolean;
@@ -41,7 +43,24 @@ export interface Server {
   name: string;
   owner: string;
   isOwner: boolean;
+  /** Soy administrador: gestiono canales e invitaciones. */
+  isAdmin: boolean;
   icon: string | null;
+  description: string;
+  /** No aviso de lo nuevo de este servidor. */
+  muted: boolean;
+  /** Cualquier miembro puede invitar, no solo dueño y administradores. */
+  invitesOpen: boolean;
+  canInvite: boolean;
+}
+/** Una invitación mía que sigue valiendo. */
+export interface Invite {
+  id: string;
+  code: string;
+  created: number;
+  expires: number | null;
+  maxUses: number | null;
+  uses: number;
 }
 export interface Channel {
   id: string;
@@ -57,6 +76,10 @@ export interface VoiceState {
     deafened: boolean;
     /** Por qué no funciona el micrófono o los altavoces, si falla alguno. */
     error: string | null;
+    /** Si tengo la cámara encendida. */
+    video: boolean;
+    /** Por qué se apagó la cámara, si falló. */
+    videoError: string | null;
   } | null;
   participants: VoiceParticipant[];
 }
@@ -75,11 +98,18 @@ export interface AudioDevices {
   input: string | null;
   output: string | null;
 }
+export interface Cameras {
+  /** Las conectadas ahora, por su nombre. */
+  cameras: string[];
+  /** La elegida por el usuario; `null` usa la primera. */
+  camera: string | null;
+}
 export interface Member {
   id: string;
   name: string;
   online: boolean;
   isOwner: boolean;
+  isAdmin: boolean;
   isMe: boolean;
   avatar: string | null;
   status: Status | OwnStatus;
@@ -96,6 +126,48 @@ export interface Message {
   replyTo: Reply | null;
   reactions: Reaction[];
   file: FileInfo | null;
+  /** Si es un sticker (su imagen va en `file`), de qué pack. */
+  sticker: { pack: string; packName: string } | null;
+  /** Vistas previas de sus enlaces, si quien lo envió las adjuntó. */
+  links: LinkInfo[];
+}
+/** Un pack de stickers mío o guardado. */
+export interface StickerPack {
+  id: string;
+  name: string;
+  /** Lo creé yo: puedo cambiarlo. */
+  mine: boolean;
+  /** Ya se sabe qué stickers tiene. */
+  ready: boolean;
+  stickers: StickerInfo[];
+}
+export interface StickerInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  ready: boolean;
+}
+/** Un enlace de un mensaje, con lo que se sabe de él sin visitarlo. */
+export interface LinkInfo {
+  url: string;
+  /** El sitio, para enseñarlo: «ejemplo.org». */
+  host: string;
+  title: string;
+  description: string;
+  site: string;
+  /** Imagen como URL de datos. */
+  image: string | null;
+}
+/** Un enlace de un chat, con el mensaje en el que se envió. */
+export interface LinkItem {
+  message: string;
+  author: string;
+  authorName: string;
+  mine: boolean;
+  ts: number;
+  text: string;
+  link: LinkInfo;
 }
 /** Archivo adjunto a un mensaje. */
 export interface FileInfo {
@@ -124,6 +196,13 @@ export interface Reaction {
   mine: boolean;
 }
 
+/** Elemento del tablero tal como lo guarda el nodo: JSON sin interpretar. */
+export interface BoardEntry {
+  id: string;
+  data: string;
+  deleted: boolean;
+}
+
 export type NodeEvent =
   | { type: 'message'; chat: string; channel: string; message: Message }
   | { type: 'messageUpdated'; chat: string; message: Message }
@@ -131,8 +210,13 @@ export type NodeEvent =
   | { type: 'peerStatus'; peer: string; online: boolean }
   | { type: 'profile'; peer: string; name: string }
   | { type: 'changed' }
+  | { type: 'stickers' }
   | { type: 'joinDenied'; server: string }
+  | { type: 'expelled'; server: string; name: string }
   | { type: 'outdated' }
+  | { type: 'artifacts'; chat: string; channel: string }
+  | { type: 'board'; chat: string; channel: string; items: BoardEntry[] }
+  | { type: 'boardLive'; chat: string; channel: string; peer: string; data: string }
   | { type: 'voice' }
   | { type: 'speaking'; peer: string; on: boolean }
   | { type: 'micLevel'; level: number }
@@ -146,7 +230,22 @@ export type NodeEvent =
 
 export const inTauri = '__TAURI_INTERNALS__' in window;
 const devPort = new URLSearchParams(location.search).get('api') ?? '7701';
-const devBase = `http://127.0.0.1:${devPort}`;
+export const devBase = `http://127.0.0.1:${devPort}`;
+
+/**
+ * Dirección de la que la vista web puede cargar un adjunto ya descargado.
+ * El nodo lo sirve por tramos, así que un vídeo no se carga entero.
+ */
+export function fileUrl(id: string): string {
+  return inTauri ? convertFileSrc(id, 'media') : `${devBase}/file/${id}`;
+}
+
+/** Abre un enlace web en el navegador del equipo. */
+export function openLink(url: string): void {
+  if (!/^https?:\/\//i.test(url)) return;
+  if (inTauri) void invoke('open_link', { url });
+  else window.open(url, '_blank', 'noopener,noreferrer');
+}
 
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   if (inTauri) {

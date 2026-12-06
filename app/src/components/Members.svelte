@@ -7,7 +7,7 @@
   const offline = $derived(app.members.filter((m) => !m.online));
 </script>
 
-<aside class="members" aria-label="Miembros">
+<div class="members" role="tabpanel" aria-label="Miembros">
   {#each [{ title: 'En línea', list: online }, { title: 'Desconectados', list: offline }] as group (group.title)}
     {#if group.list.length > 0}
       <span class="label">{group.title} — {group.list.length}</span>
@@ -23,20 +23,23 @@
             </span>
             {#if member.isOwner}
               <span class="owner" title="Creó el servidor"><Icon name="crown" size={14} /></span>
+            {:else if member.isAdmin}
+              <span class="owner" title="Administra el servidor">
+                <Icon name="shield" size={14} />
+              </span>
             {/if}
           </li>
         {/each}
       </ul>
     {/if}
   {/each}
-</aside>
+</div>
 
 <style>
   .members {
-    width: 220px;
-    flex: none;
-    padding: var(--s-4) var(--s-2);
-    background: var(--n-1);
+    flex: 1;
+    min-height: 0;
+    padding: var(--s-2) var(--s-2) 0;
     overflow-y: auto;
   }
   .label {
@@ -84,11 +87,5 @@
   .owner {
     color: var(--accent);
     flex: none;
-  }
-
-  @media (max-width: 960px) {
-    .members {
-      display: none;
-    }
   }
 </style>

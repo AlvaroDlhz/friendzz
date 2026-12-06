@@ -1,6 +1,14 @@
 <script lang="ts">
+  import VideoProbe from './VideoProbe.svelte';
   import { tick, untrack } from 'svelte';
-  import { call, type AudioDevices, type OwnStatus, type Security } from '../lib/api';
+  import {
+    call,
+    type AudioDevices,
+    type Cameras,
+    type Invite,
+    type OwnStatus,
+    type Security,
+  } from '../lib/api';
   import Icon from './Icon.svelte';
   import { updates } from '../lib/update.svelte';
   import { statusLabel } from '../lib/format';
@@ -8,6 +16,7 @@
   import CodeBox from './CodeBox.svelte';
   import Modal from './Modal.svelte';
   import PhotoPicker from './PhotoPicker.svelte';
+  import ServerSettings from './ServerSettings.svelte';
 
   let value = $state('');
   let phrase = $state('');
@@ -18,17 +27,14 @@
   let security = $state<Security | null>(null);
   let channelKind = $state<'text' | 'voice'>('text');
   let audio = $state<AudioDevices | null>(null);
+  let cameras = $state<Cameras | null>(null);
   let testing = $state(false);
 
   // Cada vez que se abre un diálogo se parte de cero.
   $effect(() => {
     const dialog = app.dialog;
     value = untrack(() =>
-      dialog === 'profile'
-        ? (app.me?.name ?? '')
-        : dialog === 'serverSettings'
-          ? (app.server?.name ?? '')
-          : '',
+      dialog === 'profile' ? (app.me?.name ?? '') : '',
     );
     phrase = untrack(() => app.me?.statusText ?? '');
     error = '';
@@ -49,6 +55,7 @@
         (devices) => (audio = devices),
         () => (audio = null),
       );
+      loadCameras();
       // Al cerrar Ajustes se suelta el micrófono.
       return () => {
         if (untrack(() => testing)) {
@@ -59,10 +66,20 @@
     } else if (dialog === 'invite') {
       const server = untrack(() => app.server?.id);
       if (!server) return;
-      call<string>('createInvite', { server }).then(
-        (c) => (code = c),
-        (e) => (error = errorText(e)),
-      );
+      // Se aprovecha una invitación mía sin límite de usos a la que le
+      // quede más de un día; si no hay, se crea una para una semana.
+      const day = 24 * 3600;
+      call<Invite[]>('invites', { server })
+        .then((mine) => {
+          const reuse = mine.find(
+            (i) => i.maxUses === null && (i.expires === null || i.expires > Date.now() + day * 1000),
+          );
+          return reuse?.code ?? call<string>('createInvite', { server, expiresIn: 7 * day });
+        })
+        .then(
+          (c) => (code = c),
+          (e) => (error = errorText(e)),
+        );
     }
   });
 
@@ -74,6 +91,20 @@
     error = '';
     try {
       await call('setRelayOnly', { on: !security.relayOnly });
+      security = await call<Security>('security');
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function toggleLinkPreviews() {
+    if (!security || busy) return;
+    busy = true;
+    error = '';
+    try {
+      await call('setLinkPreviews', { on: !security.linkPreviews });
       security = await call<Security>('security');
     } catch (e) {
       error = errorText(e);
@@ -152,6 +183,23 @@
     }
   }
 
+  function loadCameras() {
+    call<Cameras>('videoDevices').then(
+      (found) => (cameras = found),
+      () => (cameras = null),
+    );
+  }
+
+  async function setCamera(name: string) {
+    if (!cameras) return;
+    try {
+      await call('setVideoDevice', { device: name || null });
+      cameras = { ...cameras, camera: name || null };
+    } catch (e) {
+      app.notify(errorText(e), 'error');
+    }
+  }
+
   async function toggleMicTest() {
     try {
       await call('micTest', { on: !testing });
@@ -178,13 +226,6 @@
       await app.refresh();
       phrase = phrase.trim();
       app.notify('Perfil actualizado');
-    });
-
-  const saveServerName = () =>
-    run(async () => {
-      if (!app.server) return;
-      await app.renameServer(app.server.id, value.trim());
-      app.notify('Nombre del servidor actualizado');
     });
 
   function submit(action: () => void) {
@@ -290,8 +331,18 @@
     {#if error}<p class="error">{error}</p>{/if}
     <p class="hint">
       Envíaselo a quien quieras invitar. La entrada pasa por tu equipo, así que tienes que tener
-      la app abierta cuando lo use. Cualquiera que tenga el código puede entrar.
+      la app abierta cuando lo use. Cualquiera que tenga el código puede entrar mientras la
+      invitación siga activa.
     </p>
+    <button
+      class="btn quiet manage"
+      onclick={() => {
+        app.serverSection = 'invites';
+        app.dialog = 'serverSettings';
+      }}
+    >
+      Gestionar invitaciones
+    </button>
   </Modal>
 {:else if app.dialog === 'channel'}
   <Modal title="Crear canal" onclose={close}>
@@ -480,6 +531,44 @@
       {/if}
     </div>
     <div class="field">
+      <span class="label">Vídeo</span>
+      {#if cameras}
+        {@const found = cameras}
+        <div class="device">
+          <label for="camera">Cámara</label>
+          <div class="camera">
+            <select
+              id="camera"
+              class="input"
+              value={found.camera ?? ''}
+              onchange={(e) => setCamera(e.currentTarget.value)}
+              disabled={found.cameras.length === 0 && !found.camera}
+            >
+              <option value="">
+                {found.cameras.length ? `La primera (${found.cameras[0]})` : 'Ninguna conectada'}
+              </option>
+              {#each found.cameras as name (name)}<option value={name}>{name}</option>{/each}
+              {#if found.camera && !found.cameras.includes(found.camera)}
+                <option value={found.camera}>{found.camera} (no conectada)</option>
+              {/if}
+            </select>
+            <button class="btn quiet" onclick={loadCameras}>Buscar de nuevo</button>
+          </div>
+        </div>
+        <p class="hint">
+          {#if found.cameras.length === 0}
+            Conecta una cámara y pulsa «Buscar de nuevo».
+          {:else if found.camera && !found.cameras.includes(found.camera)}
+            La cámara elegida no está conectada: mientras tanto se usa la primera.
+          {:else}
+            Si cambias de cámara durante una llamada, el vídeo sigue con la nueva.
+          {/if}
+        </p>
+      {:else}
+        <p class="hint">Cargando…</p>
+      {/if}
+    </div>
+    <div class="field">
       <span class="label">Privacidad</span>
       {#if security}
         <button
@@ -502,6 +591,30 @@
           <p class="hint">No disponible en la red local de pruebas.</p>
         {:else if security.relayOnly !== security.relayOnlyActive}
           <p class="notice">Reinicia friendzz para aplicar el cambio.</p>
+        {/if}
+        <button
+          class="switch-row"
+          role="switch"
+          aria-checked={security.linkPreviews && !security.relayOnly}
+          disabled={busy || security.relayOnly}
+          onclick={toggleLinkPreviews}
+        >
+          <span class="switch-text">
+            <span class="switch-title">Vista previa de los enlaces que envío</span>
+            <span class="switch-hint">
+              Al enviar un enlace, tu equipo visita esa página para sacar su título e imagen, y los
+              adjunta cifrados al mensaje. Ese sitio ve tu IP; quien recibe el mensaje no visita
+              nada.
+            </span>
+          </span>
+          <span
+            class="switch"
+            class:on={security.linkPreviews && !security.relayOnly}
+            aria-hidden="true"
+          ></span>
+        </button>
+        {#if security.relayOnly}
+          <p class="hint">Desactivada mientras ocultas tu dirección IP.</p>
         {/if}
         {#if error}<p class="error">{error}</p>{/if}
       {:else if error}
@@ -538,6 +651,7 @@
         <p class="hint">Este diseño no ha sido auditado por terceros.</p>
       </div>
     {/if}
+    <VideoProbe />
     {#if updates.current}
       <div class="field">
         <span class="label">Versión</span>
@@ -573,31 +687,7 @@
     {/if}
   </Modal>
 {:else if app.dialog === 'serverSettings' && app.server !== undefined}
-  {@const server = app.server}
-  <Modal title="Ajustes del servidor" onclose={close}>
-    <PhotoPicker
-      label="Icono del servidor"
-      id={server.id}
-      name={server.name}
-      image={server.icon}
-      save={(data) => app.setServerIcon(server.id, data)}
-    />
-    <form onsubmit={submit(saveServerName)}>
-      <div class="field">
-        <label for="server-rename">Nombre del servidor</label>
-        <input id="server-rename" class="input" bind:value maxlength="64" autocomplete="off" />
-        {#if error}<p class="error">{error}</p>{/if}
-      </div>
-      <button
-        class="btn primary"
-        type="submit"
-        disabled={!value.trim() || value.trim() === server.name || busy}
-      >
-        Guardar nombre
-      </button>
-    </form>
-    <p class="hint">Solo tú, que creaste el servidor, puedes cambiar su nombre y su icono.</p>
-  </Modal>
+  <ServerSettings server={app.server} onclose={close} />
 {/if}
 
 <style>
@@ -605,6 +695,9 @@
     display: flex;
     flex-direction: column;
     gap: var(--s-4);
+  }
+  .manage {
+    align-self: flex-start;
   }
   form .btn {
     align-self: flex-end;
@@ -662,6 +755,17 @@
   .device label {
     font-size: var(--t-xs);
     color: var(--n-6);
+  }
+  .camera {
+    display: flex;
+    gap: var(--s-2);
+  }
+  .camera .input {
+    flex: 1;
+    min-width: 0;
+  }
+  .camera .btn {
+    flex: none;
   }
   .mic-test {
     display: flex;

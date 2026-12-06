@@ -56,3 +56,48 @@ const STATUS_LABELS: Record<string, string> = {
 export function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? STATUS_LABELS.offline;
 }
+
+/** Minúsculas y sin acentos, y a qué posición del original corresponde cada letra. */
+function fold(text: string): { folded: string; at: number[] } {
+  let folded = '';
+  const at: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const plain = text[i].normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+    for (const c of plain) {
+      folded += c;
+      at.push(i);
+    }
+  }
+  return { folded, at };
+}
+
+/**
+ * Un fragmento de `text` alrededor de la primera palabra buscada, partido en
+ * trozos que coinciden con la búsqueda (`hit`) y trozos que no.
+ */
+export function excerpt(text: string, query: string, length = 140): { text: string; hit: boolean }[] {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const { folded, at } = fold(flat);
+  const words = fold(query).folded.split(/\s+/).filter(Boolean);
+  const marked = new Array<boolean>(flat.length).fill(false);
+  let first = -1;
+  for (const word of words) {
+    for (let i = folded.indexOf(word); i !== -1; i = folded.indexOf(word, i + word.length)) {
+      const from = at[i];
+      const to = at[i + word.length - 1];
+      for (let j = from; j <= to; j++) marked[j] = true;
+      if (first === -1 || from < first) first = from;
+    }
+  }
+  const start = first > 40 ? first - 30 : 0;
+  const end = Math.min(flat.length, start + length);
+  const parts: { text: string; hit: boolean }[] = [];
+  if (start > 0) parts.push({ text: '…', hit: false });
+  for (let i = start; i < end; i++) {
+    const last = parts[parts.length - 1];
+    if (last && last.hit === marked[i] && !(i === start && start > 0)) last.text += flat[i];
+    else parts.push({ text: flat[i], hit: marked[i] });
+  }
+  if (end < flat.length) parts.push({ text: '…', hit: false });
+  return parts;
+}

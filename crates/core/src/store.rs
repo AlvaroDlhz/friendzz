@@ -14,16 +14,18 @@ use crate::{
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
-        ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32, Payload, STATUS_INVISIBLE,
-        SignedEvent, SignedProfile, decode_body, dm_log_id, epoch_id, hex, open_payload,
-        pq_sign_event, seal_payload, server_log_id, status_name, valid_emoji, valid_name,
-        valid_text,
+        BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32, MAX_BOARD_ITEMS,
+        Payload, STATUS_INVISIBLE, SignedEvent, SignedProfile, decode_body, dm_log_id, epoch_id,
+        hex, open_payload, pq_sign_event, seal_payload, server_log_id, status_name, valid_artifact,
+        valid_board_put, valid_description, valid_emoji, valid_name, valid_text, MAX_CHANNELS,
     },
-    files::{FileRef, FileStore, thumb_mime},
+    files::{FileRef, FileStore, PackRef, thumb_mime, valid_sticker},
+    links::{self, LinkPreview},
     proto::LogClock,
     views::{
-        ChannelView, ContactView, FileView, MemberView, MessageView, ReactionView, ReplyView,
-        ServerView,
+        BoardItemView, ChannelView, ContactView, FileView, LinkItem, LinkView, MediaCounts,
+        GifView, MemberView, MessageView, ReactionView, ReplyView, ServerView, StickerPackView,
+        StickerRefView, StickerView,
     },
 };
 
@@ -58,8 +60,36 @@ CREATE TABLE IF NOT EXISTS logs(
     owner BLOB,
     peer BLOB,
     created INTEGER NOT NULL,
-    icon BLOB
+    icon BLOB,
+    description TEXT NOT NULL DEFAULT '',
+    -- Salí de este servidor: sigue guardado, pero no se enseña ni recibe.
+    gone INTEGER NOT NULL DEFAULT 0,
+    -- Solo el dueño y los administradores pueden invitar, y desde cuándo.
+    invites_closed INTEGER NOT NULL DEFAULT 0,
+    invites_ts INTEGER NOT NULL DEFAULT 0
 );
+-- Cuándo se dio de alta y cuándo salió cada miembro, según los eventos: si
+-- llegan desordenados, vale lo más reciente.
+CREATE TABLE IF NOT EXISTS member_times(
+    log BLOB NOT NULL,
+    member BLOB NOT NULL,
+    added INTEGER NOT NULL DEFAULT 0,
+    gone INTEGER NOT NULL DEFAULT 0,
+    -- El evento con el que el dueño lo expulsó, si salió así.
+    kick BLOB,
+    PRIMARY KEY(log, member)
+) WITHOUT ROWID;
+-- Nombramientos y ceses de administradores, en el orden en que los firmó el
+-- dueño (`at`). Cada uno vale para los eventos del miembro posteriores a
+-- `seq`, el último que el dueño le conocía al firmarlo.
+CREATE TABLE IF NOT EXISTS roles(
+    log BLOB NOT NULL,
+    member BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    admin INTEGER NOT NULL,
+    PRIMARY KEY(log, member, at)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS events(
     n INTEGER PRIMARY KEY AUTOINCREMENT,
     id BLOB NOT NULL UNIQUE,
@@ -82,6 +112,10 @@ CREATE TABLE IF NOT EXISTS channels(
     name TEXT NOT NULL,
     created INTEGER NOT NULL,
     kind INTEGER NOT NULL DEFAULT 0,
+    -- Puesto en la lista, si el dueño los ha ordenado.
+    pos INTEGER,
+    -- Los eliminados se recuerdan para no aceptar nada más en ellos.
+    deleted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(log, id)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS messages(
@@ -94,8 +128,46 @@ CREATE TABLE IF NOT EXISTS messages(
     reply_to BLOB,
     edited INTEGER NOT NULL DEFAULT 0,
     file BLOB,
-    file_id BLOB
+    file_id BLOB,
+    file_kind INTEGER,
+    pack BLOB,
+    pack_id BLOB,
+    gif INTEGER
 );
+CREATE TABLE IF NOT EXISTS gif_favs(
+    file_id BLOB PRIMARY KEY,
+    file BLOB NOT NULL,
+    ts INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS packs(
+    id BLOB PRIMARY KEY,
+    ref BLOB NOT NULL,
+    mine INTEGER NOT NULL,
+    ready INTEGER NOT NULL,
+    ts INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pack_files(
+    pack BLOB NOT NULL,
+    n INTEGER NOT NULL,
+    file_id BLOB NOT NULL,
+    file BLOB NOT NULL,
+    PRIMARY KEY(pack, n)
+);
+CREATE INDEX IF NOT EXISTS pack_files_file ON pack_files(file_id);
+CREATE TABLE IF NOT EXISTS links(
+    message BLOB NOT NULL,
+    n INTEGER NOT NULL,
+    log BLOB NOT NULL,
+    channel BLOB NOT NULL,
+    ts INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    site TEXT NOT NULL DEFAULT '',
+    image BLOB,
+    PRIMARY KEY(message, n)
+);
+CREATE INDEX IF NOT EXISTS links_chat ON links(log, channel, ts, message);
 CREATE TABLE IF NOT EXISTS reactions(
     n INTEGER PRIMARY KEY AUTOINCREMENT,
     log BLOB NOT NULL,
@@ -107,7 +179,12 @@ CREATE TABLE IF NOT EXISTS reactions(
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(log, channel, ts);
 CREATE TABLE IF NOT EXISTS invites(
     token BLOB PRIMARY KEY,
-    log BLOB NOT NULL
+    log BLOB NOT NULL,
+    created INTEGER NOT NULL DEFAULT 0,
+    -- Sin fecha no caduca; sin máximo vale las veces que haga falta.
+    expires INTEGER,
+    max_uses INTEGER,
+    uses INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS pending_joins(
     log BLOB PRIMARY KEY,
@@ -132,6 +209,25 @@ CREATE TABLE IF NOT EXISTS pending(
     log BLOB NOT NULL,
     epoch BLOB
 );
+-- Artefactos activados en cada canal (el tablero, por ahora).
+CREATE TABLE IF NOT EXISTS artifacts(
+    log BLOB NOT NULL,
+    channel BLOB NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY(log, channel, kind)
+) WITHOUT ROWID;
+-- Elementos del tablero de cada canal. De cada uno queda el último cambio,
+-- también cuando ese cambio fue quitarlo.
+CREATE TABLE IF NOT EXISTS board(
+    log BLOB NOT NULL,
+    channel BLOB NOT NULL,
+    id BLOB NOT NULL,
+    data TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    author BLOB NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(log, channel, id)
+) WITHOUT ROWID;
 -- Eventos guardados que esta versión no sabe leer; se reintentan al arrancar.
 CREATE TABLE IF NOT EXISTS unknown(
     n INTEGER PRIMARY KEY,
@@ -225,6 +321,16 @@ enum Step {
     /// Se guarda sin leer: es de una versión más nueva.
     Unknown,
     NotReady,
+}
+
+/// Una invitación mía a un servidor.
+#[derive(Debug, Clone)]
+pub struct InviteRow {
+    pub token: [u8; 16],
+    pub created: u64,
+    pub expires: Option<u64>,
+    pub max_uses: Option<u32>,
+    pub uses: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -410,10 +516,117 @@ impl Store {
         if !has_kinds {
             db.execute_batch("ALTER TABLE channels ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;")?;
         }
-        db.execute_batch(
-            "CREATE INDEX IF NOT EXISTS messages_file ON messages(file_id) WHERE file_id IS NOT NULL",
+        // Bases creadas antes de la vista de multimedia: el tipo de cada
+        // adjunto se saca una vez de lo ya guardado.
+        let has_file_kinds: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'file_kind'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
         )?;
-        Ok(Store { db, files: None })
+        if !has_file_kinds {
+            db.execute_batch("ALTER TABLE messages ADD COLUMN file_kind INTEGER;")?;
+            let tx = db.unchecked_transaction()?;
+            {
+                let mut q = tx.prepare("SELECT id, file FROM messages WHERE file IS NOT NULL")?;
+                let mut set = tx.prepare("UPDATE messages SET file_kind = ?2 WHERE id = ?1")?;
+                let mut rows = q.query([])?;
+                while let Some(r) = rows.next()? {
+                    let (id, raw): (Id32, Vec<u8>) = (r.get(0)?, r.get(1)?);
+                    if let Ok(file) = postcard::from_bytes::<FileRef>(&raw) {
+                        set.execute(params![id, file_kind(&file)])?;
+                    }
+                }
+            }
+            tx.commit()?;
+        }
+        // Bases creadas antes de los ajustes de servidor.
+        for (table, column, decl) in [
+            ("logs", "description", "TEXT NOT NULL DEFAULT ''"),
+            ("logs", "gone", "INTEGER NOT NULL DEFAULT 0"),
+            ("channels", "pos", "INTEGER"),
+            ("channels", "deleted", "INTEGER NOT NULL DEFAULT 0"),
+            ("member_times", "kick", "BLOB"),
+            ("logs", "invites_closed", "INTEGER NOT NULL DEFAULT 0"),
+            ("logs", "invites_ts", "INTEGER NOT NULL DEFAULT 0"),
+            ("invites", "created", "INTEGER NOT NULL DEFAULT 0"),
+            ("invites", "expires", "INTEGER"),
+            ("invites", "max_uses", "INTEGER"),
+            ("invites", "uses", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            let has: bool = db.query_row(
+                &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"),
+                [column],
+                |r| Ok(r.get::<_, i64>(0)? > 0),
+            )?;
+            if !has {
+                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+            }
+        }
+        // Bases creadas antes de los stickers.
+        let has_packs: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'pack_id'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_packs {
+            db.execute_batch(
+                "ALTER TABLE messages ADD COLUMN pack BLOB;
+                 ALTER TABLE messages ADD COLUMN pack_id BLOB;",
+            )?;
+        }
+        // Bases creadas antes de la pestaña de GIFs: se marcan una vez los
+        // que ya hay.
+        let has_gifs: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'gif'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_gifs {
+            db.execute_batch("ALTER TABLE messages ADD COLUMN gif INTEGER;")?;
+            let tx = db.unchecked_transaction()?;
+            {
+                let mut q = tx.prepare("SELECT id, file FROM messages WHERE file_kind = ?1")?;
+                let mut set = tx.prepare("UPDATE messages SET gif = 1 WHERE id = ?1")?;
+                let mut rows = q.query([FILE_IMAGE])?;
+                while let Some(r) = rows.next()? {
+                    let (id, raw): (Id32, Vec<u8>) = (r.get(0)?, r.get(1)?);
+                    if postcard::from_bytes::<FileRef>(&raw).is_ok_and(|f| f.is_gif()) {
+                        set.execute(params![id])?;
+                    }
+                }
+            }
+            tx.commit()?;
+        }
+        // El segundo índice responde a la vista de multimedia sin tocar los
+        // mensajes: contar por tipo y listar un tipo por fecha.
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS messages_file ON messages(file_id) WHERE file_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS messages_media ON messages(log, channel, file_kind, ts, id)
+                 WHERE file_kind IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS messages_pack ON messages(pack_id) WHERE pack_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS messages_gif ON messages(ts) WHERE gif = 1;",
+        )?;
+        // Bases creadas antes de la pestaña de enlaces: los de los mensajes
+        // ya guardados se recogen una vez.
+        let store = Store { db, files: None };
+        if !store.flag(LINKS_INDEXED)? {
+            let tx = store.db.unchecked_transaction()?;
+            {
+                let mut q = tx.prepare(
+                    "SELECT id, log, channel, ts, text FROM messages WHERE text LIKE '%.%'",
+                )?;
+                let mut rows = q.query([])?;
+                while let Some(r) = rows.next()? {
+                    let (id, log, channel): (Id32, Id32, ChannelId) =
+                        (r.get(0)?, r.get(1)?, r.get(2)?);
+                    let (ts, text): (i64, String) = (r.get(3)?, r.get(4)?);
+                    set_links(&tx, &id, &log, &channel, ts, &text)?;
+                }
+            }
+            tx.commit()?;
+            store.set_flag(LINKS_INDEXED, true)?;
+        }
+        Ok(store)
     }
 
     /// Dónde están los archivos adjuntos, para saber cuáles hay ya.
@@ -441,14 +654,278 @@ impl Store {
                 return Ok(Some((log, file)));
             }
         }
+        // La lista de un pack del que hay algún sticker en un mensaje, o
+        // uno de sus stickers si tengo el pack.
+        let mut q = self.db.prepare(
+            "SELECT log, pack, NULL FROM messages WHERE pack_id = ?1
+             UNION ALL
+             SELECT m.log, NULL, f.file FROM pack_files f
+                 JOIN messages m ON m.pack_id = f.pack WHERE f.file_id = ?1",
+        )?;
+        let mut rows = q.query([id])?;
+        while let Some(r) = rows.next()? {
+            let log: Id32 = r.get(0)?;
+            if !shared.as_ref().is_none_or(|logs| logs.contains(&log)) {
+                continue;
+            }
+            let file = match (r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<Vec<u8>>>(2)?) {
+                (Some(pack), _) => postcard::from_bytes::<PackRef>(&pack).ok().map(|p| p.file()),
+                (_, Some(file)) => postcard::from_bytes::<FileRef>(&file).ok(),
+                _ => None,
+            };
+            if let Some(file) = file {
+                return Ok(Some((log, file)));
+            }
+        }
+        // Mis packs, aunque no haya enviado nada de ellos: solo para mí.
+        if peer.is_none() {
+            let pack: Option<Vec<u8>> = self
+                .db
+                .query_row("SELECT ref FROM packs WHERE id = ?1", [id], |r| r.get(0))
+                .optional()?;
+            if let Some(pack) = pack.and_then(|raw| postcard::from_bytes::<PackRef>(&raw).ok()) {
+                return Ok(Some(([0; 32], pack.file())));
+            }
+            let file: Option<Vec<u8>> = self
+                .db
+                .query_row(
+                    "SELECT file FROM pack_files WHERE file_id = ?1 LIMIT 1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(file) = file.and_then(|raw| postcard::from_bytes::<FileRef>(&raw).ok()) {
+                return Ok(Some(([0; 32], file)));
+            }
+            // Un GIF favorito cuyo mensaje ya no existe.
+            let file: Option<Vec<u8>> = self
+                .db
+                .query_row("SELECT file FROM gif_favs WHERE file_id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if let Some(file) = file.and_then(|raw| postcard::from_bytes::<FileRef>(&raw).ok()) {
+                return Ok(Some(([0; 32], file)));
+            }
+        }
         Ok(None)
     }
 
-    /// Huellas de todos los adjuntos que algún mensaje usa.
-    pub fn file_ids(&self) -> Result<HashSet<Id32>> {
+    // ── GIFs ────────────────────────────────────────────────────────────
+
+    /// Mis GIFs favoritos y, después, los últimos que han pasado por mis
+    /// chats, cada uno una sola vez.
+    pub fn gifs(&self, limit: u32) -> Result<Vec<GifView>> {
+        let mut q = self.db.prepare(
+            "SELECT file, 1, ts FROM gif_favs
+             UNION ALL
+             SELECT file, 0, MAX(ts) FROM messages
+                 WHERE gif = 1 AND file_id NOT IN (SELECT file_id FROM gif_favs)
+                 GROUP BY file_id
+             ORDER BY 2 DESC, 3 DESC LIMIT ?1",
+        )?;
+        let rows = q.query_map([limit], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)? != 0))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (raw, favorite) = row?;
+            if let Ok(file) = postcard::from_bytes::<FileRef>(&raw) {
+                out.push(GifView {
+                    file: self.file_view(file),
+                    favorite,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn set_gif_favorite(&self, file: &FileRef, on: bool, now: u64) -> Result<()> {
+        if on {
+            self.db.execute(
+                "INSERT OR IGNORE INTO gif_favs(file_id, file, ts) VALUES(?1, ?2, ?3)",
+                params![
+                    file.id,
+                    postcard::to_stdvec(file).expect("serializar adjunto"),
+                    now as i64
+                ],
+            )?;
+        } else {
+            self.db
+                .execute("DELETE FROM gif_favs WHERE file_id = ?1", [file.id])?;
+        }
+        Ok(())
+    }
+
+    fn file_view(&self, f: FileRef) -> FileView {
+        FileView {
+            id: hex(&f.id),
+            kind: f.kind(),
+            thumb: thumb_mime(&f.thumb)
+                .map(|mime| format!("data:{mime};base64,{}", BASE64.encode(&f.thumb))),
+            ready: self.files.as_ref().is_some_and(|s| s.has(&f.id)),
+            name: f.name,
+            mime: f.mime,
+            size: f.size,
+            width: f.width,
+            height: f.height,
+        }
+    }
+
+    // ── Packs de stickers ───────────────────────────────────────────────
+
+    /// Mis packs y los que he guardado, del más antiguo al más nuevo.
+    pub fn packs(&self) -> Result<Vec<StickerPackView>> {
         let mut q = self
             .db
-            .prepare("SELECT file_id FROM messages WHERE file_id IS NOT NULL")?;
+            .prepare("SELECT id, ref, mine, ready FROM packs ORDER BY ts, id")?;
+        let rows = q.query_map([], |r| {
+            Ok((
+                r.get::<_, Id32>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)? != 0,
+                r.get::<_, i64>(3)? != 0,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, raw, mine, ready) = row?;
+            let Ok(pack) = postcard::from_bytes::<PackRef>(&raw) else {
+                continue;
+            };
+            let stickers = self
+                .pack_files(&id)?
+                .into_iter()
+                .map(|f| StickerView {
+                    id: hex(&f.id),
+                    ready: self.files.as_ref().is_some_and(|s| s.has(&f.id)),
+                    name: f.name,
+                    width: f.width,
+                    height: f.height,
+                })
+                .collect();
+            out.push(StickerPackView {
+                id: hex(&id),
+                name: pack.name,
+                mine,
+                ready,
+                stickers,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Un pack que tengo: sus datos, si es mío y si ya llegó su lista.
+    pub fn pack(&self, id: &Id32) -> Result<Option<(PackRef, bool, bool)>> {
+        let row: Option<(Vec<u8>, i64, i64)> = self
+            .db
+            .query_row(
+                "SELECT ref, mine, ready FROM packs WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(raw, mine, ready)| {
+            let pack = postcard::from_bytes::<PackRef>(&raw).ok()?;
+            Some((pack, mine != 0, ready != 0))
+        }))
+    }
+
+    pub fn pack_files(&self, id: &Id32) -> Result<Vec<FileRef>> {
+        let mut q = self
+            .db
+            .prepare("SELECT file FROM pack_files WHERE pack = ?1 ORDER BY n")?;
+        let rows = q.query_map([id], |r| r.get::<_, Vec<u8>>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(file) = postcard::from_bytes::<FileRef>(&row?) {
+                out.push(file);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Guarda un pack. Con `replaces`, ocupa el sitio de otro (el mismo
+    /// pack antes de cambiarlo). `stickers` falta mientras no llega la lista.
+    pub fn put_pack(
+        &mut self,
+        pack: &PackRef,
+        stickers: Option<&[FileRef]>,
+        mine: bool,
+        replaces: Option<&Id32>,
+        now: u64,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let mut ts = now as i64;
+        if let Some(old) = replaces {
+            let at: Option<i64> = tx
+                .query_row("SELECT ts FROM packs WHERE id = ?1", [old], |r| r.get(0))
+                .optional()?;
+            ts = at.unwrap_or(ts);
+            tx.execute("DELETE FROM packs WHERE id = ?1", [old])?;
+            tx.execute("DELETE FROM pack_files WHERE pack = ?1", [old])?;
+        }
+        tx.execute(
+            "INSERT INTO packs(id, ref, mine, ready, ts) VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET ready = MAX(ready, excluded.ready)",
+            params![
+                pack.id,
+                postcard::to_stdvec(pack).expect("serializar pack"),
+                mine,
+                stickers.is_some(),
+                ts
+            ],
+        )?;
+        if let Some(stickers) = stickers {
+            tx.execute("DELETE FROM pack_files WHERE pack = ?1", [pack.id])?;
+            for (n, file) in stickers.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO pack_files(pack, n, file_id, file) VALUES(?1, ?2, ?3, ?4)",
+                    params![
+                        pack.id,
+                        n as i64,
+                        file.id,
+                        postcard::to_stdvec(file).expect("serializar sticker")
+                    ],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_pack(&mut self, id: &Id32) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM packs WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM pack_files WHERE pack = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// El pack del sticker de un mensaje.
+    pub fn message_pack(&self, log: &Id32, message: &Id32) -> Result<Option<PackRef>> {
+        let raw: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT pack FROM messages WHERE log = ?1 AND id = ?2",
+                params![log, message],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(raw.and_then(|raw| postcard::from_bytes(&raw).ok()))
+    }
+
+    /// Huellas de todos los archivos en uso: los adjuntos de los mensajes y
+    /// los packs de stickers.
+    pub fn file_ids(&self) -> Result<HashSet<Id32>> {
+        let mut q = self.db.prepare(
+            "SELECT file_id FROM messages WHERE file_id IS NOT NULL
+             UNION SELECT pack_id FROM messages WHERE pack_id IS NOT NULL
+             UNION SELECT id FROM packs
+             UNION SELECT file_id FROM gif_favs
+             UNION SELECT file_id FROM pack_files",
+        )?;
         let ids = q
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -473,6 +950,21 @@ impl Store {
                 && !files.has(&file.id)
             {
                 out.push(file.id);
+            }
+        }
+        // Lo que falta de los packs guardados a partir de este registro.
+        let mut q = self.db.prepare(
+            "SELECT DISTINCT p.id FROM packs p JOIN messages m ON m.pack_id = p.id
+                 WHERE m.log = ?1 AND p.ready = 0
+             UNION
+             SELECT DISTINCT f.file_id FROM pack_files f JOIN messages m ON m.pack_id = f.pack
+                 WHERE m.log = ?1",
+        )?;
+        let rows = q.query_map([log], |r| r.get::<_, Id32>(0))?;
+        for row in rows {
+            let id = row?;
+            if !files.has(&id) && !out.contains(&id) {
+                out.push(id);
             }
         }
         Ok(out)
@@ -1125,28 +1617,171 @@ impl Store {
 
     // ── Invitaciones ────────────────────────────────────────────────────
 
-    pub fn create_invite(&mut self, log: &Id32, token: &[u8; 16]) -> Result<()> {
+    pub fn create_invite(
+        &mut self,
+        log: &Id32,
+        token: &[u8; 16],
+        now: u64,
+        expires: Option<u64>,
+        max_uses: Option<u32>,
+    ) -> Result<()> {
         self.db.execute(
-            "INSERT INTO invites(token, log) VALUES(?1, ?2)",
-            params![token, log],
+            "INSERT INTO invites(token, log, created, expires, max_uses)
+             VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![token, log, now as i64, expires.map(|e| e as i64), max_uses],
         )?;
         Ok(())
     }
 
-    pub fn invite_ok(&self, log: &Id32, token: &[u8; 16]) -> Result<bool> {
+    /// Si esa invitación mía sigue valiendo: existe, no ha caducado y le
+    /// quedan usos.
+    pub fn invite_ok(&self, log: &Id32, token: &[u8; 16], now: u64) -> Result<bool> {
         Ok(self
             .db
             .query_row(
-                "SELECT 1 FROM invites WHERE token = ?1 AND log = ?2",
-                params![token, log],
+                "SELECT 1 FROM invites WHERE token = ?1 AND log = ?2
+                 AND (expires IS NULL OR expires > ?3)
+                 AND (max_uses IS NULL OR uses < max_uses)",
+                params![token, log, now as i64],
                 |_| Ok(()),
             )
             .optional()?
             .is_some())
     }
 
+    /// Apunta que alguien entró con esa invitación.
+    pub fn invite_used(&mut self, token: &[u8; 16]) -> Result<()> {
+        self.db.execute(
+            "UPDATE invites SET uses = uses + 1 WHERE token = ?1",
+            params![token],
+        )?;
+        Ok(())
+    }
+
+    /// Mis invitaciones a un servidor que siguen valiendo, de la más
+    /// reciente a la más antigua. Las caducadas o agotadas se borran.
+    pub fn invites(&mut self, log: &Id32, now: u64) -> Result<Vec<InviteRow>> {
+        self.db.execute(
+            "DELETE FROM invites WHERE log = ?1
+             AND ((expires IS NOT NULL AND expires <= ?2)
+                  OR (max_uses IS NOT NULL AND uses >= max_uses))",
+            params![log, now as i64],
+        )?;
+        let mut q = self.db.prepare(
+            "SELECT token, created, expires, max_uses, uses FROM invites
+             WHERE log = ?1 ORDER BY created DESC, rowid DESC",
+        )?;
+        let rows = q.query_map(params![log], |r| {
+            Ok(InviteRow {
+                token: r.get(0)?,
+                created: r.get::<_, i64>(1)? as u64,
+                expires: r.get::<_, Option<i64>>(2)?.map(|e| e as u64),
+                max_uses: r.get(3)?,
+                uses: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Anula una invitación mía. Devuelve si existía.
+    pub fn delete_invite(&mut self, log: &Id32, token: &[u8; 16]) -> Result<bool> {
+        Ok(self.db.execute(
+            "DELETE FROM invites WHERE log = ?1 AND token = ?2",
+            params![log, token],
+        )? > 0)
+    }
+
+    /// Si en ese servidor solo invitan el dueño y los administradores.
+    pub fn invites_closed(&self, log: &Id32) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT invites_closed FROM logs WHERE id = ?1",
+                params![log],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some_and(|c| c != 0))
+    }
+
+    // ── Permisos ────────────────────────────────────────────────────────
+
+    /// Si `id` es ahora administrador de ese servidor.
+    pub fn is_admin(&self, log: &Id32, id: &Id32) -> Result<bool> {
+        is_admin(&self.db, log, id)
+    }
+
+    /// Si `id` puede gestionar canales e invitaciones: el dueño y los
+    /// administradores.
+    pub fn can_manage(&self, log: &Id32, id: &Id32) -> Result<bool> {
+        let Some(info) = self.log_info(log)?.filter(|i| i.is_server) else {
+            return Ok(false);
+        };
+        Ok(info.owner.as_ref() == Some(id)
+            || (self.is_member(log, id)? && self.is_admin(log, id)?))
+    }
+
+    /// Número del último evento de `author` que tengo en ese registro.
+    pub fn author_seq(&self, log: &Id32, author: &Id32) -> Result<u64> {
+        max_seq(&self.db, log, author)
+    }
+
+    /// Lo que le falta a alguien a quien expulsaron para enterarse: los
+    /// eventos del dueño hasta su expulsión. Vacío si `peer` no salió así.
+    pub fn kick_events(
+        &self,
+        log: &Id32,
+        peer: &Id32,
+        theirs: &[(Id32, u64)],
+    ) -> Result<Vec<SignedEvent>> {
+        let kick: Option<(Id32, i64)> = self
+            .db
+            .query_row(
+                "SELECT e.author, e.seq FROM member_times t JOIN events e ON e.id = t.kick
+                 WHERE t.log = ?1 AND t.member = ?2 AND t.gone > t.added
+                 AND NOT EXISTS(SELECT 1 FROM members m
+                                WHERE m.log = t.log AND m.member = t.member)",
+                params![log, peer],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((author, seq)) = kick else {
+            return Ok(Vec::new());
+        };
+        let have = theirs
+            .iter()
+            .find(|(a, _)| *a == author)
+            .map_or(0, |(_, s)| *s);
+        let mut q = self.db.prepare(
+            "SELECT body, sig, pq_sig FROM events
+             WHERE log = ?1 AND author = ?2 AND seq > ?3 AND seq <= ?4
+             AND pq_sig IS NOT NULL ORDER BY seq",
+        )?;
+        let rows = q.query_map(params![log, author, have as i64, seq], |r| {
+            Ok(SignedEvent {
+                body: r.get(0)?,
+                sig: r.get(1)?,
+                pq_sig: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Vuelve a esconder un servidor al que intenté volver sin conseguirlo.
+    pub fn hide_if_outside(&mut self, log: &Id32, me: &Id32) -> Result<()> {
+        self.db.execute(
+            "UPDATE logs SET gone = 1 WHERE id = ?1 AND kind = 1
+             AND NOT EXISTS(SELECT 1 FROM members WHERE log = ?1 AND member = ?2)",
+            params![log, me],
+        )?;
+        Ok(())
+    }
+
     pub fn add_pending_join(&mut self, log: &Id32, token: &[u8; 16], inviter: &Id32) -> Result<()> {
         ensure_peer(&self.db, inviter)?;
+        // Si había salido de ese servidor, vuelvo a querer lo suyo.
+        self.db
+            .execute("UPDATE logs SET gone = 0 WHERE id = ?1", params![log])?;
         self.db.execute(
             "INSERT OR REPLACE INTO pending_joins(log, token, inviter) VALUES(?1, ?2, ?3)",
             params![log, token, inviter],
@@ -1171,17 +1806,19 @@ impl Store {
 
     // ── Consultas para la interfaz ──────────────────────────────────────
 
-    pub fn contacts(&self, online: impl Fn(&Id32) -> bool) -> Result<Vec<ContactView>> {
+    /// Conversaciones directas con otras personas; la de notas privadas, que
+    /// es conmigo mismo, no cuenta como contacto.
+    pub fn contacts(&self, me: &Id32, online: impl Fn(&Id32) -> bool) -> Result<Vec<ContactView>> {
         let mut q = self.db.prepare(&format!(
             "SELECT l.peer, l.id, p.name,
                     COALESCE((SELECT MAX(ts) FROM messages m WHERE m.log = l.id), l.created),
                     {avatar}, COALESCE(p.status, 0), COALESCE(p.status_text, '')
              FROM logs l LEFT JOIN peers p ON p.id = l.peer
-             WHERE l.kind = 0
+             WHERE l.kind = 0 AND l.peer != ?1
              ORDER BY 4 DESC",
             avatar = if_present("p.avatar")
         ))?;
-        let rows = q.query_map([], |r| {
+        let rows = q.query_map(params![me], |r| {
             let peer: Id32 = r.get(0)?;
             let chat: Id32 = r.get(1)?;
             let name: Option<String> = r.get(2)?;
@@ -1203,22 +1840,95 @@ impl Store {
 
     pub fn servers(&self, me: &Id32) -> Result<Vec<ServerView>> {
         let mut q = self.db.prepare(&format!(
-            "SELECT id, name, owner, {icon} FROM logs WHERE kind = 1 ORDER BY created",
+            "SELECT id, name, owner, {icon}, description,
+                    EXISTS(SELECT 1 FROM meta WHERE key = 'muted:' || hex(logs.id)),
+                    invites_closed
+             FROM logs WHERE kind = 1 AND gone = 0 ORDER BY created",
             icon = if_present("logs.icon")
         ))?;
         let rows = q.query_map([], |r| {
             let id: Id32 = r.get(0)?;
             let owner: Id32 = r.get(2)?;
             let icon: Option<Id32> = r.get(3)?;
+            let is_owner = &owner == me;
+            let is_admin = !is_owner && is_admin(&self.db, &id, me).unwrap_or(false);
+            let invites_open = r.get::<_, i64>(6)? == 0;
             Ok(ServerView {
                 id: hex(&id),
                 name: r.get(1)?,
-                is_owner: &owner == me,
+                is_owner,
+                is_admin,
                 owner: hex(&owner),
                 icon: icon.as_ref().map(|h| hex(h)),
+                description: r.get(4)?,
+                muted: r.get(5)?,
+                invites_open,
+                can_invite: invites_open || is_owner || is_admin,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// No avisar de lo nuevo de un servidor: un ajuste solo mío.
+    pub fn set_server_muted(&self, log: &Id32, on: bool) -> Result<()> {
+        let key = format!("muted:{}", hex(log).to_uppercase());
+        self.set_setting(&key, on.then_some("1"))
+    }
+
+    /// Nombre de un servidor, también si ya no se enseña.
+    pub fn server_name(&self, log: &Id32) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT name FROM logs WHERE id = ?1 AND kind = 1",
+                params![log],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Si salí de ese servidor (y sigue guardado).
+    pub fn left_server(&self, log: &Id32) -> Result<bool> {
+        let gone: Option<i64> = self
+            .db
+            .query_row("SELECT gone FROM logs WHERE id = ?1", params![log], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(gone.is_some_and(|g| g != 0))
+    }
+
+    /// Cuántos canales de texto tiene un servidor.
+    pub fn text_channels(&self, log: &Id32) -> Result<usize> {
+        Ok(self.db.query_row(
+            "SELECT COUNT(*) FROM channels WHERE log = ?1 AND kind = ?2 AND deleted = 0",
+            params![log, CHANNEL_TEXT],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
+    }
+
+    pub fn channel_deleted(&self, log: &Id32, channel: &ChannelId) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT 1 FROM channels WHERE log = ?1 AND id = ?2 AND deleted = 1",
+                params![log, channel],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn has_channel(&self, log: &Id32, channel: &ChannelId) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT 1 FROM channels WHERE log = ?1 AND id = ?2 AND deleted = 0",
+                params![log, channel],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     /// Huella de mi foto, si la tengo guardada.
@@ -1240,7 +1950,10 @@ impl Store {
     pub fn channels(&self, log: &Id32) -> Result<Vec<ChannelView>> {
         let mut q = self
             .db
-            .prepare("SELECT id, name, kind FROM channels WHERE log = ?1 ORDER BY created, id")?;
+            .prepare(
+                "SELECT id, name, kind FROM channels WHERE log = ?1 AND deleted = 0
+                 ORDER BY pos IS NULL, pos, created, id",
+            )?;
         let rows = q.query_map(params![log], |r| {
             let id: ChannelId = r.get(0)?;
             Ok(ChannelView {
@@ -1260,7 +1973,7 @@ impl Store {
         Ok(self
             .db
             .query_row(
-                "SELECT 1 FROM channels WHERE log = ?1 AND id = ?2 AND kind = ?3",
+                "SELECT 1 FROM channels WHERE log = ?1 AND id = ?2 AND kind = ?3 AND deleted = 0",
                 params![log, channel, CHANNEL_VOICE],
                 |_| Ok(()),
             )
@@ -1321,6 +2034,8 @@ impl Store {
                 status,
                 status_text,
                 is_owner: owner.as_ref() == Some(&id),
+                is_admin: owner.as_ref() != Some(&id)
+                    && is_admin(&self.db, log, &id).unwrap_or(false),
                 is_me: &id == me,
                 id: hex(&id),
             })
@@ -1334,6 +2049,86 @@ impl Store {
 
     /// Los `limit` mensajes más recientes anteriores a `before`, del más
     /// antiguo al más nuevo.
+    /// Enlaces enviados en un chat, del más reciente al más antiguo. Con
+    /// `query`, solo los que tienen todas sus palabras en la dirección, el
+    /// título, la descripción, el mensaje o el nombre de quien lo envió.
+    pub fn links(
+        &self,
+        log: &Id32,
+        channel: &ChannelId,
+        me: &Id32,
+        query: &str,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<LinkItem>> {
+        let query = fold(query);
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut out: Vec<LinkItem> = Vec::new();
+        if limit == 0 {
+            return Ok(out);
+        }
+        let mut q = self.db.prepare(
+            "SELECT l.message, l.ts, l.url, l.title, l.description, l.site, l.image,
+                    m.author, p.name, m.text
+             FROM links l JOIN messages m ON m.id = l.message
+             LEFT JOIN peers p ON p.id = m.author
+             WHERE l.log = ?1 AND l.channel = ?2 AND l.ts < ?3
+             ORDER BY l.ts DESC, l.message DESC, l.n",
+        )?;
+        let before = before.map(|b| b as i64).unwrap_or(i64::MAX);
+        let mut rows = q.query(params![log, channel, before])?;
+        while let Some(r) = rows.next()? {
+            let ts = r.get::<_, i64>(1)? as u64;
+            // La página no parte un instante: la siguiente pide «antes de».
+            if out.len() >= limit as usize && out.last().is_some_and(|last| last.ts != ts) {
+                break;
+            }
+            let (message, author): (Id32, Id32) = (r.get(0)?, r.get(7)?);
+            let author_name = r
+                .get::<_, Option<String>>(8)?
+                .unwrap_or_else(|| fallback_name(&author));
+            let text: String = r.get(9)?;
+            let link = link_view(r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?);
+            if !words.is_empty() {
+                let all = fold(&format!(
+                    "{}\n{}\n{}\n{}\n{text}\n{author_name}",
+                    link.url, link.title, link.description, link.site
+                ));
+                if !words.iter().all(|w| all.contains(w)) {
+                    continue;
+                }
+            }
+            out.push(LinkItem {
+                message: hex(&message),
+                mine: &author == me,
+                author: hex(&author),
+                author_name,
+                ts,
+                text,
+                link,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Las vistas previas que acompañan a un mensaje.
+    fn previews(&self, message: &Id32) -> Result<Vec<LinkView>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT url, title, description, site, image FROM links
+             WHERE message = ?1 AND (title != '' OR image IS NOT NULL) ORDER BY n",
+        )?;
+        let rows = q.query_map(params![message], |r| {
+            Ok(link_view(
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn messages(
         &self,
         log: &Id32,
@@ -1353,6 +2148,215 @@ impl Store {
             out.push(self.finish_view(row?, me)?);
         }
         out.reverse();
+        Ok(out)
+    }
+
+    /// Mensajes del chat que contienen todas las palabras de `query`, en el
+    /// texto o en el nombre del archivo adjunto, del más reciente al más
+    /// antiguo. No distingue mayúsculas ni acentos.
+    pub fn search(
+        &self,
+        log: &Id32,
+        channel: &ChannelId,
+        me: &Id32,
+        query: &str,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<MessageView>> {
+        let query = fold(query);
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut out = Vec::new();
+        if words.is_empty() || limit == 0 {
+            return Ok(out);
+        }
+        let mut q = self.db.prepare(&format!(
+            "{MESSAGE_SELECT} WHERE m.log = ?1 AND m.channel = ?2 AND m.ts < ?3
+             ORDER BY m.ts DESC, m.id DESC"
+        ))?;
+        let before = before.map(|b| b as i64).unwrap_or(i64::MAX);
+        let mut rows = q.query(params![log, channel, before])?;
+        while let Some(r) = rows.next()? {
+            let row = message_row(r)?;
+            let mut text = fold(&row.text);
+            if let Some(file) = row
+                .file
+                .as_deref()
+                .and_then(|raw| postcard::from_bytes::<FileRef>(raw).ok())
+            {
+                text.push('\n');
+                text.push_str(&fold(&file.name));
+            }
+            if words.iter().all(|w| text.contains(w)) {
+                out.push(self.finish_view(row, me)?);
+                if out.len() >= limit as usize {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Mensajes del chat con un adjunto de tipo `kind` (`image`, `video` o
+    /// `file`), del más reciente al más antiguo. Con `query`, solo los que
+    /// tienen todas sus palabras en el nombre del archivo, el texto que lo
+    /// acompaña o el nombre de quien lo envió.
+    pub fn media(
+        &self,
+        log: &Id32,
+        channel: &ChannelId,
+        me: &Id32,
+        kind: &str,
+        query: &str,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<MessageView>> {
+        let query = fold(query);
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut out = Vec::new();
+        if limit == 0 {
+            return Ok(out);
+        }
+        let code = match kind {
+            "image" => FILE_IMAGE,
+            "video" => FILE_VIDEO,
+            _ => FILE_OTHER,
+        };
+        let mut q = self.db.prepare(&format!(
+            "{MESSAGE_SELECT} WHERE m.log = ?1 AND m.channel = ?2 AND m.file_kind = ?4
+             AND m.ts < ?3 ORDER BY m.ts DESC, m.id DESC"
+        ))?;
+        let before = before.map(|b| b as i64).unwrap_or(i64::MAX);
+        let mut rows = q.query(params![log, channel, before, code])?;
+        while let Some(r) = rows.next()? {
+            let row = message_row(r)?;
+            let Some(file) = row
+                .file
+                .as_deref()
+                .and_then(|raw| postcard::from_bytes::<FileRef>(raw).ok())
+            else {
+                continue;
+            };
+            if !words.is_empty() {
+                let author = row
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| fallback_name(&row.author));
+                let text = fold(&format!("{}\n{}\n{author}", file.name, row.text));
+                if !words.iter().all(|w| text.contains(w)) {
+                    continue;
+                }
+            }
+            out.push(self.finish_view(row, me)?);
+            if out.len() >= limit as usize {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Cuántos adjuntos de cada tipo hay en un chat.
+    pub fn media_counts(&self, log: &Id32, channel: &ChannelId) -> Result<MediaCounts> {
+        let mut q = self.db.prepare(
+            "SELECT file_kind, COUNT(*) FROM messages
+             WHERE log = ?1 AND channel = ?2 AND file_kind IS NOT NULL GROUP BY file_kind",
+        )?;
+        let mut rows = q.query(params![log, channel])?;
+        let mut counts = MediaCounts::default();
+        while let Some(r) = rows.next()? {
+            let n = r.get::<_, i64>(1)? as u32;
+            match r.get::<_, i64>(0)? {
+                FILE_IMAGE => counts.images = n,
+                FILE_VIDEO => counts.videos = n,
+                FILE_STICKER => {}
+                _ => counts.files += n,
+            }
+        }
+        counts.links = self.db.query_row(
+            "SELECT COUNT(*) FROM links WHERE log = ?1 AND channel = ?2",
+            params![log, channel],
+            |r| r.get::<_, i64>(0),
+        )? as u32;
+        Ok(counts)
+    }
+
+    /// El mensaje `id`, los `context` anteriores y todos los posteriores, del
+    /// más antiguo al más nuevo: lo que hace falta para saltar a él.
+    pub fn messages_from(
+        &self,
+        log: &Id32,
+        channel: &ChannelId,
+        me: &Id32,
+        id: &Id32,
+        context: u32,
+    ) -> Result<Vec<MessageView>> {
+        let ts: i64 = self
+            .db
+            .query_row(
+                "SELECT ts FROM messages WHERE log = ?1 AND channel = ?2 AND id = ?3",
+                params![log, channel, id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::NotFound)?;
+        let mut out = self.messages(log, channel, me, Some(ts as u64), context)?;
+        let mut q = self.db.prepare(&format!(
+            "{MESSAGE_SELECT} WHERE m.log = ?1 AND m.channel = ?2 AND m.ts >= ?3
+             ORDER BY m.ts, m.id"
+        ))?;
+        let rows = q.query_map(params![log, channel, ts], message_row)?;
+        for row in rows {
+            out.push(self.finish_view(row?, me)?);
+        }
+        Ok(out)
+    }
+
+    /// Artefactos activados en un canal.
+    pub fn artifacts(&self, log: &Id32, channel: &ChannelId) -> Result<Vec<String>> {
+        let mut q = self
+            .db
+            .prepare("SELECT kind FROM artifacts WHERE log = ?1 AND channel = ?2 ORDER BY kind")?;
+        let rows = q.query_map(params![log, channel], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Elementos del tablero de un canal. Con `only`, esos en concreto,
+    /// incluidos los eliminados; sin él, todos los que siguen puestos.
+    pub fn board(
+        &self,
+        log: &Id32,
+        channel: &ChannelId,
+        only: Option<&[BoardItemId]>,
+    ) -> Result<Vec<BoardItemView>> {
+        let view = |r: &rusqlite::Row| {
+            Ok(BoardItemView {
+                id: hex(&r.get::<_, BoardItemId>(0)?),
+                data: r.get(1)?,
+                deleted: r.get::<_, i64>(2)? != 0,
+            })
+        };
+        let mut out = Vec::new();
+        match only {
+            None => {
+                let mut q = self.db.prepare(
+                    "SELECT id, data, deleted FROM board
+                     WHERE log = ?1 AND channel = ?2 AND deleted = 0 ORDER BY ts, id",
+                )?;
+                for row in q.query_map(params![log, channel], view)? {
+                    out.push(row?);
+                }
+            }
+            Some(ids) => {
+                let mut q = self.db.prepare(
+                    "SELECT id, data, deleted FROM board
+                     WHERE log = ?1 AND channel = ?2 AND id = ?3",
+                )?;
+                for id in ids {
+                    if let Some(item) = q.query_row(params![log, channel, id], view).optional()? {
+                        out.push(item);
+                    }
+                }
+            }
+        }
         Ok(out)
     }
 
@@ -1400,7 +2404,7 @@ impl Store {
                 let quoted: Option<(Id32, Option<String>, String)> = self
                     .db
                     .query_row(
-                        "SELECT m.author, p.name, m.text, m.file
+                        "SELECT m.author, p.name, m.text, m.file, m.file_kind
                          FROM messages m LEFT JOIN peers p ON p.id = m.author
                          WHERE m.log = ?1 AND m.id = ?2",
                         params![row.log, target],
@@ -1409,6 +2413,9 @@ impl Store {
                             let file: Option<Vec<u8>> = r.get(3)?;
                             // De un adjunto sin texto se cita su nombre.
                             let text = match file {
+                                Some(_) if r.get::<_, Option<i64>>(4)? == Some(FILE_STICKER) => {
+                                    "Sticker".to_string()
+                                }
                                 Some(raw) if text.is_empty() => {
                                     postcard::from_bytes::<FileRef>(&raw)
                                         .map(|f| f.name)
@@ -1450,6 +2457,14 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(MessageView {
+            links: self.previews(&row.id)?,
+            sticker: row
+                .pack
+                .and_then(|raw| postcard::from_bytes::<PackRef>(&raw).ok())
+                .map(|p| StickerRefView {
+                    pack: hex(&p.id),
+                    pack_name: p.name,
+                }),
             id: hex(&row.id),
             author_name: row.name.unwrap_or_else(|| fallback_name(&row.author)),
             mine: &row.author == me,
@@ -1462,18 +2477,7 @@ impl Store {
             file: row
                 .file
                 .and_then(|raw| postcard::from_bytes::<FileRef>(&raw).ok())
-                .map(|f| FileView {
-                    id: hex(&f.id),
-                    kind: f.kind(),
-                    thumb: thumb_mime(&f.thumb)
-                        .map(|mime| format!("data:{mime};base64,{}", BASE64.encode(&f.thumb))),
-                    ready: self.files.as_ref().is_some_and(|s| s.has(&f.id)),
-                    name: f.name,
-                    mime: f.mime,
-                    size: f.size,
-                    width: f.width,
-                    height: f.height,
-                }),
+                .map(|f| self.file_view(f)),
         })
     }
 }
@@ -1482,8 +2486,94 @@ impl Store {
 const QUOTE_CHARS: usize = 140;
 
 const MESSAGE_SELECT: &str =
-    "SELECT m.id, m.log, m.author, p.name, m.ts, m.text, m.edited, m.reply_to, m.file
+    "SELECT m.id, m.log, m.author, p.name, m.ts, m.text, m.edited, m.reply_to, m.file,
+            m.pack
      FROM messages m LEFT JOIN peers p ON p.id = m.author";
+
+/// Marca de que los enlaces de los mensajes ya guardados están recogidos.
+const LINKS_INDEXED: &str = "links_indexed_2";
+
+fn link_view(
+    url: String,
+    title: String,
+    description: String,
+    site: String,
+    image: Option<Vec<u8>>,
+) -> LinkView {
+    LinkView {
+        host: links::host(&url),
+        url,
+        title,
+        description,
+        site,
+        image: image.and_then(|raw| {
+            thumb_mime(&raw).map(|mime| format!("data:{mime};base64,{}", BASE64.encode(&raw)))
+        }),
+    }
+}
+
+/// Apunta los enlaces que hay en el texto de un mensaje. Si el mensaje ya
+/// tenía (se editó), los que siguen conservan su vista previa.
+fn set_links(
+    db: &Connection,
+    message: &Id32,
+    log: &Id32,
+    channel: &ChannelId,
+    ts: i64,
+    text: &str,
+) -> Result<()> {
+    type Kept = (String, String, String, String, Option<Vec<u8>>);
+    let kept: Vec<Kept> = {
+        let mut q = db.prepare_cached(
+            "SELECT url, title, description, site, image FROM links WHERE message = ?1",
+        )?;
+        let rows = q.query_map(params![message], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    if !kept.is_empty() {
+        db.execute("DELETE FROM links WHERE message = ?1", params![message])?;
+    }
+    if !text.contains('.') {
+        return Ok(());
+    }
+    let mut put = db.prepare_cached(
+        "INSERT INTO links(message, n, log, channel, ts, url, title, description, site, image)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )?;
+    for (n, url) in links::extract(text).into_iter().enumerate() {
+        let old = kept.iter().find(|k| k.0 == url);
+        put.execute(params![
+            message,
+            n as i64,
+            log,
+            channel,
+            ts,
+            url,
+            old.map_or("", |k| k.1.as_str()),
+            old.map_or("", |k| k.2.as_str()),
+            old.map_or("", |k| k.3.as_str()),
+            old.and_then(|k| k.4.as_deref()),
+        ])?;
+    }
+    Ok(())
+}
+
+/// Tipo de adjunto de un mensaje, como se guarda en `file_kind`.
+const FILE_IMAGE: i64 = 0;
+const FILE_VIDEO: i64 = 1;
+const FILE_OTHER: i64 = 2;
+/// Un sticker: no cuenta como multimedia del chat.
+const FILE_STICKER: i64 = 3;
+
+fn file_kind(file: &FileRef) -> i64 {
+    match file.kind() {
+        "image" => FILE_IMAGE,
+        "video" => FILE_VIDEO,
+        _ => FILE_OTHER,
+    }
+}
 
 const CHANNEL_TEXT: i64 = 0;
 const CHANNEL_VOICE: i64 = 1;
@@ -1498,6 +2588,7 @@ struct MessageRow {
     edited: bool,
     reply_to: Option<Id32>,
     file: Option<Vec<u8>>,
+    pack: Option<Vec<u8>>,
 }
 
 fn message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
@@ -1511,7 +2602,17 @@ fn message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
         edited: r.get::<_, i64>(6)? != 0,
         reply_to: r.get(7)?,
         file: r.get(8)?,
+        pack: r.get(9)?,
     })
+}
+
+/// Texto en minúsculas y sin acentos, para comparar al buscar.
+fn fold(text: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    text.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 pub fn fallback_name(id: &Id32) -> String {
@@ -1615,6 +2716,11 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest
         },
     };
 
+    // De un servidor del que salí no quiero nada más.
+    if &b.author != me && info.is_server && log_gone(tx, &b.log)? {
+        return Ok(Ingest::Rejected);
+    }
+
     let have = max_seq(tx, &b.log, &b.author)?;
     if b.seq <= have {
         return Ok(Ingest::Duplicate);
@@ -1712,6 +2818,24 @@ fn apply_event(
         if !is_member(tx, &b.log, &b.author)? {
             return Ok(Effect::Stop(Ingest::NotReady));
         }
+        let owner = info.owner == Some(b.author);
+        // Canales e invitaciones los gestionan el dueño y los
+        // administradores.
+        let manages = matches!(
+            b.payload,
+            Payload::ChannelCreate { .. }
+                | Payload::VoiceChannelCreate { .. }
+                | Payload::ChannelRename { .. }
+                | Payload::ChannelOrder { .. }
+                | Payload::ChannelDelete { .. }
+                | Payload::InvitePolicy { .. }
+        );
+        let manager = match manages.then(|| may_manage(tx, info, b)).transpose()? {
+            // Aún no me consta su nombramiento: espero a que llegue.
+            Some(None) => return Ok(Effect::Stop(Ingest::NotReady)),
+            Some(Some(allowed)) => allowed,
+            None => false,
+        };
         match &b.payload {
             Payload::ServerCreate { .. } => effective = new_log,
             Payload::ChannelCreate { channel, name }
@@ -1720,7 +2844,7 @@ fn apply_event(
                     Payload::VoiceChannelCreate { .. } => CHANNEL_VOICE,
                     _ => CHANNEL_TEXT,
                 };
-                if info.owner == Some(b.author) && valid_name(name) {
+                if manager && valid_name(name) {
                     effective = tx.execute(
                         "INSERT OR IGNORE INTO channels(log, id, name, created, kind)
                          VALUES(?1, ?2, ?3, ?4, ?5)",
@@ -1748,10 +2872,82 @@ fn apply_event(
             }
             Payload::MemberAdd { member } => {
                 ensure_peer(tx, member)?;
-                effective = tx.execute(
-                    "INSERT OR IGNORE INTO members(log, member) VALUES(?1, ?2)",
-                    params![b.log, member],
-                )? > 0;
+                effective = member_change(tx, &b.log, member, true, ts)?;
+            }
+            Payload::MemberLeave => {
+                if info.owner != Some(b.author) {
+                    effective = member_change(tx, &b.log, &b.author, false, ts)?;
+                    if effective && &b.author == me {
+                        tx.execute("UPDATE logs SET gone = 1 WHERE id = ?1", params![b.log])?;
+                    }
+                }
+            }
+            Payload::ServerDescribe { text } => {
+                if info.owner == Some(b.author) && valid_description(text) {
+                    tx.execute(
+                        "UPDATE logs SET description = ?1 WHERE id = ?2",
+                        params![text, b.log],
+                    )?;
+                    effective = true;
+                }
+            }
+            Payload::ChannelRename { channel, name } => {
+                if manager && valid_name(name) {
+                    effective = tx.execute(
+                        "UPDATE channels SET name = ?1 WHERE log = ?2 AND id = ?3 AND deleted = 0",
+                        params![name, b.log, channel],
+                    )? > 0;
+                }
+            }
+            Payload::ChannelOrder { channels } => {
+                if manager && channels.len() <= MAX_CHANNELS {
+                    tx.execute("UPDATE channels SET pos = NULL WHERE log = ?1", params![b.log])?;
+                    for (pos, channel) in channels.iter().enumerate() {
+                        tx.execute(
+                            "UPDATE channels SET pos = ?1 WHERE log = ?2 AND id = ?3",
+                            params![pos as i64, b.log, channel],
+                        )?;
+                    }
+                    effective = true;
+                }
+            }
+            Payload::ChannelDelete { channel } => {
+                if manager {
+                    effective = delete_channel(tx, &b.log, channel)?;
+                }
+            }
+            Payload::MemberRemove { member } => {
+                if owner && info.owner != Some(*member) {
+                    effective = member_change(tx, &b.log, member, false, ts)?;
+                    // Para poder contárselo si vuelve a conectarse.
+                    tx.execute(
+                        "UPDATE member_times SET kick = ?1
+                         WHERE log = ?2 AND member = ?3 AND gone = ?4",
+                        params![ev.id, b.log, member, (ts as i64).max(1)],
+                    )?;
+                    if effective && member == me {
+                        tx.execute("UPDATE logs SET gone = 1 WHERE id = ?1", params![b.log])?;
+                    }
+                }
+            }
+            Payload::MemberRole { member, admin, seq } => {
+                if owner && info.owner != Some(*member) {
+                    effective = tx.execute(
+                        "INSERT OR IGNORE INTO roles(log, member, at, seq, admin)
+                         VALUES(?1, ?2, ?3, ?4, ?5)",
+                        params![b.log, member, b.seq as i64, (*seq).min(i64::MAX as u64) as i64, admin],
+                    )? > 0;
+                }
+            }
+            Payload::InvitePolicy { open } => {
+                if manager {
+                    // Si dos lo cambian a la vez, queda lo más reciente.
+                    effective = tx.execute(
+                        "UPDATE logs SET invites_closed = ?1, invites_ts = ?2
+                         WHERE id = ?3 AND invites_ts <= ?2",
+                        params![!open, ts as i64, b.log],
+                    )? > 0;
+                }
             }
             _ => step = Some(content_step(tx, ev, true, ts)?),
         }
@@ -1763,6 +2959,133 @@ fn apply_event(
     }
 
     Ok(Effect::Go { effective, step })
+}
+
+/// Elimina un canal con sus mensajes. No toca el último canal de texto.
+fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<bool> {
+    let kind: Option<i64> = tx
+        .query_row(
+            "SELECT kind FROM channels WHERE log = ?1 AND id = ?2 AND deleted = 0",
+            params![log, channel],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(kind) = kind else {
+        return Ok(false);
+    };
+    if kind == CHANNEL_TEXT {
+        let texts: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM channels WHERE log = ?1 AND kind = ?2 AND deleted = 0",
+            params![log, CHANNEL_TEXT],
+            |r| r.get(0),
+        )?;
+        if texts <= 1 {
+            return Ok(false);
+        }
+    }
+    tx.execute(
+        "UPDATE channels SET deleted = 1 WHERE log = ?1 AND id = ?2",
+        params![log, channel],
+    )?;
+    tx.execute(
+        "DELETE FROM reactions WHERE message IN
+             (SELECT id FROM messages WHERE log = ?1 AND channel = ?2)",
+        params![log, channel],
+    )?;
+    for table in ["messages", "links", "artifacts", "board"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE log = ?1 AND channel = ?2"),
+            params![log, channel],
+        )?;
+    }
+    Ok(true)
+}
+
+/// Si el autor de un evento podía gestionar el servidor al firmarlo: el
+/// dueño siempre, y un administrador mientras lo sea. `None` si de ese
+/// autor no me consta todavía ningún nombramiento.
+fn may_manage(tx: &Transaction, info: &LogInfo, b: &EventBody) -> Result<Option<bool>> {
+    if info.owner == Some(b.author) {
+        return Ok(Some(true));
+    }
+    // Vale el último nombramiento o cese que el dueño firmó conociendo
+    // menos eventos del autor que este.
+    let role: Option<bool> = tx
+        .query_row(
+            "SELECT admin FROM roles WHERE log = ?1 AND member = ?2 AND seq < ?3
+             ORDER BY at DESC LIMIT 1",
+            params![b.log, b.author, b.seq as i64],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if role.is_some() {
+        return Ok(role);
+    }
+    let known: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM roles WHERE log = ?1 AND member = ?2)",
+        params![b.log, b.author],
+        |r| r.get(0),
+    )?;
+    Ok(known.then_some(false))
+}
+
+fn is_admin(db: &Connection, log: &Id32, id: &Id32) -> Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT admin FROM roles WHERE log = ?1 AND member = ?2 ORDER BY at DESC LIMIT 1",
+            params![log, id],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+fn log_gone(db: &Connection, log: &Id32) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT gone FROM logs WHERE id = ?1",
+        params![log],
+        |r| r.get::<_, i64>(0),
+    )? != 0)
+}
+
+/// Apunta un alta (`added`) o una salida de un miembro y deja la lista de
+/// miembros como corresponde a lo más reciente. Devuelve si cambió.
+fn member_change(tx: &Transaction, log: &Id32, member: &Id32, added: bool, ts: u64) -> Result<bool> {
+    let column = if added { "added" } else { "gone" };
+    tx.execute(
+        &format!(
+            "INSERT INTO member_times(log, member, {column}) VALUES(?1, ?2, ?3)
+             ON CONFLICT(log, member) DO UPDATE SET {column} = MAX({column}, excluded.{column})"
+        ),
+        // Un alta en el mismo instante que una salida gana: cuenta desde 1.
+        params![log, member, (ts as i64).max(1)],
+    )?;
+    let inside: bool = tx.query_row(
+        "SELECT added >= gone AND added > 0 FROM member_times WHERE log = ?1 AND member = ?2",
+        params![log, member],
+        |r| r.get(0),
+    )?;
+    let n = if inside {
+        tx.execute(
+            "INSERT OR IGNORE INTO members(log, member) VALUES(?1, ?2)",
+            params![log, member],
+        )?
+    } else {
+        let n = tx.execute(
+            "DELETE FROM members WHERE log = ?1 AND member = ?2",
+            params![log, member],
+        )?;
+        if n > 0 {
+            // Quien se va conocía mi clave: lo siguiente que escriba irá
+            // con una nueva, que ya no recibe.
+            tx.execute(
+                "UPDATE epochs SET uses = ?1 WHERE log = ?2 AND mine = 1",
+                params![EPOCH_MAX_USES, log],
+            )?;
+        }
+        n
+    };
+    Ok(n > 0)
 }
 
 fn has_pending_join(db: &Connection, log: &Id32) -> Result<bool> {
@@ -1845,6 +3168,65 @@ fn content_step(tx: &Transaction, ev: &Event, is_server: bool, ts: u64) -> Resul
     )
 }
 
+/// Si un canal no admite artefactos, qué hacer con el evento: esperar a que
+/// llegue el canal o ignorarlo. Solo los canales de texto y las
+/// conversaciones directas los admiten.
+fn board_channel(
+    tx: &Transaction,
+    log: &Id32,
+    channel: &ChannelId,
+    is_server: bool,
+) -> Result<Option<Outcome>> {
+    if !is_server {
+        return Ok((*channel != DM_CHANNEL).then_some(Outcome::Ignored));
+    }
+    let kind = tx
+        .query_row(
+            "SELECT CASE WHEN deleted THEN -1 ELSE kind END FROM channels
+             WHERE log = ?1 AND id = ?2",
+            params![log, channel],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
+    Ok(match kind {
+        None => Some(Outcome::NotReady),
+        Some(kind) if kind != CHANNEL_TEXT => Some(Outcome::Ignored),
+        Some(_) => None,
+    })
+}
+
+/// Pone (`data`) o quita un elemento del tablero, salvo que ya tenga un
+/// cambio más reciente. A igual hora decide el autor, para que todos
+/// lleguen a lo mismo sea cual sea el orden en que reciban los eventos.
+fn board_set(
+    tx: &Transaction,
+    log: &Id32,
+    channel: &ChannelId,
+    id: &BoardItemId,
+    data: Option<&String>,
+    ts: u64,
+    author: &Id32,
+) -> Result<usize> {
+    Ok(tx.execute(
+        "INSERT INTO board(log, channel, id, data, ts, author, deleted)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(log, channel, id) DO UPDATE SET
+             data = excluded.data, ts = excluded.ts,
+             author = excluded.author, deleted = excluded.deleted
+         WHERE excluded.ts > board.ts
+            OR (excluded.ts = board.ts AND excluded.author >= board.author)",
+        params![
+            log,
+            channel,
+            id,
+            data.map(String::as_str).unwrap_or(""),
+            ts as i64,
+            author,
+            data.is_none()
+        ],
+    )?)
+}
+
 /// Aplica un evento de mensajería (mensaje, respuesta, edición, borrado o
 /// reacción) ya en claro.
 fn apply_content(
@@ -1863,8 +3245,22 @@ fn apply_content(
             Outcome::Ignored
         }
     };
+    static NO_TEXT: String = String::new();
+    let mut sticker = None;
     let (channel, text, reply_to, file) = match payload {
         Payload::Message { channel, text } => (channel, text, None, None),
+        Payload::Sticker {
+            channel,
+            reply_to,
+            file,
+            pack,
+        } => {
+            if !valid_sticker(file) || !pack.is_valid() {
+                return Ok(Outcome::Ignored);
+            }
+            sticker = Some(pack);
+            (channel, &NO_TEXT, reply_to.as_ref(), Some(file))
+        }
         Payload::Reply {
             channel,
             text,
@@ -1885,6 +3281,14 @@ fn apply_content(
                  WHERE id = ?2 AND log = ?3 AND author = ?4",
                 params![text, target, log, author],
             )?;
+            if n > 0 {
+                let (channel, at): (ChannelId, i64) = tx.query_row(
+                    "SELECT channel, ts FROM messages WHERE id = ?1",
+                    params![target],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                set_links(tx, target, log, &channel, at, text)?;
+            }
             return Ok(if n > 0 {
                 Outcome::Applied
             } else {
@@ -1898,6 +3302,7 @@ fn apply_content(
             )?;
             if n > 0 {
                 tx.execute("DELETE FROM reactions WHERE message = ?1", params![target])?;
+                tx.execute("DELETE FROM links WHERE message = ?1", params![target])?;
             }
             return Ok(if n > 0 {
                 Outcome::Applied
@@ -1926,13 +3331,101 @@ fn apply_content(
             };
             return Ok(done(n));
         }
+        Payload::ArtifactAdd { channel, kind } => {
+            if !valid_artifact(kind) {
+                return Ok(Outcome::Ignored);
+            }
+            if let Some(early) = board_channel(tx, log, channel, is_server)? {
+                return Ok(early);
+            }
+            // En un servidor decide su dueño qué hay en cada canal.
+            if is_server {
+                let owner: Option<Id32> = tx
+                    .query_row("SELECT owner FROM logs WHERE id = ?1", params![log], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .flatten();
+                if owner.as_ref() != Some(author) {
+                    return Ok(Outcome::Ignored);
+                }
+            }
+            let n = tx.execute(
+                "INSERT OR IGNORE INTO artifacts(log, channel, kind) VALUES(?1, ?2, ?3)",
+                params![log, channel, kind],
+            )?;
+            return Ok(done(n));
+        }
+        Payload::BoardPut { channel, items } => {
+            if !valid_board_put(items) {
+                return Ok(Outcome::Ignored);
+            }
+            if let Some(early) = board_channel(tx, log, channel, is_server)? {
+                return Ok(early);
+            }
+            let mut n = 0;
+            for (id, data) in items {
+                n += board_set(tx, log, channel, id, Some(data), ts, author)?;
+            }
+            return Ok(done(n));
+        }
+        Payload::BoardDel { channel, ids } => {
+            if ids.is_empty() || ids.len() > MAX_BOARD_ITEMS {
+                return Ok(Outcome::Ignored);
+            }
+            if let Some(early) = board_channel(tx, log, channel, is_server)? {
+                return Ok(early);
+            }
+            let mut n = 0;
+            for id in ids {
+                n += board_set(tx, log, channel, id, None, ts, author)?;
+            }
+            return Ok(done(n));
+        }
+        Payload::Links { target, previews } => {
+            if previews.is_empty()
+                || previews.len() > links::MAX_PREVIEWS
+                || !previews.iter().all(LinkPreview::is_valid)
+            {
+                return Ok(Outcome::Ignored);
+            }
+            // Solo quien escribió el mensaje dice cómo se ven sus enlaces.
+            let own = tx
+                .query_row(
+                    "SELECT 1 FROM messages WHERE id = ?1 AND log = ?2 AND author = ?3",
+                    params![target, log, author],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !own {
+                return Ok(Outcome::NoTarget);
+            }
+            let mut n = 0;
+            for p in previews {
+                n += tx.execute(
+                    "UPDATE links SET title = ?3, description = ?4, site = ?5, image = ?6
+                     WHERE message = ?1 AND url = ?2",
+                    params![
+                        target,
+                        p.url,
+                        p.title,
+                        p.description,
+                        p.site,
+                        (!p.image.is_empty()).then_some(&p.image)
+                    ],
+                )?;
+            }
+            return Ok(done(n));
+        }
         _ => return Ok(Outcome::Ignored),
     };
 
     if is_server {
         let known = tx
             .query_row(
-                "SELECT kind FROM channels WHERE log = ?1 AND id = ?2",
+                "SELECT CASE WHEN deleted THEN -1 ELSE kind END FROM channels
+                 WHERE log = ?1 AND id = ?2",
                 params![log, channel],
                 |r| r.get::<_, i64>(0),
             )
@@ -1956,8 +3449,8 @@ fn apply_content(
     }
     let raw = file.map(|f| postcard::to_stdvec(f).expect("serializar adjunto"));
     tx.execute(
-        "INSERT OR IGNORE INTO messages(id, log, channel, author, ts, text, reply_to, file, file_id)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT OR IGNORE INTO messages(id, log, channel, author, ts, text, reply_to, file, file_id, file_kind, pack, pack_id, gif)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             id,
             log,
@@ -1967,9 +3460,20 @@ fn apply_content(
             text,
             reply_to,
             raw,
-            file.map(|f| f.id)
+            file.map(|f| f.id),
+            file.map(|f| if sticker.is_some() {
+                FILE_STICKER
+            } else {
+                file_kind(f)
+            }),
+            sticker.map(|p| postcard::to_stdvec(p).expect("serializar pack")),
+            sticker.map(|p| p.id),
+            file.and_then(|f| (sticker.is_none() && f.is_gif()).then_some(1))
         ],
     )?;
+    if tx.changes() > 0 {
+        set_links(tx, id, log, channel, ts as i64, text)?;
+    }
     Ok(Outcome::Applied)
 }
 
@@ -2093,6 +3597,339 @@ mod tests {
         assert!(seen[0].edited);
         assert!(b.store.pending_epochs(&log).unwrap().is_empty());
         drop((a.dir, b.dir));
+    }
+
+    #[test]
+    fn en_el_tablero_queda_el_cambio_mas_reciente() {
+        let (mut a, mut b) = (peer(), peer());
+        let log = a.store.ensure_dm(&a.id, &b.id, 1).unwrap();
+        b.store.ensure_dm(&b.id, &a.id, 1).unwrap();
+        let give = |to: &mut Peer, ev: &Event| {
+            let event = Event::verify(ev.raw.clone()).expect("debe aceptarse");
+            match to.store.ingest(&event, &to.id, 1000).unwrap() {
+                Ingest::Applied(applied) => applied,
+                _ => panic!("debía guardarse"),
+            }
+        };
+        let put = |id: u8, data: &str| Payload::BoardPut {
+            channel: DM_CHANNEL,
+            items: vec![([id; 16], data.to_string())],
+        };
+        let board = |p: &Peer| -> Vec<(String, String)> {
+            p.store
+                .board(&log, &DM_CHANNEL, None)
+                .unwrap()
+                .into_iter()
+                .map(|i| (i.id, i.data))
+                .collect()
+        };
+
+        // Ana activa el tablero y pone dos elementos.
+        let (on, applied) = a
+            .store
+            .append(
+                &a.sk,
+                &a.pq,
+                log,
+                Payload::ArtifactAdd {
+                    channel: DM_CHANNEL,
+                    kind: "board".into(),
+                },
+                10,
+            )
+            .unwrap();
+        let key_a = applied.new_epoch.unwrap();
+        b.store.add_epoch(&log, &key_a, 10).unwrap();
+        assert!(give(&mut b, &on).effective);
+        assert_eq!(b.store.artifacts(&log, &DM_CHANNEL).unwrap(), ["board"]);
+        let (first, _) = a
+            .store
+            .append(&a.sk, &a.pq, log, put(1, "uno"), 20)
+            .unwrap();
+        let (second, _) = a
+            .store
+            .append(&a.sk, &a.pq, log, put(2, "dos"), 21)
+            .unwrap();
+        give(&mut b, &first);
+        give(&mut b, &second);
+
+        // Beto cambia el primero más tarde y quita el segundo.
+        let (edit, applied) = b
+            .store
+            .append(&b.sk, &b.pq, log, put(1, "uno bis"), 30)
+            .unwrap();
+        a.store
+            .add_epoch(&log, &applied.new_epoch.unwrap(), 30)
+            .unwrap();
+        let (gone, _) = b
+            .store
+            .append(
+                &b.sk,
+                &b.pq,
+                log,
+                Payload::BoardDel {
+                    channel: DM_CHANNEL,
+                    ids: vec![[2; 16]],
+                },
+                31,
+            )
+            .unwrap();
+        // Y Ana, sin saberlo aún, había tocado el primero antes que Beto.
+        let (stale, _) = a
+            .store
+            .append(&a.sk, &a.pq, log, put(1, "viejo"), 25)
+            .unwrap();
+        assert!(give(&mut a, &edit).effective);
+        assert!(give(&mut a, &gone).effective);
+        // A Beto ese cambio le llega después, pero es anterior al suyo.
+        assert!(!give(&mut b, &stale).effective);
+
+        let expected = vec![(hex(&[1u8; 16]), "uno bis".to_string())];
+        assert_eq!(board(&a), expected);
+        assert_eq!(board(&b), expected);
+        // El eliminado sigue constando como tal, para no resucitarlo.
+        let removed = b.store.board(&log, &DM_CHANNEL, Some(&[[2; 16]])).unwrap();
+        assert!(removed[0].deleted);
+        // Un cambio posterior sí lo devuelve (deshacer el borrado).
+        let (back, _) = a
+            .store
+            .append(&a.sk, &a.pq, log, put(2, "dos"), 40)
+            .unwrap();
+        assert!(give(&mut b, &back).effective);
+        assert_eq!(board(&b).len(), 2);
+    }
+
+    #[test]
+    fn los_enlaces_se_recogen_con_su_vista_previa() {
+        let mut a = peer();
+        let other = peer();
+        let log = a.store.ensure_dm(&a.id, &other.id, 1).unwrap();
+        let mut send = |a: &mut Peer, payload: Payload, ts: u64| {
+            a.store.append(&a.sk, &a.pq, log, payload, ts).unwrap().0.id
+        };
+        send(&mut a, message("sin nada"), 10);
+        let first = send(
+            &mut a,
+            message("mira https://ejemplo.org/a y https://otro.es"),
+            11,
+        );
+        send(&mut a, message("la receta: https://cocina.es/paella"), 12);
+        let urls = |a: &Peer, q: &str| -> Vec<String> {
+            a.store
+                .links(&log, &DM_CHANNEL, &a.id, q, None, 10)
+                .unwrap()
+                .into_iter()
+                .map(|l| l.link.url)
+                .collect()
+        };
+        assert_eq!(
+            urls(&a, ""),
+            [
+                "https://cocina.es/paella",
+                "https://ejemplo.org/a",
+                "https://otro.es"
+            ]
+        );
+        assert_eq!(urls(&a, "RECETA"), ["https://cocina.es/paella"]);
+        assert_eq!(a.store.media_counts(&log, &DM_CHANNEL).unwrap().links, 3);
+        // Una página no parte los enlaces de un mismo mensaje.
+        let page = a
+            .store
+            .links(&log, &DM_CHANNEL, &a.id, "", Some(12), 1)
+            .unwrap();
+        assert_eq!(page.len(), 2);
+
+        // La vista previa llega después, de quien escribió el mensaje, y
+        // solo vale para enlaces que están en él.
+        let preview = |url: &str, title: &str| LinkPreview {
+            url: url.into(),
+            title: title.into(),
+            description: "Descripción".into(),
+            site: "Ejemplo".into(),
+            image: Vec::new(),
+        };
+        send(
+            &mut a,
+            Payload::Links {
+                target: first,
+                previews: vec![
+                    preview("https://ejemplo.org/a", "Página de ejemplo"),
+                    preview("https://ajeno.es", "No está en el mensaje"),
+                ],
+            },
+            13,
+        );
+        let view = a.store.message_view(&log, &first, &a.id).unwrap().unwrap();
+        assert_eq!(view.links.len(), 1);
+        assert_eq!(view.links[0].title, "Página de ejemplo");
+        assert_eq!(view.links[0].host, "ejemplo.org");
+        assert_eq!(urls(&a, "pagina de ejemplo"), ["https://ejemplo.org/a"]);
+
+        // Al editar, el enlace que sigue conserva su vista previa.
+        send(
+            &mut a,
+            Payload::Edit {
+                target: first,
+                text: "mejor solo https://ejemplo.org/a".into(),
+            },
+            14,
+        );
+        let view = a.store.message_view(&log, &first, &a.id).unwrap().unwrap();
+        assert_eq!(view.links.len(), 1);
+        assert_eq!(urls(&a, "").len(), 2);
+
+        // Una base anterior a esta pestaña recoge los enlaces al abrirse.
+        a.store
+            .db
+            .execute_batch("DELETE FROM links; DELETE FROM meta WHERE key = 'links_indexed_2';")
+            .unwrap();
+        let path = a.dir.path().join("t.db");
+        drop(a.store);
+        a.store = Store::open(&path, None).unwrap();
+        assert_eq!(urls(&a, "").len(), 2);
+
+        // Al borrar el mensaje desaparecen sus enlaces.
+        send(&mut a, Payload::Delete { target: first }, 15);
+        assert_eq!(urls(&a, ""), ["https://cocina.es/paella"]);
+    }
+
+    #[test]
+    fn los_adjuntos_se_listan_por_tipo_y_se_buscan() {
+        let mut a = peer();
+        let other = peer();
+        let log = a.store.ensure_dm(&a.id, &other.id, 1).unwrap();
+        let attach = |name: &str, mime: &str, text: &str| Payload::File {
+            channel: DM_CHANNEL,
+            text: text.into(),
+            reply_to: None,
+            file: FileRef {
+                id: rand::random(),
+                key: rand::random(),
+                name: name.into(),
+                mime: mime.into(),
+                size: 10,
+                thumb: Vec::new(),
+                width: 0,
+                height: 0,
+            },
+        };
+        let sent = [
+            attach("playa.jpg", "image/jpeg", "vacaciones"),
+            message("sin adjunto"),
+            attach("Cóndor.png", "image/png", ""),
+            attach("clip.mp4", "video/mp4", ""),
+            attach("informe.pdf", "application/pdf", "el del cóndor"),
+        ];
+        for (i, payload) in sent.into_iter().enumerate() {
+            a.store
+                .append(&a.sk, &a.pq, log, payload, 10 + i as u64)
+                .unwrap();
+        }
+        let list = |kind: &str, q: &str, before, limit| -> Vec<String> {
+            a.store
+                .media(&log, &DM_CHANNEL, &a.id, kind, q, before, limit)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.file.unwrap().name)
+                .collect()
+        };
+        assert_eq!(list("image", "", None, 10), ["Cóndor.png", "playa.jpg"]);
+        assert_eq!(list("image", "", None, 1), ["Cóndor.png"]);
+        assert_eq!(list("image", "", Some(12), 10), ["playa.jpg"]);
+        assert_eq!(list("video", "", None, 10), ["clip.mp4"]);
+        assert_eq!(list("file", "", None, 10), ["informe.pdf"]);
+        // Por nombre, por el texto que lo acompaña, sin acentos.
+        assert_eq!(list("image", "condor", None, 10), ["Cóndor.png"]);
+        assert_eq!(list("image", "VACACIONES", None, 10), ["playa.jpg"]);
+        assert_eq!(list("file", "condor", None, 10), ["informe.pdf"]);
+        assert!(list("video", "condor", None, 10).is_empty());
+
+        let counts = a.store.media_counts(&log, &DM_CHANNEL).unwrap();
+        assert_eq!((counts.images, counts.videos, counts.files), (2, 1, 1));
+
+        // Contar no lee los mensajes: le basta el índice.
+        let plan: String = a
+            .store
+            .db
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT file_kind, COUNT(*) FROM messages
+                 WHERE log = ?1 AND channel = ?2 AND file_kind IS NOT NULL GROUP BY file_kind",
+                params![log, DM_CHANNEL],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("COVERING INDEX messages_media"), "{plan}");
+
+        // Una base anterior a la columna la recibe rellena al abrirse.
+        a.store
+            .db
+            .execute_batch(
+                "DROP INDEX messages_media;
+                 ALTER TABLE messages DROP COLUMN file_kind;",
+            )
+            .unwrap();
+        let Peer { store, dir, .. } = a;
+        drop(store);
+        let store = Store::open(&dir.path().join("t.db"), None).unwrap();
+        let counts = store.media_counts(&log, &DM_CHANNEL).unwrap();
+        assert_eq!((counts.images, counts.videos, counts.files), (2, 1, 1));
+    }
+
+    #[test]
+    fn se_busca_sin_acentos_y_se_salta_a_un_mensaje() {
+        let mut a = peer();
+        let other = peer();
+        let log = a.store.ensure_dm(&a.id, &other.id, 1).unwrap();
+        let texts = [
+            "Qué CANCIÓN tan buena",
+            "nada que ver",
+            "otra cancion, peor",
+            "fin",
+        ];
+        for (i, text) in texts.iter().enumerate() {
+            a.store
+                .append(&a.sk, &a.pq, log, message(text), 10 + i as u64)
+                .unwrap();
+        }
+        let find = |q: &str, before, limit| -> Vec<String> {
+            a.store
+                .search(&log, &DM_CHANNEL, &a.id, q, before, limit)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.text)
+                .collect()
+        };
+        // Del más reciente al más antiguo, sin mirar mayúsculas ni acentos.
+        assert_eq!(find("canción", None, 10), [texts[2], texts[0]]);
+        assert_eq!(find("CANCION que", None, 10), [texts[0]]);
+        assert_eq!(find("cancion", None, 1), [texts[2]]);
+        assert_eq!(find("cancion", Some(12), 10), [texts[0]]);
+        assert!(find("   ", None, 10).is_empty());
+        assert!(find("inexistente", None, 10).is_empty());
+
+        let hit = a
+            .store
+            .search(&log, &DM_CHANNEL, &a.id, "nada", None, 1)
+            .unwrap()
+            .remove(0);
+        let id: Id32 = data_encoding::HEXLOWER
+            .decode(hit.id.as_bytes())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let around: Vec<String> = a
+            .store
+            .messages_from(&log, &DM_CHANNEL, &a.id, &id, 1)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.text)
+            .collect();
+        assert_eq!(around, texts);
+        let tail = a
+            .store
+            .messages_from(&log, &DM_CHANNEL, &a.id, &id, 0)
+            .unwrap();
+        assert_eq!(tail.len(), 3);
     }
 
     #[test]

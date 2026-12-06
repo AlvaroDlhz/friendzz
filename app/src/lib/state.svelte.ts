@@ -2,15 +2,19 @@
 // que se muestra y se refresca cuando el nodo avisa de cambios.
 
 import { onFileEvent } from './files.svelte';
+import { stickers } from './stickers.svelte';
+import { hasLink } from './links';
 import {
   call,
   onEvent,
   type Channel,
   type Contact,
   type Me,
+  type LinkItem,
   type Member,
   type Message,
   type NodeEvent,
+  type BoardEntry,
   type VoiceState,
   type OwnStatus,
   type Server,
@@ -20,6 +24,23 @@ export type View =
   | { kind: 'home' }
   | { kind: 'dm'; chat: string }
   | { kind: 'server'; server: string; channel: string | null };
+
+/** Qué se ve en un chat: la conversación o uno de sus artefactos. */
+export type Tab = 'chat' | 'board' | 'media';
+export type MediaKind = 'image' | 'video' | 'file' | 'link';
+export interface MediaCounts {
+  images: number;
+  videos: number;
+  files: number;
+  links: number;
+}
+export const MEDIA_PAGE = 60;
+export const LINK_PAGE = 40;
+
+/** Avisos del tablero del chat abierto, para quien lo esté mostrando. */
+export type BoardEvent =
+  | { type: 'items'; items: BoardEntry[] }
+  | { type: 'live'; peer: string; data: string };
 
 export type Dialog =
   | null
@@ -31,7 +52,12 @@ export type Dialog =
   | 'settings'
   | 'serverSettings';
 
+/** Secciones de los ajustes de un servidor. */
+export type ServerSection = 'general' | 'channels' | 'members' | 'invites' | 'you';
+
 const PAGE = 80;
+/** Resultados que trae cada tanda de una búsqueda. */
+export const SEARCH_PAGE = 30;
 /** Canal implícito de las conversaciones directas. */
 const DM_CHANNEL = '0'.repeat(32);
 
@@ -41,6 +67,8 @@ class AppState {
 
   me = $state<Me | null>(null);
   contacts = $state<Contact[]>([]);
+  /** Mi chat de notas privadas: una conversación solo conmigo. */
+  notesChat = $state<string | null>(null);
   servers = $state<Server[]>([]);
   channels = $state<Channel[]>([]);
   voice = $state<VoiceState>({ current: null, participants: [] });
@@ -60,15 +88,27 @@ class AppState {
   hasOlder = $state(false);
   /** Sube cada vez que llega un mensaje al chat abierto. */
   arrivals = $state(0);
+  /** Artefactos activados en el chat abierto. */
+  artifacts = $state<string[]>([]);
+  tab = $state<Tab>('chat');
+  /** Adjuntos que hay en el chat abierto, por tipo. */
+  mediaCounts = $state<MediaCounts>({ images: 0, videos: 0, files: 0, links: 0 });
+  /** Cambia cada vez que llega o se borra un adjunto del chat abierto. */
+  mediaVersion = $state(0);
+  /** El tablero que está en pantalla, si lo hay, recibe aquí sus avisos. */
+  boardListener: ((event: BoardEvent) => void) | null = null;
 
   /** Imágenes descargadas (fotos e iconos), por huella, como `data:` URL. */
   images = $state<Record<string, string>>({});
 
   unread = $state<Record<string, number>>({});
   dialog = $state<Dialog>(null);
+  /** Sección con la que se abren los ajustes del servidor. */
+  serverSection = $state<ServerSection>('general');
   toast = $state<{ text: string; kind: 'ok' | 'error' } | null>(null);
 
   #lastChannel: Record<string, string> = {};
+  #lastTab: Record<string, Tab> = {};
   #refreshTimer: ReturnType<typeof setTimeout> | undefined;
   #toastTimer: ReturnType<typeof setTimeout> | undefined;
   #loadingImages = new Set<string>();
@@ -85,6 +125,11 @@ class AppState {
   get contact(): Contact | undefined {
     const v = this.view;
     return v.kind === 'dm' ? this.contacts.find((c) => c.chat === v.chat) : undefined;
+  }
+
+  /** Si el chat abierto es el de notas privadas. */
+  get isNotes(): boolean {
+    return this.view.kind === 'dm' && this.view.chat === this.notesChat;
   }
 
   get server(): Server | undefined {
@@ -114,6 +159,8 @@ class AppState {
   }
 
   serverUnread(server: string): number {
+    // De un servidor silenciado no se avisa fuera de él.
+    if (this.servers.find((s) => s.id === server)?.muted) return 0;
     let total = 0;
     for (const [key, n] of Object.entries(this.unread)) {
       if (key.startsWith(`${server}:`)) total += n;
@@ -140,14 +187,23 @@ class AppState {
 
   async refresh() {
     const v = this.view;
-    const [me, contacts, servers] = await Promise.all([
+    const [me, contacts, servers, notes] = await Promise.all([
       call<Me>('me'),
       call<Contact[]>('contacts'),
       call<Server[]>('servers'),
+      this.notesChat ?? call<string>('notes'),
     ]);
     this.me = me;
+    this.notesChat = notes;
     this.contacts = contacts;
     this.servers = servers;
+    // Salí del servidor que tenía abierto (o ya no existe aquí).
+    if (v.kind === 'server' && !servers.some((s) => s.id === v.server)) {
+      if (this.dialog === 'serverSettings') this.dialog = null;
+      this.openHome();
+      this.#syncImages();
+      return;
+    }
     if (v.kind === 'server') {
       const [channels, members] = await Promise.all([
         call<Channel[]>('channels', { server: v.server }),
@@ -157,7 +213,11 @@ class AppState {
         this.channels = channels;
         this.members = members;
         const first = channels.find((c) => c.kind === 'text');
-        if (!this.view.channel && first) await this.openChannel(first.id);
+        // Sin canal abierto, o con uno que se acaba de eliminar, se abre el primero.
+        const open = this.view.channel;
+        if ((!open || !channels.some((c) => c.id === open)) && first) {
+          await this.openChannel(first.id);
+        }
       }
     }
     this.#syncImages();
@@ -258,9 +318,16 @@ class AppState {
     this.messages = [];
     this.hasOlder = false;
     this.messagesLoading = true;
+    this.artifacts = [];
+    this.tab = 'chat';
+    this.mediaCounts = { images: 0, videos: 0, files: 0, links: 0 };
     delete this.unread[key];
     try {
-      const page = await call<Message[]>('messages', { ...args, limit: PAGE });
+      const [page] = await Promise.all([
+        call<Message[]>('messages', { ...args, limit: PAGE }),
+        this.#loadArtifacts(),
+        this.#loadMedia(),
+      ]);
       if (this.chatKey !== key) return;
       this.messages = page;
       this.hasOlder = page.length === PAGE;
@@ -270,6 +337,75 @@ class AppState {
     } finally {
       if (this.chatKey === key) this.messagesLoading = false;
     }
+  }
+
+  async #loadArtifacts() {
+    const key = this.chatKey;
+    const args = this.#chatArgs();
+    if (!key || !args) return;
+    const artifacts = await call<string[]>('artifacts', args);
+    if (this.chatKey !== key) return;
+    this.artifacts = artifacts;
+    // Cada chat recuerda en qué pestaña se dejó.
+    const last = this.#lastTab[key];
+    if (last && last !== 'chat' && artifacts.includes(last)) this.tab = last;
+  }
+
+  get hasMedia(): boolean {
+    const c = this.mediaCounts;
+    return c.images + c.videos + c.files + c.links > 0;
+  }
+
+  async #loadMedia() {
+    const key = this.chatKey;
+    const args = this.#chatArgs();
+    if (!key || !args) return;
+    const counts = await call<MediaCounts>('mediaCounts', args);
+    if (this.chatKey !== key) return;
+    const first = !this.hasMedia;
+    this.mediaCounts = counts;
+    this.mediaVersion++;
+    if (!this.hasMedia) {
+      if (this.tab === 'media') this.tab = 'chat';
+    } else if (first && this.tab === 'chat' && this.#lastTab[key] === 'media') {
+      this.tab = 'media';
+    }
+  }
+
+  /** Enlaces enviados en el chat abierto, del más reciente al más antiguo. */
+  async links(query: string, before?: number): Promise<LinkItem[]> {
+    const args = this.#chatArgs();
+    if (!args) return [];
+    return call<LinkItem[]>('links', { ...args, text: query, before, limit: LINK_PAGE });
+  }
+
+  /** Adjuntos de un tipo en el chat abierto, del más reciente al más antiguo. */
+  async media(kind: MediaKind, query: string, before?: number): Promise<Message[]> {
+    const args = this.#chatArgs();
+    if (!args) return [];
+    return call<Message[]>('media', { ...args, kind, text: query, before, limit: MEDIA_PAGE });
+  }
+
+  setTab(tab: Tab) {
+    this.tab = tab;
+    if (this.chatKey) this.#lastTab[this.chatKey] = tab;
+  }
+
+  /** Abre el tablero del chat, activándolo antes si aún no lo estaba. */
+  async openBoard() {
+    const args = this.#chatArgs();
+    if (!args) return;
+    if (!this.artifacts.includes('board')) {
+      await call('addBoard', args);
+      await this.#loadArtifacts();
+    }
+    if (this.artifacts.includes('board')) this.setTab('board');
+  }
+
+  /** Si un aviso del nodo es del chat y canal abiertos. */
+  #isOpen(chat: string, channel: string): boolean {
+    const args = this.#chatArgs();
+    return !!args && args.chat === chat && (args.channel ?? DM_CHANNEL) === channel;
   }
 
   async loadOlder() {
@@ -290,6 +426,26 @@ class AppState {
     }
   }
 
+  /** Mensajes del chat abierto que contienen `query`, del más reciente al más antiguo. */
+  async search(query: string, before?: number): Promise<Message[]> {
+    const args = this.#chatArgs();
+    if (!args) return [];
+    return call<Message[]>('search', { ...args, text: query, before, limit: SEARCH_PAGE });
+  }
+
+  /** Deja cargado el mensaje `id`, trayendo el historial desde él si hace falta. */
+  async showMessage(id: string) {
+    if (this.messages.some((m) => m.id === id)) return;
+    const key = this.chatKey;
+    const args = this.#chatArgs();
+    if (!key || !args) return;
+    const context = PAGE / 2;
+    const page = await call<Message[]>('messagesFrom', { ...args, id, limit: context });
+    if (this.chatKey !== key) return;
+    this.messages = page;
+    this.hasOlder = page.findIndex((m) => m.id === id) === context;
+  }
+
   async send(text: string, replyTo?: string) {
     const args = this.#chatArgs();
     if (!args) return;
@@ -300,6 +456,11 @@ class AppState {
 
   async #loadVoice() {
     const voice = await call<VoiceState>('voice');
+    // La cámara se apagó sola: se dice por qué, una vez.
+    const failed = voice.current?.videoError;
+    if (failed && failed !== this.voice.current?.videoError) {
+      this.notify(`La cámara se apagó: ${failed}`, 'error');
+    }
     this.voice = voice;
     this.speaking = Object.fromEntries(
       voice.participants.filter((p) => p.speaking).map((p) => [p.id, true]),
@@ -320,6 +481,11 @@ class AppState {
 
   async leaveVoice() {
     await call('voiceLeave');
+    await this.#loadVoice();
+  }
+
+  async setVideo(on: boolean) {
+    await call('videoSet', { on });
     await this.#loadVoice();
   }
 
@@ -368,6 +534,9 @@ class AppState {
           event.channel === DM_CHANNEL ? event.chat : `${event.chat}:${event.channel}`;
         if (key === this.chatKey) {
           this.#insert(event.message);
+          if (event.message.file || hasLink(event.message.text)) {
+            this.#loadMedia().catch((e) => this.notify(message(e), 'error'));
+          }
         } else if (!event.message.mine) {
           this.unread[key] = (this.unread[key] ?? 0) + 1;
         }
@@ -377,6 +546,10 @@ class AppState {
       case 'messageUpdated': {
         if (event.chat !== this.chatId) break;
         const updated = event.message;
+        // Pudo cambiar de enlaces, o llegar su vista previa.
+        if (hasLink(updated.text) || this.mediaCounts.links > 0) {
+          this.#loadMedia().catch((e) => this.notify(message(e), 'error'));
+        }
         this.messages = this.messages.map((m) => {
           if (m.id === updated.id) return updated;
           // Las citas de este mensaje muestran el texto nuevo.
@@ -389,6 +562,7 @@ class AppState {
       }
       case 'messageDeleted':
         if (event.chat !== this.chatId) break;
+        if (this.hasMedia) this.#loadMedia().catch((e) => this.notify(message(e), 'error'));
         this.messages = this.messages
           .filter((m) => m.id !== event.id)
           .map((m) =>
@@ -410,7 +584,29 @@ class AppState {
       case 'outdated':
         this.outdated = true;
         break;
+      case 'stickers':
+        stickers.load().catch((e) => this.notify(message(e), 'error'));
+        break;
       case 'joinDenied':
+        break;
+      case 'expelled':
+        this.notify(`Te han expulsado de «${event.name}»`);
+        this.#scheduleRefresh();
+        break;
+      case 'artifacts':
+        if (this.#isOpen(event.chat, event.channel)) {
+          this.#loadArtifacts().catch((e) => this.notify(message(e), 'error'));
+        }
+        break;
+      case 'board':
+        if (this.#isOpen(event.chat, event.channel)) {
+          this.boardListener?.({ type: 'items', items: event.items });
+        }
+        break;
+      case 'boardLive':
+        if (this.#isOpen(event.chat, event.channel)) {
+          this.boardListener?.({ type: 'live', peer: event.peer, data: event.data });
+        }
         break;
       case 'file':
         onFileEvent(event);

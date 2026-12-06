@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from './lib/state.svelte';
+  import CallVideo from './components/CallVideo.svelte';
   import Chat from './components/Chat.svelte';
   import Dialogs from './components/Dialogs.svelte';
   import Icon from './components/Icon.svelte';
-  import Members from './components/Members.svelte';
   import Onboarding from './components/Onboarding.svelte';
   import Rail from './components/Rail.svelte';
   import Sidebar from './components/Sidebar.svelte';
@@ -12,12 +12,34 @@
   import UpdateBanner from './components/UpdateBanner.svelte';
   import { updates } from './lib/update.svelte';
   import { inTauri } from './lib/api';
+  import { callVideo } from './lib/video.svelte';
+
+  const hasVideo = $derived(callVideo.peers.length > 0);
+  let videoExpanded = $state(false);
+
+  /**
+   * Un archivo soltado donde nadie lo espera haría que la ventana lo
+   * abriera en lugar de la app, sin forma de volver. Aquí se evita siempre;
+   * quien sí quiere el archivo (el chat) lo recoge antes.
+   */
+  function swallowDrop(e: DragEvent) {
+    const el = e.target as HTMLElement | null;
+    const field = el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA';
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    const files = types.includes('Files') || types.includes('text/uri-list');
+    // Arrastrar texto a un cuadro de texto sigue funcionando.
+    if (field && !files) return;
+    e.preventDefault();
+  }
 
   onMount(() => {
     void app.init();
+    callVideo.start();
     void updates.init();
   });
 </script>
+
+<svelte:window ondragover={swallowDrop} ondrop={swallowDrop} />
 
 <div class="frame">
   {#if inTauri}<Titlebar />{/if}
@@ -36,10 +58,17 @@
     {:else}
       <div class="shell">
         <Rail />
-        <Sidebar />
-        {#if app.chatKey}
+        {#if hasVideo}
+          <div class="with-video">
+            {#if app.chatKey}
+              <CallVideo bind:expanded={videoExpanded} />
+              {#if !videoExpanded}<Chat />{/if}
+            {:else}
+              <CallVideo alone />
+            {/if}
+          </div>
+        {:else if app.chatKey}
           <Chat />
-          {#if app.view.kind === 'server'}<Members />{/if}
         {:else if app.view.kind === 'server'}
           <main class="center"><span class="spinner"></span></main>
         {:else}
@@ -59,6 +88,7 @@
             </div>
           </main>
         {/if}
+        <Sidebar />
       </div>
       <Dialogs />
     {/if}
@@ -83,6 +113,19 @@
   }
   .content > :global(*) {
     flex: 1;
+    min-height: 0;
+  }
+  .with-video {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  /* El chat se queda con el alto que sobra bajo el vídeo, sin empujar. */
+  .with-video > :global(.chat) {
     min-height: 0;
   }
   .shell {

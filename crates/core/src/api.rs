@@ -11,6 +11,62 @@ use crate::{
     node::{Attachment, Node},
 };
 
+/// Respuesta HTTP con un adjunto o un tramo suyo.
+#[derive(Debug)]
+pub struct FileResponse {
+    /// 200 con el archivo entero, 206 con un tramo.
+    pub status: u16,
+    pub mime: String,
+    /// Tamaño del archivo entero.
+    pub size: u64,
+    /// Primer y último byte que van en `body`.
+    pub range: (u64, u64),
+    pub body: Vec<u8>,
+}
+
+/// Lo más que se devuelve de una vez cuando se pide un tramo: quien
+/// reproduce un vídeo va pidiendo los siguientes según avanza.
+const MAX_RANGE: u64 = 2 * 1024 * 1024;
+
+/// Un adjunto ya descargado, para mostrarlo en la interfaz. `range` es la
+/// cabecera `Range` de la petición, si la trae; con ella solo se lee y se
+/// descifra el tramo pedido. `Error::Invalid` indica un tramo imposible.
+pub fn file(node: &Node, id: &str, range: Option<&str>) -> Result<FileResponse> {
+    // Un identificador mal escrito es, para quien pide, un archivo que no hay.
+    let (size, mime) = node.file_meta(id).map_err(|_| Error::NotFound)?;
+    let (status, start, end) = match range {
+        None => (200, 0, size - 1),
+        Some(range) => {
+            let (start, end) = parse_range(range, size).ok_or(Error::Invalid("tramo no válido"))?;
+            (206, start, end.min(start + MAX_RANGE - 1))
+        }
+    };
+    let body = node.read_range(id, start, end - start + 1)?;
+    Ok(FileResponse {
+        status,
+        mime,
+        size,
+        range: (start, end),
+        body,
+    })
+}
+
+/// Primer y último byte de `bytes=a-b`, `bytes=a-` o `bytes=-n`.
+fn parse_range(header: &str, size: u64) -> Option<(u64, u64)> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    // Varios tramos a la vez no se atienden: vale el primero.
+    let (from, to) = spec.split(',').next()?.trim().split_once('-')?;
+    let (start, end) = match (from.trim(), to.trim()) {
+        ("", n) => (
+            size.checked_sub(n.parse::<u64>().ok()?.min(size))?,
+            size - 1,
+        ),
+        (a, "") => (a.parse().ok()?, size - 1),
+        (a, b) => (a.parse().ok()?, b.parse::<u64>().ok()?.min(size - 1)),
+    };
+    (start <= end && start < size).then_some((start, end))
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Args {
@@ -38,8 +94,50 @@ struct Args {
     input: Option<String>,
     output: Option<String>,
     on: Option<bool>,
+    device: Option<String>,
     before: Option<u64>,
     limit: Option<u32>,
+    /// Elementos del tablero: identificador y JSON.
+    items: Option<Vec<BoardItemArg>>,
+    ids: Option<Vec<String>>,
+    /// Segundos que vale una invitación, y cuántas personas pueden usarla.
+    expires_in: Option<u64>,
+    max_uses: Option<u32>,
+    pack: Option<String>,
+    /// Imágenes ya entregadas que pasan a ser stickers.
+    stickers: Option<Vec<StickerArg>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StickerArg {
+    upload: String,
+    name: String,
+    #[serde(default)]
+    mime: String,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+}
+
+fn stickers(args: &Option<Vec<StickerArg>>) -> Vec<Attachment<'_>> {
+    args.iter()
+        .flatten()
+        .map(|s| Attachment {
+            upload: &s.upload,
+            name: &s.name,
+            mime: &s.mime,
+            thumb: None,
+            width: s.width,
+            height: s.height,
+        })
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct BoardItemArg {
+    id: String,
+    data: String,
 }
 
 pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
@@ -68,9 +166,28 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         "setServerIcon" => {
             json!(node.set_server_icon(&need(a.server)?, image(&a.data)?.as_deref())?)
         }
+        "setServerDescription" => json!(
+            node.set_server_description(&need(a.server)?, a.text.as_deref().unwrap_or(""))?
+        ),
+        "renameChannel" => json!(node.rename_channel(
+            &need(a.server)?,
+            &need(a.channel)?,
+            &need(a.name)?
+        )?),
+        "deleteChannel" => json!(node.delete_channel(&need(a.server)?, &need(a.channel)?)?),
+        "orderChannels" => json!(node.order_channels(
+            &need(a.server)?,
+            a.ids.as_deref().ok_or(Error::Invalid("faltan argumentos"))?,
+        )?),
+        "leaveServer" => json!(node.leave_server(&need(a.server)?)?),
+        "setServerMuted" => json!(node.set_server_muted(
+            &need(a.server)?,
+            a.on.ok_or(Error::Invalid("falta un argumento"))?,
+        )?),
         "friendCode" => json!(node.friend_code().await),
         "addContact" => json!(node.add_contact(&need(a.code)?)?),
         "contacts" => json!(node.contacts()?),
+        "notes" => json!(node.notes()),
         "createServer" => json!(node.create_server(&need(a.name)?)?),
         "servers" => json!(node.servers()?),
         "createChannel" => json!(node.create_channel(
@@ -80,7 +197,22 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         )?),
         "channels" => json!(node.channels(&need(a.server)?)?),
         "members" => json!(node.members(&need(a.server)?)?),
-        "createInvite" => json!(node.create_invite(&need(a.server)?).await?),
+        "createInvite" => json!(
+            node.create_invite(&need(a.server)?, a.expires_in, a.max_uses)
+                .await?
+        ),
+        "invites" => json!(node.invites(&need(a.server)?).await?),
+        "revokeInvite" => json!(node.revoke_invite(&need(a.server)?, &need(a.id)?)?),
+        "setInvitesOpen" => json!(node.set_invites_open(
+            &need(a.server)?,
+            a.on.ok_or(Error::Invalid("falta un argumento"))?,
+        )?),
+        "expelMember" => json!(node.expel_member(&need(a.server)?, &need(a.id)?)?),
+        "setAdmin" => json!(node.set_admin(
+            &need(a.server)?,
+            &need(a.id)?,
+            a.on.ok_or(Error::Invalid("falta un argumento"))?,
+        )?),
         "joinServer" => json!(node.join_server(&need(a.code)?).await?),
         "sendMessage" => json!(node.send_message(
             &need(a.chat)?,
@@ -92,6 +224,9 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         "voiceJoin" => json!(node.voice_join(&need(a.server)?, &need(a.channel)?)?),
         "voiceLeave" => json!(node.voice_leave()?),
         "voiceSet" => json!(node.voice_set(a.muted, a.deafened)?),
+        "videoSet" => json!(node.video_set(a.on.unwrap_or(false), a.device.as_deref())?),
+        "videoDevices" => json!(node.video_devices()?),
+        "setVideoDevice" => json!(node.set_video_device(a.device.as_deref())?),
         "audioDevices" => json!(node.audio_devices()?),
         "setAudioDevices" => {
             json!(node.set_audio_devices(a.input.as_deref(), a.output.as_deref())?)
@@ -119,6 +254,33 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
                 height: a.height.unwrap_or(0),
             },
         )?),
+        "stickerPacks" => json!(node.sticker_packs()?),
+        "stickerPackCreate" => {
+            json!(node.sticker_pack_create(&need(a.name)?, stickers(&a.stickers))?)
+        }
+        "stickerPackEdit" => json!(node.sticker_pack_edit(
+            &need(a.pack)?,
+            a.name.as_deref(),
+            stickers(&a.stickers),
+            a.ids.as_deref().unwrap_or(&[]),
+        )?),
+        "stickerPackDelete" => json!(node.sticker_pack_delete(&need(a.pack)?)?),
+        "stickerPackSave" => json!(node.sticker_pack_save(&need(a.chat)?, &need(a.id)?)?),
+        "sendSticker" => json!(node.send_sticker(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            a.reply_to.as_deref(),
+            &need(a.pack)?,
+            &need(a.id)?,
+        )?),
+        "gifs" => json!(node.gifs()?),
+        "gifFavorite" => json!(node.gif_favorite(&need(a.id)?, a.on.unwrap_or(true))?),
+        "sendGif" => json!(node.send_gif(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            a.reply_to.as_deref(),
+            &need(a.id)?,
+        )?),
         "download" => json!(node.download(&need(a.id)?)?),
         "readFile" => json!(BASE64.encode(&node.read_file(&need(a.id)?, a.part.unwrap_or(0))?)),
         "editMessage" => json!(node.edit_message(&need(a.chat)?, &need(a.id)?, &need(a.text)?)?),
@@ -135,6 +297,60 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             a.before,
             a.limit.unwrap_or(100),
         )?),
+        "search" => json!(node.search(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            &need(a.text)?,
+            a.before,
+            a.limit.unwrap_or(30),
+        )?),
+        "media" => json!(node.media(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            &need(a.kind)?,
+            a.text.as_deref().unwrap_or(""),
+            a.before,
+            a.limit.unwrap_or(60),
+        )?),
+        "links" => json!(node.links(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            a.text.as_deref().unwrap_or(""),
+            a.before,
+            a.limit.unwrap_or(40),
+        )?),
+        "setLinkPreviews" => {
+            json!(node.set_link_previews(a.on.ok_or(Error::Invalid("falta un argumento"))?)?)
+        }
+        "mediaCounts" => json!(node.media_counts(&need(a.chat)?, a.channel.as_deref())?),
+        "messagesFrom" => json!(node.messages_from(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            &need(a.id)?,
+            a.limit.unwrap_or(50),
+        )?),
+        "artifacts" => json!(node.artifacts(&need(a.chat)?, a.channel.as_deref())?),
+        "addBoard" => json!(node.add_board(&need(a.chat)?, a.channel.as_deref())?),
+        "board" => json!(node.board(&need(a.chat)?, a.channel.as_deref())?),
+        "boardPut" => json!(
+            node.board_put(
+                &need(a.chat)?,
+                a.channel.as_deref(),
+                a.items
+                    .ok_or(Error::Invalid("faltan argumentos"))?
+                    .into_iter()
+                    .map(|i| (i.id, i.data))
+                    .collect(),
+            )?
+        ),
+        "boardDel" => json!(node.board_del(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            a.ids.ok_or(Error::Invalid("faltan argumentos"))?,
+        )?),
+        "boardLive" => {
+            json!(node.board_live(&need(a.chat)?, a.channel.as_deref(), need(a.data)?,)?)
+        }
         _ => return Err(Error::Invalid("orden desconocida")),
     })
 }

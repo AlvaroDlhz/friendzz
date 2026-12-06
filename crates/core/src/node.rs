@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -23,18 +23,26 @@ use crate::{
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
-        ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32, Payload, SignedEvent,
-        SignedProfile, blob_hash, epoch_id, hex, image_mime, now_ms, parse_status, pq_pin,
-        status_name, unhex, valid_emoji, valid_name, valid_status, valid_text,
+        ARTIFACT_BOARD, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
+        MAX_BOARD_ITEMS, MAX_BOARD_LIVE_BYTES, MAX_CHANNELS, Payload, SignedEvent, SignedProfile, blob_hash,
+        dm_log_id, epoch_id, hex, image_mime, now_ms, parse_status, pq_pin, status_name, unhex,
+        valid_board_put, valid_description, valid_emoji, valid_name, valid_status, valid_text,
     },
     files::{
-        FileRef, FileStore, MAX_THUMB_BYTES, READ_BLOCKS, Upload, WIRE_CHUNK, clean_file_name,
+        BLOCK, FileRef, FileStore, MAX_PACK_STICKERS, MAX_STICKER_BYTES, MAX_THUMB_BYTES, PackRef,
+        READ_BLOCKS, Upload, WIRE_CHUNK, clean_file_name, pack_list, read_pack_list,
+        valid_pack_name,
     },
-    proto::{ALPN, BATCH_BYTES, Msg, PROTO_VERSION, handshake, read_msg, write_msg},
+    links,
+    proto::{ALPN, BATCH_BYTES, Msg, PROTO_VERSION, VIDEO_VERSION, handshake, read_msg, write_msg},
     store::{Applied, Ingest, OwnProfile, Store},
+    video::{self, Camera, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
-        AudioView, ChannelView, ContactView, Me, MemberView, MessageView, NodeEvent, Security,
-        ServerView, VoiceCurrent, VoiceParticipant, VoiceView,
+        AudioView, BoardItemView, CamerasView, ChannelView, ContactView, GifView, InviteView, LinkItem, Me,
+        MediaCounts,
+        MemberView, MessageView, NodeEvent, Security, ServerView, StickerPackView, VoiceCurrent,
+        VoiceParticipant,
+        VoiceView,
     },
     voice::{AudioHost, Engine, EngineConfig, EngineEvent, MAX_VOICE_MEMBERS},
 };
@@ -48,6 +56,11 @@ const ONLINE_WAIT: Duration = Duration::from_secs(5);
 const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
 /// Archivos que se pueden estar preparando para enviar a la vez.
 const MAX_UPLOADS: usize = 8;
+/// Lo más que puede durar una invitación con caducidad, y sus usos.
+const MAX_INVITE_SECS: u64 = 365 * 24 * 3600;
+const MAX_INVITE_USES: u32 = 1000;
+/// GIFs que se ofrecen para enviar.
+const MAX_GIFS: u32 = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Network {
@@ -102,6 +115,8 @@ impl DbKey {
 
 /// Ajuste guardado: no usar conexiones directas.
 const RELAY_ONLY: &str = "relay_only";
+/// Ajuste de no sacar vistas previas de los enlaces que envío.
+const NO_LINK_PREVIEWS: &str = "no_link_previews";
 
 type Outbox = mpsc::UnboundedSender<Msg>;
 
@@ -112,9 +127,21 @@ struct Link {
     conn: Connection,
     /// Clave de los paquetes de voz que envío por ella.
     voice_tx: Key,
-    /// Paquetes de voz enviados: ninguno repite número.
+    /// Paquetes de voz e imágenes de vídeo enviados: ninguno repite número.
     sent: AtomicU64,
+    /// Imágenes de vídeo aún saliendo por esta conexión.
+    video_pending: AtomicUsize,
+    /// La conexión no daba abasto y se dejaron de enviar imágenes: no se
+    /// retoma hasta una completa. Así empieza también una recién abierta.
+    video_skip: AtomicBool,
 }
+
+/// Con cuántas imágenes en cola se da una conexión por saturada, y con
+/// cuántas se vuelve a enviar.
+const VIDEO_MAX_PENDING: usize = 30;
+const VIDEO_RESUME: usize = 4;
+/// Marca de un flujo que trae una imagen de vídeo.
+const STREAM_VIDEO: u8 = 1;
 
 /// Estado de la voz. No se guarda en disco: se pierde al cerrar.
 #[derive(Default)]
@@ -147,6 +174,7 @@ struct PeerVoice {
 
 const AUDIO_INPUT: &str = "audio_input";
 const AUDIO_OUTPUT: &str = "audio_output";
+const VIDEO_INPUT: &str = "video_input";
 
 struct Inner {
     endpoint: Endpoint,
@@ -183,6 +211,17 @@ struct Inner {
     key_waiting: Mutex<HashMap<(Id32, EpochId), HashSet<Id32>>>,
     audio: Arc<dyn AudioHost>,
     voice: Mutex<Voice>,
+    /// Mi cámara, si está encendida, y por qué se apagó si falló.
+    camera: Mutex<Option<Camera>>,
+    camera_error: Mutex<Option<String>>,
+    /// Vídeo listo para la interfaz: el de los demás y el mío.
+    video_tx: broadcast::Sender<Arc<VideoFrame>>,
+    /// Orden de las imágenes que llegan de cada persona.
+    video_in: Mutex<HashMap<Id32, Reorder>>,
+    /// Versión del protocolo que habla cada usuario conectado.
+    versions: Mutex<HashMap<Id32, u32>>,
+    /// Para lanzar tareas de red desde hilos que no son de la red.
+    runtime: tokio::runtime::Handle,
     files: FileStore,
     /// Archivos que la interfaz está entregando para enviarlos.
     uploads: Mutex<HashMap<u64, Upload>>,
@@ -235,6 +274,8 @@ impl Node {
         store.resign_own(&me, &pq)?;
         // Tras actualizar, lo que la versión anterior no entendía se aplica.
         store.retry_unknown(&me, now_ms())?;
+        // El chat de notas privadas existe siempre.
+        store.ensure_dm(&me, &me, now_ms())?;
         let outdated = store.has_unknown()?;
         store.gc_blobs()?;
         let files = FileStore::open(config.data_dir.join("files"))?;
@@ -279,6 +320,12 @@ impl Node {
             key_waiting: Mutex::new(HashMap::new()),
             audio: config.audio.unwrap_or_else(default_audio),
             voice: Mutex::new(Voice::default()),
+            camera: Mutex::new(None),
+            camera_error: Mutex::new(None),
+            video_tx: broadcast::channel(256).0,
+            video_in: Mutex::new(HashMap::new()),
+            versions: Mutex::new(HashMap::new()),
+            runtime: tokio::runtime::Handle::current(),
             files,
             uploads: Mutex::new(HashMap::new()),
             next_upload: AtomicU64::new(1),
@@ -327,6 +374,7 @@ impl Node {
                 None => "none",
             },
             relay_only: self.inner.store().flag(RELAY_ONLY)?,
+            link_previews: !self.inner.store().flag(NO_LINK_PREVIEWS)?,
             relay_only_active: self.inner.relay_only,
             public_network: self.inner.network == Network::Public,
         })
@@ -426,7 +474,13 @@ impl Node {
 
     pub fn contacts(&self) -> Result<Vec<ContactView>> {
         let inner = &self.inner;
-        inner.store().contacts(|id| inner.is_online(id))
+        inner.store().contacts(&inner.me, |id| inner.is_online(id))
+    }
+
+    /// Mi chat de notas privadas: una conversación solo conmigo, que no sale
+    /// de este equipo.
+    pub fn notes(&self) -> String {
+        hex(&dm_log_id(&self.inner.me, &self.inner.me))
     }
 
     // ── Servidores ──────────────────────────────────────────────────────
@@ -488,6 +542,101 @@ impl Node {
         self.inner.after_applied(&event, &applied, None)
     }
 
+    /// Pone la descripción del servidor, o la quita si va vacía. Solo su dueño.
+    pub fn set_server_description(&self, server: &str, text: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let text = text.trim().to_string();
+        if !valid_description(&text) {
+            return Err(Error::Invalid(
+                "la descripción puede tener 200 caracteres como mucho, en una línea",
+            ));
+        }
+        self.require_owner(&log)?;
+        self.inner.publish(log, Payload::ServerDescribe { text })
+    }
+
+    pub fn rename_channel(&self, server: &str, channel: &str, name: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let channel = parse_channel(channel)?;
+        let name = name.trim().to_string();
+        if !valid_name(&name) {
+            return Err(Error::Invalid(
+                "el nombre debe tener entre 1 y 64 caracteres",
+            ));
+        }
+        self.require_manager(&log)?;
+        if !self.inner.store().has_channel(&log, &channel)? {
+            return Err(Error::NotFound);
+        }
+        self.inner
+            .publish(log, Payload::ChannelRename { channel, name })
+    }
+
+    /// Elimina un canal con todos sus mensajes, para todos. Solo el dueño,
+    /// y nunca el último canal de texto.
+    pub fn delete_channel(&self, server: &str, channel: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let channel = parse_channel(channel)?;
+        self.require_manager(&log)?;
+        {
+            let store = self.inner.store();
+            if !store.has_channel(&log, &channel)? {
+                return Err(Error::NotFound);
+            }
+            if !store.is_voice_channel(&log, &channel)? && store.text_channels(&log)? <= 1 {
+                return Err(Error::Invalid(
+                    "el servidor necesita al menos un canal de texto",
+                ));
+            }
+        }
+        self.inner.publish(log, Payload::ChannelDelete { channel })
+    }
+
+    /// Deja los canales en ese orden para todos. Solo el dueño.
+    pub fn order_channels(&self, server: &str, channels: &[String]) -> Result<()> {
+        let log = parse_id(server)?;
+        let channels: Vec<ChannelId> = channels
+            .iter()
+            .map(|c| parse_channel(c))
+            .collect::<Result<_>>()?;
+        if channels.len() > MAX_CHANNELS {
+            return Err(Error::Invalid("demasiados canales"));
+        }
+        self.require_manager(&log)?;
+        self.inner.publish(log, Payload::ChannelOrder { channels })
+    }
+
+    /// Sale de un servidor: deja de enseñarse aquí y los demás dejan de
+    /// enviarme lo suyo. Para volver hace falta otra invitación.
+    pub fn leave_server(&self, server: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let info = self
+            .inner
+            .store()
+            .log_info(&log)?
+            .filter(|i| i.is_server)
+            .ok_or(Error::NotFound)?;
+        if info.owner == Some(self.inner.me) {
+            return Err(Error::Invalid(
+                "el servidor es tuyo: no puedes salir de él",
+            ));
+        }
+        if self.inner.voice_place().is_some_and(|(s, _)| s == log) {
+            self.inner.leave_voice()?;
+        }
+        self.inner.publish(log, Payload::MemberLeave)?;
+        self.inner.emit(NodeEvent::Changed);
+        Ok(())
+    }
+
+    /// Deja de avisar (o vuelve a avisar) de lo nuevo de un servidor.
+    pub fn set_server_muted(&self, server: &str, on: bool) -> Result<()> {
+        let log = parse_id(server)?;
+        self.inner.store().set_server_muted(&log, on)?;
+        self.inner.emit(NodeEvent::Changed);
+        Ok(())
+    }
+
     fn require_owner(&self, log: &Id32) -> Result<()> {
         let info = self
             .inner
@@ -499,6 +648,78 @@ impl Node {
             return Err(Error::Forbidden);
         }
         Ok(())
+    }
+
+    /// Canales e invitaciones: el dueño y los administradores.
+    fn require_manager(&self, log: &Id32) -> Result<()> {
+        let store = self.inner.store();
+        if store.log_info(log)?.filter(|i| i.is_server).is_none() {
+            return Err(Error::NotFound);
+        }
+        if !store.can_manage(log, &self.inner.me)? {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
+    /// Expulsa a un miembro. Solo el dueño. Podrá volver si alguien le da
+    /// otra invitación.
+    pub fn expel_member(&self, server: &str, member: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let member = parse_id(member)?;
+        self.require_owner(&log)?;
+        if member == self.inner.me {
+            return Err(Error::Invalid("no puedes expulsarte"));
+        }
+        let (inside, admin) = {
+            let store = self.inner.store();
+            (store.is_member(&log, &member)?, store.is_admin(&log, &member)?)
+        };
+        if !inside {
+            return Err(Error::NotFound);
+        }
+        if admin {
+            self.set_role(log, member, false)?;
+        }
+        self.inner.publish(log, Payload::MemberRemove { member })?;
+        if self.inner.store().is_member(&log, &member)? {
+            // Su alta lleva una hora posterior a la mía: relojes desajustados.
+            return Err(Error::Invalid(
+                "no se pudo expulsar ahora mismo; inténtalo dentro de un momento",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Nombra o cesa a un administrador. Solo el dueño.
+    pub fn set_admin(&self, server: &str, member: &str, on: bool) -> Result<()> {
+        let log = parse_id(server)?;
+        let member = parse_id(member)?;
+        self.require_owner(&log)?;
+        {
+            let store = self.inner.store();
+            if member == self.inner.me || !store.is_member(&log, &member)? {
+                return Err(Error::NotFound);
+            }
+            if store.is_admin(&log, &member)? == on {
+                return Ok(());
+            }
+        }
+        self.set_role(log, member, on)
+    }
+
+    fn set_role(&self, log: Id32, member: Id32, admin: bool) -> Result<()> {
+        let seq = self.inner.store().author_seq(&log, &member)?;
+        self.inner
+            .publish(log, Payload::MemberRole { member, admin, seq })
+    }
+
+    /// Deja invitar a cualquier miembro, o solo al dueño y a los
+    /// administradores. Lo deciden estos.
+    pub fn set_invites_open(&self, server: &str, open: bool) -> Result<()> {
+        let log = parse_id(server)?;
+        self.require_manager(&log)?;
+        self.inner.publish(log, Payload::InvitePolicy { open })
     }
 
     pub fn servers(&self) -> Result<Vec<ServerView>> {
@@ -513,15 +734,7 @@ impl Node {
                 "el nombre debe tener entre 1 y 64 caracteres",
             ));
         }
-        let info = self
-            .inner
-            .store()
-            .log_info(&log)?
-            .filter(|i| i.is_server)
-            .ok_or(Error::NotFound)?;
-        if info.owner != Some(self.inner.me) {
-            return Err(Error::Forbidden);
-        }
+        self.require_manager(&log)?;
         let channel: ChannelId = rand::random();
         let payload = if voice {
             Payload::VoiceChannelCreate { channel, name }
@@ -544,24 +757,77 @@ impl Node {
     }
 
     /// Genera un código de invitación. Quien lo use entra a través de mí,
-    /// así que tengo que estar en línea en ese momento.
-    pub async fn create_invite(&self, server: &str) -> Result<String> {
+    /// así que tengo que estar en línea en ese momento. Puede caducar a los
+    /// `expires_in` segundos y valer solo para `max_uses` personas.
+    pub async fn create_invite(
+        &self,
+        server: &str,
+        expires_in: Option<u64>,
+        max_uses: Option<u32>,
+    ) -> Result<String> {
         let log = parse_id(server)?;
+        if expires_in.is_some_and(|s| s == 0 || s > MAX_INVITE_SECS)
+            || max_uses.is_some_and(|n| n == 0 || n > MAX_INVITE_USES)
+        {
+            return Err(Error::Invalid("caducidad o número de usos no válidos"));
+        }
         let token: [u8; 16] = rand::random();
         {
             let mut store = self.inner.store();
             if !store.is_member(&log, &self.inner.me)? {
                 return Err(Error::NotFound);
             }
-            store.create_invite(&log, &token)?;
+            if store.invites_closed(&log)? && !store.can_manage(&log, &self.inner.me)? {
+                return Err(Error::Forbidden);
+            }
+            let now = now_ms();
+            store.create_invite(
+                &log,
+                &token,
+                now,
+                expires_in.map(|s| now + s * 1000),
+                max_uses,
+            )?;
         }
-        Ok(ServerInvite {
-            server: log,
+        Ok(self.invite_code(log, token).await)
+    }
+
+    async fn invite_code(&self, server: Id32, token: [u8; 16]) -> String {
+        ServerInvite {
+            server,
             token,
             inviter: self.inner.dialable_addr().await,
             inviter_pq: pq_pin(self.inner.pq.public()),
         }
-        .encode())
+        .encode()
+    }
+
+    /// Mis invitaciones a un servidor que siguen valiendo.
+    pub async fn invites(&self, server: &str) -> Result<Vec<InviteView>> {
+        let log = parse_id(server)?;
+        let rows = self.inner.store().invites(&log, now_ms())?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(InviteView {
+                id: hex(&row.token),
+                code: self.invite_code(log, row.token).await,
+                created: row.created,
+                expires: row.expires,
+                max_uses: row.max_uses,
+                uses: row.uses,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Anula una invitación mía: su código deja de servir.
+    pub fn revoke_invite(&self, server: &str, id: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let token = parse_channel(id)?;
+        if !self.inner.store().delete_invite(&log, &token)? {
+            return Err(Error::NotFound);
+        }
+        Ok(())
     }
 
     /// Entra en un servidor con un código de invitación.
@@ -573,9 +839,13 @@ impl Node {
             return Err(Error::Invalid("esa invitación la creaste tú"));
         }
         let mut updates = self.subscribe();
+        // Vuelvo a un servidor del que salí: ya lo tengo guardado, y estaré
+        // dentro cuando llegue mi alta.
+        let back;
         {
             let mut store = self.inner.store();
-            if store.log_info(&invite.server)?.is_some() {
+            back = store.left_server(&invite.server)?;
+            if !back && store.log_info(&invite.server)?.is_some() {
                 return Ok(server);
             }
             if !store.set_pq_pin(&inviter, &invite.inviter_pq)? {
@@ -598,7 +868,15 @@ impl Node {
 
         let wait = async {
             loop {
-                if self.inner.store().log_info(&invite.server)?.is_some() {
+                let inside = {
+                    let store = self.inner.store();
+                    if back {
+                        store.is_member(&invite.server, &self.inner.me)?
+                    } else {
+                        store.log_info(&invite.server)?.is_some()
+                    }
+                };
+                if inside {
                     return Ok(server.clone());
                 }
                 match updates.recv().await {
@@ -635,12 +913,196 @@ impl Node {
         let payload = match reply_to {
             Some(id) => Payload::Reply {
                 channel,
-                text,
+                text: text.clone(),
                 reply_to: parse_id(id)?,
             },
-            None => Payload::Message { channel, text },
+            None => Payload::Message {
+                channel,
+                text: text.clone(),
+            },
         };
-        self.inner.publish(log, payload)
+        let id = self.inner.publish_id(log, payload)?;
+        self.preview_links(log, id, &text);
+        Ok(())
+    }
+
+    /// Busca la vista previa de los enlaces de un mensaje recién enviado y
+    /// la adjunta. No retrasa el envío: llega unos instantes después.
+    fn preview_links(&self, log: Id32, message: Id32, text: &str) {
+        if !text.contains('.') {
+            return;
+        }
+        let urls: Vec<String> = links::extract(text)
+            .into_iter()
+            .take(links::MAX_PREVIEWS)
+            .collect();
+        if urls.is_empty() || !self.link_previews().unwrap_or(false) {
+            return;
+        }
+        let inner = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            let mut tasks = tokio::task::JoinSet::new();
+            for url in urls {
+                tasks.spawn(async move { links::fetch(&url).await });
+            }
+            let mut previews = Vec::new();
+            while let Some(done) = tasks.join_next().await {
+                if let Ok(Some(preview)) = done {
+                    previews.push(preview);
+                }
+            }
+            let Some(inner) = inner.upgrade() else {
+                return;
+            };
+            // Mientras tanto el mensaje pudo borrarse.
+            let still = inner.store().message_author(&log, &message);
+            if previews.is_empty() || !matches!(still, Ok(Some(author)) if author == inner.me) {
+                return;
+            }
+            let sent = inner.publish(
+                log,
+                Payload::Links {
+                    target: message,
+                    previews,
+                },
+            );
+            if let Err(e) = sent {
+                debug!("no se pudo adjuntar la vista previa: {e}");
+            }
+        });
+    }
+
+    /// Si se sacan vistas previas de los enlaces que envío. Con la
+    /// dirección IP oculta no: visitar la página la enseñaría.
+    fn link_previews(&self) -> Result<bool> {
+        let store = self.inner.store();
+        Ok(!store.flag(NO_LINK_PREVIEWS)? && !store.flag(RELAY_ONLY)?)
+    }
+
+    pub fn set_link_previews(&self, on: bool) -> Result<()> {
+        self.inner.store().set_flag(NO_LINK_PREVIEWS, !on)
+    }
+
+    /// Enlaces enviados en un chat, con su vista previa si la tienen.
+    pub fn links(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        query: &str,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<LinkItem>> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().links(
+            &log,
+            &channel,
+            &self.inner.me,
+            query,
+            before,
+            limit.min(200),
+        )
+    }
+
+    // ── Artefactos ──────────────────────────────────────────────────────
+
+    /// Artefactos activados en un chat.
+    pub fn artifacts(&self, chat: &str, channel: Option<&str>) -> Result<Vec<String>> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().artifacts(&log, &channel)
+    }
+
+    /// Activa el tablero en un chat. En un servidor, solo su dueño.
+    pub fn add_board(&self, chat: &str, channel: Option<&str>) -> Result<()> {
+        let log = parse_id(chat)?;
+        let channel = self.text_channel(&log, channel)?;
+        {
+            let store = self.inner.store();
+            let info = store.log_info(&log)?.ok_or(Error::NotFound)?;
+            if info.is_server && info.owner != Some(self.inner.me) {
+                return Err(Error::Invalid(
+                    "solo quien creó el servidor puede activar el tablero",
+                ));
+            }
+            if store
+                .artifacts(&log, &channel)?
+                .iter()
+                .any(|k| k == ARTIFACT_BOARD)
+            {
+                return Ok(());
+            }
+        }
+        self.inner.publish(
+            log,
+            Payload::ArtifactAdd {
+                channel,
+                kind: ARTIFACT_BOARD.to_string(),
+            },
+        )
+    }
+
+    /// Todo lo que hay en el tablero de un chat.
+    pub fn board(&self, chat: &str, channel: Option<&str>) -> Result<Vec<BoardItemView>> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().board(&log, &channel, None)
+    }
+
+    /// Pone o sustituye elementos del tablero: pares de identificador y JSON.
+    pub fn board_put(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        items: Vec<(String, String)>,
+    ) -> Result<()> {
+        let log = parse_id(chat)?;
+        let channel = self.text_channel(&log, channel)?;
+        let items = items
+            .into_iter()
+            .map(|(id, data)| Ok((board_id(&id)?, data)))
+            .collect::<Result<Vec<_>>>()?;
+        if !valid_board_put(&items) {
+            return Err(Error::Invalid("ese cambio del tablero es demasiado grande"));
+        }
+        self.inner
+            .publish(log, Payload::BoardPut { channel, items })
+    }
+
+    /// Quita elementos del tablero.
+    pub fn board_del(&self, chat: &str, channel: Option<&str>, ids: Vec<String>) -> Result<()> {
+        let log = parse_id(chat)?;
+        let channel = self.text_channel(&log, channel)?;
+        let ids = ids
+            .iter()
+            .map(|id| board_id(id))
+            .collect::<Result<Vec<_>>>()?;
+        if ids.is_empty() || ids.len() > MAX_BOARD_ITEMS {
+            return Err(Error::Invalid("ese cambio del tablero es demasiado grande"));
+        }
+        self.inner.publish(log, Payload::BoardDel { channel, ids })
+    }
+
+    /// Envía algo pasajero (el cursor, un trazo a medias) a quienes están
+    /// conectados en ese chat. No se guarda en ningún sitio.
+    pub fn board_live(&self, chat: &str, channel: Option<&str>, data: String) -> Result<()> {
+        if data.len() > MAX_BOARD_LIVE_BYTES {
+            return Err(Error::Invalid("aviso demasiado grande"));
+        }
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        let peers = self.inner.store().recipients(&log, &self.inner.me)?;
+        for peer in peers {
+            self.inner.send_to(
+                &peer,
+                Msg::BoardLive {
+                    log,
+                    channel,
+                    data: data.clone(),
+                },
+            );
+        }
+        Ok(())
     }
 
     // ── Voz ─────────────────────────────────────────────────────────────
@@ -694,15 +1156,7 @@ impl Node {
     }
 
     pub fn voice_leave(&self) -> Result<()> {
-        let left = {
-            let mut voice = self.inner.voice.lock().unwrap();
-            voice.speaking.clear();
-            voice.current.take().map(|c| c.server)
-        };
-        match left {
-            Some(server) => self.inner.announce_voice(server),
-            None => Ok(()),
-        }
+        self.inner.leave_voice()
     }
 
     /// Silencia el micrófono o deja de oír a los demás.
@@ -757,9 +1211,76 @@ impl Node {
                 muted: c.muted,
                 deafened: c.deafened,
                 error: c.error.clone(),
+                video: self.inner.camera.lock().unwrap().is_some(),
+                video_error: self.inner.camera_error.lock().unwrap().clone(),
             }),
             participants,
         }
+    }
+
+    /// Enciende o apaga mi cámara en la llamada. Usa la elegida en
+    /// Ajustes, o la primera del equipo; `device` fuerza otra.
+    pub fn video_set(&self, on: bool, device: Option<&str>) -> Result<()> {
+        self.inner.camera_off();
+        *self.inner.camera_error.lock().unwrap() = None;
+        if on {
+            if self.inner.voice.lock().unwrap().current.is_none() {
+                return Err(Error::Invalid("entra antes en un canal de voz"));
+            }
+            let device = match device {
+                Some(device) => Some(device.to_string()),
+                None => {
+                    let chosen = self.inner.store().setting(VIDEO_INPUT)?;
+                    let cameras = video::cameras();
+                    // Si la elegida ya no está conectada, vale la primera.
+                    cameras
+                        .iter()
+                        .find(|(name, _)| Some(name) == chosen.as_ref())
+                        .or(cameras.first())
+                        .map(|(_, device)| device.clone())
+                }
+            };
+            let (sender, watcher) = (Arc::downgrade(&self.inner), Arc::downgrade(&self.inner));
+            let camera = Camera::start(
+                device,
+                move |frame| {
+                    if let Some(inner) = sender.upgrade() {
+                        inner.video_send(frame);
+                    }
+                },
+                move |error| {
+                    if let Some(inner) = watcher.upgrade() {
+                        *inner.camera_error.lock().unwrap() = Some(error);
+                        inner.camera_off();
+                    }
+                },
+            )?;
+            *self.inner.camera.lock().unwrap() = Some(camera);
+        }
+        self.inner.emit(NodeEvent::Voice);
+        Ok(())
+    }
+
+    pub fn video_devices(&self) -> Result<CamerasView> {
+        Ok(CamerasView {
+            cameras: video::cameras().into_iter().map(|(name, _)| name).collect(),
+            camera: self.inner.store().setting(VIDEO_INPUT)?,
+        })
+    }
+
+    /// Elige cámara (`None`: la primera del equipo). Si está encendida,
+    /// sigue con la nueva.
+    pub fn set_video_device(&self, camera: Option<&str>) -> Result<()> {
+        self.inner.store().set_setting(VIDEO_INPUT, camera)?;
+        if self.inner.camera.lock().unwrap().is_some() {
+            self.video_set(true, None)?;
+        }
+        Ok(())
+    }
+
+    /// El vídeo de la llamada, imagen a imagen, para pintarlo.
+    pub fn subscribe_video(&self) -> broadcast::Receiver<Arc<VideoFrame>> {
+        self.inner.video_tx.subscribe()
     }
 
     pub fn audio_devices(&self) -> Result<AudioView> {
@@ -892,6 +1413,30 @@ impl Node {
         }
         let channel = self.text_channel(&log, channel)?;
         let reply_to = reply_to.map(parse_id).transpose()?;
+        let file = self.take_upload(attachment)?;
+        let sent = self.inner.publish_id(
+            log,
+            Payload::File {
+                channel,
+                text: text.clone(),
+                reply_to,
+                file,
+            },
+        );
+        match sent {
+            Ok(id) => {
+                self.preview_links(log, id, &text);
+                Ok(())
+            }
+            Err(e) => {
+                self.inner.gc_files()?;
+                Err(e)
+            }
+        }
+    }
+
+    /// Cierra un archivo ya entregado y lo describe.
+    fn take_upload(&self, attachment: Attachment) -> Result<FileRef> {
         let thumb = attachment.thumb.unwrap_or_default();
         if thumb.len() > MAX_THUMB_BYTES || (!thumb.is_empty() && image_mime(&thumb).is_none()) {
             return Err(Error::Invalid("miniatura no válida"));
@@ -904,7 +1449,7 @@ impl Node {
             .remove(&parse_upload(attachment.upload)?)
             .ok_or(Error::NotFound)?;
         let (id, key, size) = upload.finish()?;
-        let file = FileRef {
+        Ok(FileRef {
             id,
             key,
             name: clean_file_name(attachment.name),
@@ -918,20 +1463,205 @@ impl Node {
             thumb,
             width: attachment.width,
             height: attachment.height,
+        })
+    }
+
+    // ── Stickers ────────────────────────────────────────────────────────
+
+    /// Mis packs de stickers y los que he guardado.
+    pub fn sticker_packs(&self) -> Result<Vec<StickerPackView>> {
+        self.inner.store().packs()
+    }
+
+    /// Cierra las imágenes ya entregadas y comprueba que valen de sticker.
+    fn take_stickers(&self, stickers: Vec<Attachment>) -> Result<Vec<FileRef>> {
+        let mut out = Vec::new();
+        let mut failed = None;
+        for attachment in stickers {
+            // Se cierran todas aunque alguna falle, para no dejarlas a medias.
+            match self.take_upload(Attachment {
+                thumb: None,
+                ..attachment
+            }) {
+                Ok(file) if file.kind() == "image" && file.size <= MAX_STICKER_BYTES => {
+                    out.push(file)
+                }
+                Ok(_) => {
+                    failed = Some(Error::Invalid(
+                        "un sticker tiene que ser una imagen (PNG, WebP, GIF o JPEG) de 2 MB como mucho",
+                    ))
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+        match failed {
+            None => Ok(out),
+            Some(e) => {
+                self.inner.gc_files()?;
+                Err(e)
+            }
+        }
+    }
+
+    /// Crea un pack con esas imágenes; devuelve su identificador.
+    pub fn sticker_pack_create(&self, name: &str, stickers: Vec<Attachment>) -> Result<String> {
+        let files = self.take_stickers(stickers)?;
+        self.inner.write_pack(name, &files, None).map(|id| hex(&id))
+    }
+
+    /// Cambia un pack mío: su nombre, stickers nuevos o stickers que se
+    /// quitan. Sin stickers, el pack desaparece. Devuelve el identificador
+    /// con el que queda (cambia con cada cambio) o vacío si desapareció.
+    pub fn sticker_pack_edit(
+        &self,
+        pack: &str,
+        name: Option<&str>,
+        add: Vec<Attachment>,
+        remove: &[String],
+    ) -> Result<String> {
+        let id = parse_id(pack)?;
+        let remove: Vec<Id32> = remove.iter().map(|r| parse_id(r)).collect::<Result<_>>()?;
+        let new = self.take_stickers(add)?;
+        let (old, mut files) = {
+            let store = self.inner.store();
+            match store.pack(&id)? {
+                Some((old, true, _)) => (old, store.pack_files(&id)?),
+                Some(_) => return Err(Error::Invalid("ese pack no es tuyo")),
+                None => return Err(Error::NotFound),
+            }
         };
-        let sent = self.inner.publish(
+        files.retain(|f| !remove.contains(&f.id));
+        for file in new {
+            if !files.iter().any(|f| f.id == file.id) {
+                files.push(file);
+            }
+        }
+        if files.is_empty() {
+            self.sticker_pack_delete(pack)?;
+            return Ok(String::new());
+        }
+        self.inner
+            .write_pack(name.unwrap_or(&old.name), &files, Some(&id))
+            .map(|id| hex(&id))
+    }
+
+    /// Quita un pack de los míos (creado o guardado).
+    pub fn sticker_pack_delete(&self, pack: &str) -> Result<()> {
+        self.inner.store().delete_pack(&parse_id(pack)?)?;
+        self.inner.gc_files()?;
+        self.inner.emit(NodeEvent::Stickers);
+        Ok(())
+    }
+
+    /// Guarda el pack del sticker de un mensaje: se piden su lista y sus
+    /// imágenes a quien lo envió o a otro miembro del chat.
+    pub fn sticker_pack_save(&self, chat: &str, message: &str) -> Result<()> {
+        let (log, message) = (parse_id(chat)?, parse_id(message)?);
+        let pack = {
+            let mut store = self.inner.store();
+            let pack = store.message_pack(&log, &message)?.ok_or(Error::NotFound)?;
+            if store.pack(&pack.id)?.is_none() {
+                store.put_pack(&pack, None, false, None, now_ms())?;
+            }
+            pack
+        };
+        self.inner.emit(NodeEvent::Stickers);
+        self.inner.start_download(&pack.id, None)?;
+        // Si ya lo tenía, se vuelve a pedir lo que le falte.
+        let stickers = self.inner.store().pack_files(&pack.id)?;
+        for sticker in stickers {
+            let _ = self.inner.start_download(&sticker.id, None);
+        }
+        Ok(())
+    }
+
+    /// Envía un sticker de uno de mis packs.
+    pub fn send_sticker(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        reply_to: Option<&str>,
+        pack: &str,
+        sticker: &str,
+    ) -> Result<()> {
+        let log = parse_id(chat)?;
+        let channel = self.text_channel(&log, channel)?;
+        let reply_to = reply_to.map(parse_id).transpose()?;
+        let (pack_id, file_id) = (parse_id(pack)?, parse_id(sticker)?);
+        let (pack, file) = {
+            let store = self.inner.store();
+            let (pack, _, _) = store.pack(&pack_id)?.ok_or(Error::NotFound)?;
+            let file = store
+                .pack_files(&pack_id)?
+                .into_iter()
+                .find(|f| f.id == file_id)
+                .ok_or(Error::NotFound)?;
+            (pack, file)
+        };
+        if !self.inner.files.has(&file_id) || !self.inner.files.has(&pack_id) {
+            return Err(Error::Invalid("ese sticker aún no se ha descargado"));
+        }
+        self.inner.publish(
+            log,
+            Payload::Sticker {
+                channel,
+                reply_to,
+                file,
+                pack,
+            },
+        )
+    }
+
+    // ── GIFs ────────────────────────────────────────────────────────────
+
+    /// Mis GIFs favoritos y los últimos de mis chats.
+    pub fn gifs(&self) -> Result<Vec<GifView>> {
+        self.inner.store().gifs(MAX_GIFS)
+    }
+
+    /// Un GIF que tengo, por su huella.
+    fn own_gif(&self, id: &str) -> Result<FileRef> {
+        let file = self.inner.own_file(&parse_id(id)?)?;
+        if !file.is_gif() {
+            return Err(Error::Invalid("eso no es un GIF"));
+        }
+        Ok(file)
+    }
+
+    /// Guarda un GIF entre mis favoritos o lo quita.
+    pub fn gif_favorite(&self, id: &str, on: bool) -> Result<()> {
+        let file = self.own_gif(id)?;
+        self.inner.store().set_gif_favorite(&file, on, now_ms())?;
+        if !on {
+            self.inner.gc_files()?;
+        }
+        Ok(())
+    }
+
+    /// Envía a un chat un GIF que ya tengo, sin volver a entregarlo.
+    pub fn send_gif(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        reply_to: Option<&str>,
+        id: &str,
+    ) -> Result<()> {
+        let log = parse_id(chat)?;
+        let channel = self.text_channel(&log, channel)?;
+        let reply_to = reply_to.map(parse_id).transpose()?;
+        let file = self.own_gif(id)?;
+        if !self.inner.files.has(&file.id) {
+            return Err(Error::Invalid("ese GIF aún no se ha descargado"));
+        }
+        self.inner.publish(
             log,
             Payload::File {
                 channel,
-                text,
+                text: String::new(),
                 reply_to,
                 file,
             },
-        );
-        if sent.is_err() {
-            self.inner.gc_files()?;
-        }
-        sent
+        )
     }
 
     /// Empieza (o retoma) la descarga de un adjunto.
@@ -946,6 +1676,40 @@ impl Node {
         self.inner
             .files
             .read_plain(&file, part * READ_BLOCKS, READ_BLOCKS)
+    }
+
+    /// Tamaño de un adjunto ya descargado y el tipo con el que se puede
+    /// mostrar; lo que no es imagen ni vídeo va sin tipo, para que nada lo
+    /// interprete.
+    pub fn file_meta(&self, id: &str) -> Result<(u64, String)> {
+        let id = parse_id(id)?;
+        let file = self.inner.own_file(&id)?;
+        if !self.inner.files.has(&id) {
+            return Err(Error::NotFound);
+        }
+        let mime = match file.kind() {
+            "file" => "application/octet-stream".to_string(),
+            _ => file.mime,
+        };
+        Ok((file.size, mime))
+    }
+
+    /// Hasta `len` bytes del adjunto descifrado a partir de `start`. Solo se
+    /// descifran los bloques que tocan ese tramo.
+    pub fn read_range(&self, id: &str, start: u64, len: u64) -> Result<Vec<u8>> {
+        let file = self.inner.own_file(&parse_id(id)?)?;
+        if start >= file.size {
+            return Err(Error::Invalid("fuera del archivo"));
+        }
+        let end = start.saturating_add(len).min(file.size);
+        let block = BLOCK as u64;
+        let from = start / block;
+        let count = end.div_ceil(block) - from;
+        let mut data = self.inner.files.read_plain(&file, from, count)?;
+        let skip = (start - from * block) as usize;
+        data.drain(..skip);
+        data.truncate((end - start) as usize);
+        Ok(data)
     }
 
     /// Guarda el archivo descifrado donde el usuario eligió.
@@ -1020,11 +1784,87 @@ impl Node {
             .messages(&log, &channel, &self.inner.me, before, limit.min(500))
     }
 
+    pub fn search(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        query: &str,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<MessageView>> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().search(
+            &log,
+            &channel,
+            &self.inner.me,
+            query,
+            before,
+            limit.min(100),
+        )
+    }
+
+    /// Adjuntos de un chat de un tipo (`image`, `video` o `file`), del más
+    /// reciente al más antiguo y, si hay `query`, solo los que la contienen.
+    pub fn media(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        kind: &str,
+        query: &str,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<MessageView>> {
+        if !matches!(kind, "image" | "video" | "file") {
+            return Err(Error::Invalid("tipo de adjunto desconocido"));
+        }
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().media(
+            &log,
+            &channel,
+            &self.inner.me,
+            kind,
+            query,
+            before,
+            limit.min(200),
+        )
+    }
+
+    pub fn media_counts(&self, chat: &str, channel: Option<&str>) -> Result<MediaCounts> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().media_counts(&log, &channel)
+    }
+
+    /// El mensaje `id` con algo de lo anterior y todo lo posterior.
+    pub fn messages_from(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        id: &str,
+        context: u32,
+    ) -> Result<Vec<MessageView>> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().messages_from(
+            &log,
+            &channel,
+            &self.inner.me,
+            &parse_id(id)?,
+            context.min(500),
+        )
+    }
+
     /// El canal donde se va a escribir, que no puede ser de voz.
     fn text_channel(&self, log: &Id32, channel: Option<&str>) -> Result<ChannelId> {
         let channel = self.resolve_channel(log, channel)?;
-        if self.inner.store().is_voice_channel(log, &channel)? {
+        let store = self.inner.store();
+        if store.is_voice_channel(log, &channel)? {
             return Err(Error::Invalid("en un canal de voz no se escribe"));
+        }
+        if store.channel_deleted(log, &channel)? {
+            return Err(Error::Invalid("ese canal ya no existe"));
         }
         Ok(channel)
     }
@@ -1038,6 +1878,10 @@ impl Node {
             .and_then(unhex::<16>)
             .ok_or(Error::Invalid("falta el canal"))
     }
+}
+
+fn parse_channel(channel: &str) -> Result<ChannelId> {
+    unhex::<16>(channel).ok_or(Error::Invalid("canal no válido"))
 }
 
 impl Inner {
@@ -1234,8 +2078,21 @@ impl Inner {
             if state.is_none() {
                 voice.speaking.remove(peer);
             }
+            let together = voice.current.as_ref().is_some_and(|call| {
+                state.is_some_and(|p| p.server == call.server && p.channel == call.channel)
+            });
             self.sync_engine(&voice);
             drop(voice);
+            if together {
+                // Acaba de llegar: su vídeo empieza por una imagen completa.
+                if let Some(links) = self.conns.lock().unwrap().get(peer) {
+                    for link in links {
+                        link.video_skip.store(true, Ordering::Relaxed);
+                    }
+                }
+            } else {
+                self.video_gone(peer);
+            }
             self.emit(NodeEvent::Voice);
         }
         Ok(())
@@ -1248,7 +2105,152 @@ impl Inner {
             voice.speaking.remove(peer);
             self.sync_engine(&voice);
             drop(voice);
+            self.video_gone(peer);
             self.emit(NodeEvent::Voice);
+        }
+    }
+
+    /// Apaga mi cámara, si estaba encendida, y avisa a quien la veía.
+    fn camera_off(&self) {
+        // Se suelta fuera del cerrojo: parar espera a su hilo, que puede
+        // estar entregando una imagen.
+        let camera = self.camera.lock().unwrap().take();
+        if camera.is_none() {
+            return;
+        }
+        drop(camera);
+        self.video_send(VideoFrame {
+            peer: [0; 32],
+            seq: 0,
+            key: false,
+            end: true,
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        });
+        self.emit(NodeEvent::Voice);
+    }
+
+    /// Envía una imagen de mi cámara a cada persona del canal. Cada imagen
+    /// va por un flujo propio: llega entera o se reintenta sola, y una que
+    /// se retrasa no frena a las demás.
+    fn video_send(&self, mut frame: VideoFrame) {
+        frame.peer = self.me;
+        let mut plain = vec![STREAM_VIDEO];
+        plain.extend(frame.to_wire());
+        let (key, end) = (frame.key, frame.end);
+        // Yo también me veo, con lo mismo que reciben los demás.
+        let _ = self.video_tx.send(Arc::new(frame));
+
+        let targets: Vec<Id32> = {
+            let voice = self.voice.lock().unwrap();
+            let Some(call) = &voice.current else {
+                return;
+            };
+            let versions = self.versions.lock().unwrap();
+            voice
+                .peers
+                .iter()
+                .filter(|(id, p)| {
+                    p.server == call.server
+                        && p.channel == call.channel
+                        && versions.get(*id).is_some_and(|v| *v >= VIDEO_VERSION)
+                })
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        let mut want_key = false;
+        {
+            let conns = self.conns.lock().unwrap();
+            for peer in targets {
+                let Some(link) = conns.get(&peer).and_then(|c| c.first()) else {
+                    continue;
+                };
+                let pending = link.video_pending.load(Ordering::Relaxed);
+                if !end {
+                    if link.video_skip.load(Ordering::Relaxed) {
+                        if key && pending <= VIDEO_RESUME {
+                            link.video_skip.store(false, Ordering::Relaxed);
+                        } else {
+                            want_key |= pending <= VIDEO_RESUME;
+                            continue;
+                        }
+                    } else if pending >= VIDEO_MAX_PENDING {
+                        link.video_skip.store(true, Ordering::Relaxed);
+                        continue;
+                    }
+                }
+                let counter = link.sent.fetch_add(1, Ordering::Relaxed);
+                let packet = crypto::seal_datagram(&link.voice_tx, counter, &plain);
+                link.video_pending.fetch_add(1, Ordering::Relaxed);
+                let link = link.clone();
+                self.runtime.spawn(async move {
+                    if let Ok(mut stream) = link.conn.open_uni().await
+                        && stream.write_all(&packet).await.is_ok()
+                    {
+                        let _ = stream.finish();
+                    }
+                    link.video_pending.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
+        }
+        if want_key && let Some(camera) = self.camera.lock().unwrap().as_ref() {
+            camera.request_key();
+        }
+    }
+
+    /// Una imagen de vídeo ya descifrada que llegó de `peer`.
+    fn video_packet(&self, peer: &Id32, plain: &[u8]) {
+        let Some((&STREAM_VIDEO, wire)) = plain.split_first() else {
+            return;
+        };
+        let Some(frame) = VideoFrame::from_wire(*peer, wire) else {
+            return;
+        };
+        {
+            let voice = self.voice.lock().unwrap();
+            let together = voice.current.as_ref().is_some_and(|call| {
+                voice
+                    .peers
+                    .get(peer)
+                    .is_some_and(|p| p.server == call.server && p.channel == call.channel)
+            });
+            if !together {
+                return;
+            }
+        }
+        let ready = self
+            .video_in
+            .lock()
+            .unwrap()
+            .entry(*peer)
+            .or_default()
+            .push(frame);
+        for frame in ready {
+            let _ = self.video_tx.send(Arc::new(frame));
+        }
+    }
+
+    /// Salgo de la llamada: se acaba el vídeo de todos.
+    fn video_clear(&self) {
+        let peers: Vec<Id32> = self.video_in.lock().unwrap().keys().copied().collect();
+        for peer in peers {
+            self.video_gone(&peer);
+        }
+    }
+
+    /// `peer` ya no está en la llamada conmigo: su vídeo se acaba.
+    fn video_gone(&self, peer: &Id32) {
+        if self.video_in.lock().unwrap().remove(peer).is_some() {
+            let _ = self.video_tx.send(Arc::new(VideoFrame {
+                peer: *peer,
+                seq: 0,
+                key: false,
+                end: true,
+                width: 0,
+                height: 0,
+                data: Vec::new(),
+            }));
         }
     }
 
@@ -1337,6 +2339,93 @@ impl Inner {
         Ok(self.store().file_for(id, None)?.ok_or(Error::NotFound)?.1)
     }
 
+    /// Sale del canal de voz en el que esté.
+    fn leave_voice(&self) -> Result<()> {
+        self.camera_off();
+        *self.camera_error.lock().unwrap() = None;
+        self.video_clear();
+        let left = {
+            let mut voice = self.voice.lock().unwrap();
+            voice.speaking.clear();
+            voice.current.take().map(|c| c.server)
+        };
+        match left {
+            Some(server) => self.announce_voice(server),
+            None => Ok(()),
+        }
+    }
+
+    /// Dónde estoy hablando ahora: servidor y canal.
+    fn voice_place(&self) -> Option<(Id32, ChannelId)> {
+        let voice = self.voice.lock().unwrap();
+        voice.current.as_ref().map(|c| (c.server, c.channel))
+    }
+
+    /// Guarda un pack mío con esos stickers: su lista va a un archivo
+    /// cifrado, como cualquier adjunto, y su huella identifica al pack.
+    fn write_pack(&self, name: &str, stickers: &[FileRef], replaces: Option<&Id32>) -> Result<Id32> {
+        let name = name.trim();
+        let problem = if !valid_pack_name(name) {
+            Some("el pack necesita un nombre de 40 letras como mucho")
+        } else if stickers.is_empty() {
+            Some("el pack necesita al menos un sticker")
+        } else if stickers.len() > MAX_PACK_STICKERS {
+            Some("en un pack caben 80 stickers como mucho")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            self.gc_files()?;
+            return Err(Error::Invalid(problem));
+        }
+        let mut list = self.files.upload()?;
+        list.push(&pack_list(stickers))?;
+        let (id, key, size) = list.finish()?;
+        let pack = PackRef {
+            id,
+            key,
+            size,
+            name: name.to_string(),
+        };
+        self.store()
+            .put_pack(&pack, Some(stickers), true, replaces, now_ms())?;
+        self.gc_files()?;
+        self.emit(NodeEvent::Stickers);
+        Ok(id)
+    }
+
+    /// Acaba de llegar un archivo: si es la lista de un pack que estoy
+    /// guardando, se lee y se piden sus stickers.
+    fn pack_arrived(&self, id: &Id32) -> Result<()> {
+        let pack = match self.store().pack(id)? {
+            Some((pack, _, false)) => pack,
+            _ => return Ok(()),
+        };
+        let stickers = self
+            .files
+            .read_plain(&pack.file(), 0, 2)
+            .ok()
+            .and_then(|raw| read_pack_list(&raw));
+        match stickers {
+            Some(stickers) => {
+                self.store()
+                    .put_pack(&pack, Some(&stickers), false, None, now_ms())?;
+                self.emit(NodeEvent::Stickers);
+                for sticker in &stickers {
+                    // Los que no se puedan pedir ahora se piden al reconectar.
+                    let _ = self.start_download(&sticker.id, None);
+                }
+            }
+            // No era un pack: no se guarda.
+            None => {
+                self.store().delete_pack(id)?;
+                self.gc_files()?;
+                self.emit(NodeEvent::Stickers);
+            }
+        }
+        Ok(())
+    }
+
     /// Borra del disco los adjuntos de mensajes que ya no existen.
     fn gc_files(&self) -> Result<()> {
         let keep = self.store().file_ids()?;
@@ -1362,7 +2451,7 @@ impl Inner {
         let size = file.cipher_size();
         if self.files.has(id) {
             self.emit_file(id, size, size, "ready");
-            return Ok(());
+            return self.pack_arrived(id);
         }
         {
             let mut downloads = self.downloads.lock().unwrap();
@@ -1412,6 +2501,9 @@ impl Inner {
                 size,
                 if ok { "ready" } else { "failed" },
             );
+            if ok {
+                self.pack_arrived(id)?;
+            }
             return Ok(());
         }
         let usable = |d: &Download, p: &Id32| !d.tried.contains(p) && self.is_online(p);
@@ -1524,11 +2616,17 @@ impl Inner {
     }
 
     /// Crea un evento propio, lo guarda y lo difunde.
+    /// Crea un evento mío, lo guarda y lo reparte.
     fn publish(&self, log: Id32, payload: Payload) -> Result<()> {
+        self.publish_id(log, payload).map(|_| ())
+    }
+
+    fn publish_id(&self, log: Id32, payload: Payload) -> Result<Id32> {
         let (event, applied) = self
             .store()
             .append(&self.sk, &self.pq, log, payload, now_ms())?;
-        self.after_applied(&event, &applied, None)
+        self.after_applied(&event, &applied, None)?;
+        Ok(event.id)
     }
 
     /// Todo lo que ocurre tras incorporar un evento nuevo: avisar a la
@@ -1590,6 +2688,32 @@ impl Inner {
             );
             self.voice_hello(member)?;
         }
+        if let Payload::MemberRemove { member } = &b.payload
+            && applied.effective
+        {
+            if *member == self.me {
+                if self.voice_place().is_some_and(|(s, _)| s == b.log) {
+                    self.leave_voice()?;
+                }
+                let name = self.store().server_name(&b.log)?.unwrap_or_default();
+                self.emit(NodeEvent::Expelled {
+                    server: hex(&b.log),
+                    name,
+                });
+            } else {
+                // Ya no está entre los destinatarios: se le dice aparte.
+                if Some(*member) != source {
+                    self.send_to(member, Msg::Push(ev.raw.clone()));
+                }
+                self.voice_left(member, &b.log);
+            }
+        }
+        if let Payload::MemberLeave = &b.payload
+            && applied.effective
+            && b.author != self.me
+        {
+            self.voice_left(&b.author, &b.log);
+        }
         if let Payload::ServerIcon { .. } = &b.payload
             && applied.effective
         {
@@ -1605,7 +2729,17 @@ impl Inner {
             match applied.content.as_ref().unwrap_or(&b.payload) {
                 // Al eliminar un mensaje desaparece también su archivo.
                 Payload::Delete { .. } => self.gc_files()?,
+                Payload::ChannelDelete { channel } => {
+                    self.gc_files()?;
+                    // Si estaba hablando en ese canal, la llamada se acaba.
+                    if self.voice_place() == Some((b.log, *channel)) {
+                        self.leave_voice()?;
+                    }
+                }
                 Payload::File { file, .. } if b.author != self.me && file.auto_download() => {
+                    self.start_download(&file.id, source)?;
+                }
+                Payload::Sticker { file, .. } if b.author != self.me => {
                     self.start_download(&file.id, source)?;
                 }
                 _ => {}
@@ -1614,13 +2748,26 @@ impl Inner {
         Ok(())
     }
 
+    /// Quien deja de ser miembro deja también el canal de voz de ese
+    /// servidor, si estaba en uno.
+    fn voice_left(&self, peer: &Id32, server: &Id32) {
+        let here = {
+            let voice = self.voice.lock().unwrap();
+            voice.peers.get(peer).is_some_and(|p| p.server == *server)
+        };
+        if here {
+            self.voice_gone(peer);
+        }
+    }
+
     /// Avisa a la interfaz de un evento que acaba de tener efecto.
     fn notify(&self, store: &Store, log: &Id32, id: &Id32, payload: &Payload) -> Result<()> {
         let chat = hex(log);
         match payload {
             Payload::Message { channel, .. }
             | Payload::Reply { channel, .. }
-            | Payload::File { channel, .. } => {
+            | Payload::File { channel, .. }
+            | Payload::Sticker { channel, .. } => {
                 if let Some(message) = store.message_view(log, id, &self.me)? {
                     self.emit(NodeEvent::Message {
                         chat,
@@ -1629,7 +2776,9 @@ impl Inner {
                     });
                 }
             }
-            Payload::Edit { target, .. } | Payload::React { target, .. } => {
+            Payload::Edit { target, .. }
+            | Payload::React { target, .. }
+            | Payload::Links { target, .. } => {
                 if let Some(message) = store.message_view(log, target, &self.me)? {
                     self.emit(NodeEvent::MessageUpdated { chat, message });
                 }
@@ -1637,6 +2786,23 @@ impl Inner {
             Payload::Delete { target } => self.emit(NodeEvent::MessageDeleted {
                 chat,
                 id: hex(target),
+            }),
+            Payload::ArtifactAdd { channel, .. } => self.emit(NodeEvent::Artifacts {
+                chat,
+                channel: hex(channel),
+            }),
+            Payload::BoardPut { channel, items } => {
+                let ids: Vec<BoardItemId> = items.iter().map(|(id, _)| *id).collect();
+                self.emit(NodeEvent::Board {
+                    chat,
+                    channel: hex(channel),
+                    items: store.board(log, channel, Some(&ids))?,
+                });
+            }
+            Payload::BoardDel { channel, ids } => self.emit(NodeEvent::Board {
+                chat,
+                channel: hex(channel),
+                items: store.board(log, channel, Some(ids))?,
             }),
             _ => self.emit(NodeEvent::Changed),
         }
@@ -1746,6 +2912,7 @@ impl Inner {
                 }
             }
             Msg::Version(theirs) => {
+                self.versions.lock().unwrap().insert(*peer, theirs);
                 if theirs > PROTO_VERSION {
                     self.set_outdated();
                 }
@@ -1824,6 +2991,19 @@ impl Inner {
                 muted,
                 deafened,
             } => self.voice_state(peer, server, channel, muted, deafened)?,
+            Msg::BoardLive { log, channel, data } => {
+                // Solo de quien comparte ese chat conmigo.
+                if data.len() <= MAX_BOARD_LIVE_BYTES
+                    && self.store().recipients(&log, &self.me)?.contains(peer)
+                {
+                    self.emit(NodeEvent::BoardLive {
+                        chat: hex(&log),
+                        channel: hex(&channel),
+                        peer: hex(peer),
+                        data,
+                    });
+                }
+            }
             Msg::FileRequest { id, offset } => {
                 // Solo para miembros de un registro donde se envió.
                 let allowed = self.store().file_for(&id, Some(peer))?.is_some();
@@ -1890,6 +3070,8 @@ impl Inner {
                     let mut pending: HashSet<Id32> = store.shared_logs(peer)?.into_iter().collect();
                     for theirs in logs {
                         if !pending.remove(&theirs.log) {
+                            // Lo expulsaron estando desconectado: que se entere.
+                            events.extend(store.kick_events(&theirs.log, peer, &theirs.clock)?);
                             continue;
                         }
                         events.extend(store.events_after(&theirs.log, &theirs.clock)?);
@@ -1927,6 +3109,7 @@ impl Inner {
                     .any(|(log, _)| *log == server);
                 if mine {
                     store.remove_pending_join(&server)?;
+                    store.hide_if_outside(&server, &self.me)?;
                     drop(store);
                     self.emit(NodeEvent::JoinDenied {
                         server: hex(&server),
@@ -1981,7 +3164,10 @@ impl Inner {
         let (allowed, is_member) = {
             let store = self.store();
             (
-                store.invite_ok(&server, &token)?,
+                store.invite_ok(&server, &token, now_ms())?
+                    && store.is_member(&server, &self.me)?
+                    // Me pudieron quitar el permiso después de crearla.
+                    && (!store.invites_closed(&server)? || store.can_manage(&server, &self.me)?),
                 store.is_member(&server, peer)?,
             )
         };
@@ -1990,6 +3176,7 @@ impl Inner {
             return Ok(());
         }
         if !is_member {
+            self.store().invite_used(&token)?;
             self.publish(server, Payload::MemberAdd { member: *peer })?;
         }
         let store = self.store();
@@ -2022,6 +3209,7 @@ impl Inner {
         let last = list.is_empty();
         if last {
             conns.remove(peer);
+            self.versions.lock().unwrap().remove(peer);
             self.asked.lock().unwrap().retain(|(p, _)| p != peer);
             self.asked_keys.lock().unwrap().retain(|(p, _)| p != peer);
             self.asked_profiles
@@ -2186,6 +3374,8 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
             conn: conn.clone(),
             voice_tx,
             sent: AtomicU64::new(0),
+            video_pending: AtomicUsize::new(0),
+            video_skip: AtomicBool::new(true),
         }),
     );
     if let Err(e) = inner
@@ -2207,6 +3397,23 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
         })
     };
 
+    // Cada imagen de vídeo llega por un flujo propio.
+    let video_reader = {
+        let (inner, conn) = (inner.clone(), conn.clone());
+        tokio::spawn(async move {
+            while let Ok(mut stream) = conn.accept_uni().await {
+                let inner = inner.clone();
+                tokio::spawn(async move {
+                    if let Ok(packet) = stream.read_to_end(MAX_FRAME_BYTES + 64).await
+                        && let Some(plain) = crypto::open_datagram(&voice_rx, &packet)
+                    {
+                        inner.video_packet(&peer, &plain);
+                    }
+                });
+            }
+        })
+    };
+
     loop {
         match read_msg(&mut recv, &mut open).await {
             Ok(Some(msg)) => {
@@ -2224,6 +3431,7 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
 
     inner.unregister(&peer, id);
     voice_reader.abort();
+    video_reader.abort();
     writer.abort();
     conn.close(0u32.into(), b"bye");
 }
@@ -2269,6 +3477,10 @@ fn default_audio() -> Arc<dyn AudioHost> {
 
 fn parse_upload(s: &str) -> Result<u64> {
     s.parse().map_err(|_| Error::Invalid("envío no válido"))
+}
+
+fn board_id(s: &str) -> Result<BoardItemId> {
+    unhex::<16>(s).ok_or(Error::Invalid("elemento no válido"))
 }
 
 fn parse_id(s: &str) -> Result<Id32> {

@@ -16,6 +16,33 @@ const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/ogg'];
 
 export type FileKind = 'image' | 'video' | 'file';
 
+/** Tipo de un archivo por su extensión, para los que llegan sin él. */
+const MIME_BY_EXT: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  ogv: 'video/ogg',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  zip: 'application/zip',
+};
+
+/**
+ * Lee un archivo que se acaba de soltar sobre la ventana de la app. Ahí los
+ * archivos llegan como rutas del disco, no como contenido.
+ */
+export async function fromDroppedPath(path: string): Promise<File> {
+  const bytes = await invoke<ArrayBuffer>('read_dropped', { path });
+  const name = path.split(/[\\/]/).pop() || 'archivo';
+  const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
+  return new File([bytes], name, { type: MIME_BY_EXT[ext] ?? 'application/octet-stream' });
+}
+
 export function kindOf(mime: string): FileKind {
   if (IMAGE_TYPES.includes(mime)) return 'image';
   if (VIDEO_TYPES.includes(mime)) return 'video';
@@ -196,6 +223,36 @@ function videoThumb(file: File): Promise<Thumb | null> {
 }
 
 /**
+ * Entrega un archivo al nodo a trozos y devuelve con qué nombre lo tiene.
+ * Si algo falla o se cancela, el nodo lo descarta.
+ */
+export async function upload(
+  file: File,
+  progress: (fraction: number) => void = () => {},
+  signal?: AbortSignal,
+): Promise<string> {
+  const id = await call<string>('uploadBegin');
+  try {
+    for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
+      if (signal?.aborted) throw new DOMException('cancelado', 'AbortError');
+      const piece = new Uint8Array(await file.slice(offset, offset + UPLOAD_CHUNK).arrayBuffer());
+      await call('uploadAppend', { upload: id, data: toBase64(piece) });
+      progress(Math.min(1, (offset + piece.length) / file.size));
+    }
+    if (signal?.aborted) throw new DOMException('cancelado', 'AbortError');
+    return id;
+  } catch (e) {
+    discard(id);
+    throw e;
+  }
+}
+
+/** Le dice al nodo que un archivo entregado ya no se va a usar. */
+export function discard(upload: string) {
+  void call('uploadCancel', { upload }).catch(() => {});
+}
+
+/**
  * Entrega el archivo al nodo y envía el mensaje. `progress` recibe la
  * fracción entregada; `signal` permite cancelar.
  */
@@ -208,18 +265,11 @@ export async function send(
   signal: AbortSignal,
 ) {
   const { file, thumb } = staged;
-  const upload = await call<string>('uploadBegin');
+  const id = await upload(file, progress, signal);
   try {
-    for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
-      if (signal.aborted) throw new DOMException('cancelado', 'AbortError');
-      const piece = new Uint8Array(await file.slice(offset, offset + UPLOAD_CHUNK).arrayBuffer());
-      await call('uploadAppend', { upload, data: toBase64(piece) });
-      progress(Math.min(1, (offset + piece.length) / file.size));
-    }
-    if (signal.aborted) throw new DOMException('cancelado', 'AbortError');
     await call('sendFile', {
       ...target,
-      upload,
+      upload: id,
       text,
       replyTo,
       name: file.name || 'archivo',
@@ -229,7 +279,7 @@ export async function send(
       height: thumb?.height ?? 0,
     });
   } catch (e) {
-    void call('uploadCancel', { upload }).catch(() => {});
+    discard(id);
     throw e;
   }
 }

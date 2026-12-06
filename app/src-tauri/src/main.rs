@@ -2,7 +2,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use friendzz_core::{Config, DbKey, KeyStore, Network, Node, NodeEvent, api};
 use serde_json::{Value, json};
@@ -11,9 +17,101 @@ use tokio::sync::broadcast::error::RecvError;
 
 struct AppState {
     node: Node,
+    /// Cuántas veces ha pedido la interfaz el vídeo: solo se sirve a la última.
+    video_watch: Arc<AtomicU64>,
+}
+
+/// Archivos que el usuario acaba de soltar sobre la ventana: los únicos que
+/// la interfaz puede pedir que se lean del disco.
+#[derive(Default)]
+struct Dropped(Mutex<Vec<PathBuf>>);
+
+/// Tamaño máximo de un adjunto; el mismo límite que aplica la interfaz.
+const MAX_DROPPED_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Contenido de un archivo recién soltado sobre la ventana.
+#[tauri::command]
+async fn read_dropped(
+    dropped: tauri::State<'_, Dropped>,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    let path = PathBuf::from(path);
+    if !dropped.0.lock().unwrap().contains(&path) {
+        return Err("ese archivo no se soltó aquí".into());
+    }
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("Las carpetas no se pueden enviar; suelta un archivo.".to_string());
+        }
+        if meta.len() > MAX_DROPPED_BYTES {
+            return Err("Ese archivo supera el máximo de 100 MB.".to_string());
+        }
+        std::fs::read(&path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// Única orden que usa la interfaz; el núcleo decide qué hacer con ella.
+/// Abre un enlace web en el navegador del equipo. Solo direcciones web: la
+/// dirección va como un único argumento, sin pasar por ningún intérprete.
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    let parsed = tauri::Url::parse(&url).map_err(|_| "enlace no válido".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("enlace no válido".into());
+    }
+    let mut command = if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command
+        .arg(parsed.as_str())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("no se pudo abrir el navegador: {e}"))
+}
+
+/// Entrega a la interfaz el vídeo de la llamada, imagen a imagen.
+#[tauri::command]
+fn video_watch(
+    state: tauri::State<'_, AppState>,
+    on_frame: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) {
+    let mut frames = state.node.subscribe_video();
+    let (turn, latest) = (
+        state.video_watch.fetch_add(1, Ordering::Relaxed) + 1,
+        state.video_watch.clone(),
+    );
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let frame = match frames.recv().await {
+                Ok(frame) => frame,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            };
+            // Si la interfaz se recargó, hay otra entrega más nueva.
+            if latest.load(Ordering::Relaxed) != turn
+                || on_frame
+                    .send(tauri::ipc::InvokeResponseBody::Raw(frame.to_ui()))
+                    .is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
 #[tauri::command]
 async fn call(
     state: tauri::State<'_, AppState>,
@@ -175,12 +273,65 @@ fn db_key(data_dir: &Path, profile: &str) -> Result<DbKey, Box<dyn std::error::E
     }
 }
 
+/// Respuesta a una petición de un adjunto hecha por la vista web.
+fn media_response(
+    app: &tauri::AppHandle,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{Response, StatusCode, header};
+    let empty = |status: StatusCode| Response::builder().status(status).body(Vec::new()).unwrap();
+    let Some(state) = app.try_state::<AppState>() else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let id = request.uri().path().trim_start_matches('/');
+    let range = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    match api::file(&state.node, id, range) {
+        Ok(file) => {
+            let mut response = Response::builder()
+                .status(file.status)
+                .header(header::CONTENT_TYPE, file.mime)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .header(header::CONTENT_LENGTH, file.body.len());
+            if file.status == 206 {
+                let (from, to) = file.range;
+                response = response.header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {from}-{to}/{}", file.size),
+                );
+            }
+            response.body(file.body).unwrap()
+        }
+        Err(friendzz_core::Error::Invalid(_)) => empty(StatusCode::RANGE_NOT_SATISFIABLE),
+        Err(_) => empty(StatusCode::NOT_FOUND),
+    }
+}
+
 fn main() {
     let mut builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     if updates_enabled() {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
     let app = builder
+        .manage(Dropped::default())
+        // Los archivos soltados sobre la ventana los recoge la app y avisa a
+        // la interfaz con su ruta; aquí se apunta cuáles son.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                *window.state::<Dropped>().0.lock().unwrap() = paths.clone();
+            }
+        })
+        // Los adjuntos se muestran pidiéndolos por esta dirección: la vista
+        // web los recibe por tramos, sin cargar el archivo entero.
+        .register_asynchronous_uri_scheme_protocol("media", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(media_response(&app, &request))
+            });
+        })
         .setup(|app| {
             let profile = profile_name();
             let data_dir = app.path().app_data_dir()?.join("profiles").join(&profile);
@@ -207,7 +358,10 @@ fn main() {
                     let _ = handle.emit("node", event);
                 }
             });
-            app.manage(AppState { node });
+            app.manage(AppState {
+                node,
+                video_watch: Arc::default(),
+            });
 
             let title = if profile == "default" {
                 "friendzz".to_string()
@@ -220,14 +374,15 @@ fn main() {
                 .min_inner_size(720.0, 480.0)
                 // La interfaz dibuja su propia barra superior.
                 .decorations(false)
-                // Los archivos arrastrados los recibe la interfaz web.
-                .disable_drag_drop_handler()
                 .build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             call,
+            video_watch,
+            open_link,
             save_file,
+            read_dropped,
             app_version,
             update_check,
             update_install

@@ -81,9 +81,81 @@ impl FileRef {
         }
     }
 
+    pub fn is_gif(&self) -> bool {
+        self.mime == "image/gif"
+    }
+
     pub fn auto_download(&self) -> bool {
         self.kind() == "image" && self.size <= AUTO_IMAGE_BYTES
     }
+}
+
+/// Lo más que ocupa un sticker.
+pub const MAX_STICKER_BYTES: u64 = 2 * 1024 * 1024;
+/// Stickers que caben en un pack.
+pub const MAX_PACK_STICKERS: usize = 80;
+const MAX_PACK_NAME_CHARS: usize = 40;
+/// Lo más que ocupa la lista de stickers de un pack.
+const MAX_PACK_LIST_BYTES: u64 = 64 * 1024;
+
+/// Si un adjunto sirve de sticker: una imagen pequeña, sin miniatura.
+pub fn valid_sticker(file: &FileRef) -> bool {
+    file.is_valid()
+        && file.kind() == "image"
+        && file.size <= MAX_STICKER_BYTES
+        && file.thumb.is_empty()
+}
+
+pub fn valid_pack_name(name: &str) -> bool {
+    let n = name.chars().count();
+    (1..=MAX_PACK_NAME_CHARS).contains(&n)
+        && name.trim() == name
+        && !name.chars().any(|c| c.is_control())
+}
+
+/// Lo que un sticker dice de su pack: dónde está la lista de sus stickers,
+/// que es un archivo cifrado más, para que quien lo recibe pueda guardarlo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackRef {
+    /// Huella de la lista cifrada; identifica al pack.
+    pub id: Id32,
+    pub key: Key,
+    /// Tamaño en claro de la lista.
+    pub size: u64,
+    pub name: String,
+}
+
+impl PackRef {
+    pub fn is_valid(&self) -> bool {
+        valid_pack_name(&self.name) && (1..=MAX_PACK_LIST_BYTES).contains(&self.size)
+    }
+
+    /// La lista, vista como el archivo que es.
+    pub fn file(&self) -> FileRef {
+        FileRef {
+            id: self.id,
+            key: self.key,
+            name: "pack".into(),
+            mime: "application/octet-stream".into(),
+            size: self.size,
+            thumb: Vec::new(),
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+/// La lista de stickers de un pack, como viaja.
+pub fn pack_list(stickers: &[FileRef]) -> Vec<u8> {
+    postcard::to_stdvec(stickers).expect("serializar pack")
+}
+
+/// Lee la lista de un pack; `None` si no es una lista válida.
+pub fn read_pack_list(raw: &[u8]) -> Option<Vec<FileRef>> {
+    let stickers: Vec<FileRef> = postcard::from_bytes(raw).ok()?;
+    let ok = (1..=MAX_PACK_STICKERS).contains(&stickers.len())
+        && stickers.iter().all(valid_sticker);
+    ok.then_some(stickers)
 }
 
 pub fn valid_file_name(name: &str) -> bool {

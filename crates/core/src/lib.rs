@@ -13,9 +13,11 @@ mod crypto;
 mod error;
 mod event;
 mod files;
+mod links;
 mod node;
 mod proto;
 mod store;
+pub mod video;
 mod views;
 pub mod voice;
 

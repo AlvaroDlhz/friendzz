@@ -1,4 +1,6 @@
 target/
+# FFmpeg que se prepara para los instaladores (app/scripts/ffmpeg-*).
+vendor/
 node_modules/
 dist/
 .DS_Store

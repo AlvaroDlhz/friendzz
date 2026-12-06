@@ -2,8 +2,18 @@
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
 
-  let { title, onclose, children }: { title: string; onclose: () => void; children: Snippet } =
-    $props();
+  let {
+    title,
+    onclose,
+    wide = false,
+    children,
+  }: {
+    title: string;
+    onclose: () => void;
+    /** Para ventanas con secciones: más ancha. */
+    wide?: boolean;
+    children: Snippet;
+  } = $props();
 
   let dialog = $state<HTMLDialogElement>();
 
@@ -14,6 +24,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog
+  class:wide
   bind:this={dialog}
   onclose={onclose}
   onclick={(e) => {
@@ -40,6 +51,9 @@
     background: var(--n-2);
     color: inherit;
     box-shadow: var(--shadow-pop);
+  }
+  dialog.wide {
+    width: min(720px, calc(100vw - 32px));
   }
   dialog::backdrop {
     background: rgba(5, 7, 8, 0.7);

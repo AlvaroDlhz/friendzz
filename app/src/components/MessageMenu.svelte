@@ -13,6 +13,7 @@
     y,
     emojiOnly = false,
     onreact,
+    onmore,
     onreply,
     oncopy,
     onedit,
@@ -25,6 +26,8 @@
     /** Solo la fila de reacciones (botón de reaccionar). */
     emojiOnly?: boolean;
     onreact: (emoji: string) => void;
+    /** Abrir la lista entera de emojis. */
+    onmore: () => void;
     onreply: () => void;
     oncopy: () => void;
     onedit: () => void;
@@ -110,6 +113,15 @@
         {emoji}
       </button>
     {/each}
+    <button
+      role="menuitem"
+      class="more"
+      onclick={pick(onmore)}
+      title="Más emojis"
+      aria-label="Reaccionar con otro emoji"
+    >
+      <Icon name="plus" size={18} />
+    </button>
   </div>
   {#if !emojiOnly}
     <div class="items">
@@ -181,6 +193,9 @@
   .emojis button:hover,
   .emojis button:focus-visible {
     background: var(--n-3);
+  }
+  .emojis button.more {
+    color: var(--n-6);
   }
   .emojis button.mine {
     background: var(--accent-soft);

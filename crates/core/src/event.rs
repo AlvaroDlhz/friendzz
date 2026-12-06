@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     crypto::{self, Key, PqSigner},
-    files::FileRef,
+    files::{FileRef, PackRef},
+    links::LinkPreview,
 };
 
 pub type Id32 = [u8; 32];
@@ -15,6 +16,16 @@ pub type EpochId = [u8; 16];
 
 /// Canal implícito de una conversación directa.
 pub const DM_CHANNEL: ChannelId = [0; 16];
+pub type BoardItemId = [u8; 16];
+/// El tablero colaborativo, el único artefacto que hay por ahora.
+pub const ARTIFACT_BOARD: &str = "board";
+pub const MAX_ARTIFACT_KIND: usize = 32;
+/// Límites de un cambio en el tablero: elementos, tamaño de cada uno y total.
+pub const MAX_BOARD_ITEMS: usize = 256;
+pub const MAX_BOARD_ITEM_BYTES: usize = 48 * 1024;
+pub const MAX_BOARD_BATCH_BYTES: usize = 160 * 1024;
+/// Tamaño máximo de un aviso efímero del tablero (cursor, trazo a medias).
+pub const MAX_BOARD_LIVE_BYTES: usize = 24 * 1024;
 
 pub const MAX_TEXT_CHARS: usize = 4000;
 pub const MAX_NAME_CHARS: usize = 64;
@@ -94,6 +105,78 @@ pub enum Payload {
         channel: ChannelId,
         name: String,
     },
+    /// Activa un artefacto en un canal (por ahora solo `board`, el tablero).
+    /// En un servidor, solo su dueño.
+    ArtifactAdd {
+        channel: ChannelId,
+        kind: String,
+    },
+    /// Pone o sustituye elementos del tablero de un canal. Cada elemento es
+    /// JSON que solo interpreta la interfaz; si dos personas cambian el
+    /// mismo, queda el cambio más reciente.
+    BoardPut {
+        channel: ChannelId,
+        items: Vec<(BoardItemId, String)>,
+    },
+    /// Quita elementos del tablero de un canal.
+    BoardDel {
+        channel: ChannelId,
+        ids: Vec<BoardItemId>,
+    },
+    /// Vistas previas de los enlaces de un mensaje propio. Las saca quien
+    /// lo envió, para que nadie más tenga que visitar esas páginas.
+    Links {
+        target: Id32,
+        previews: Vec<LinkPreview>,
+    },
+    /// Un sticker: una imagen pequeña que se muestra sin globo, con el pack
+    /// del que sale.
+    Sticker {
+        channel: ChannelId,
+        reply_to: Option<Id32>,
+        file: FileRef,
+        pack: PackRef,
+    },
+    /// Cambia la descripción del servidor (vacía para quitarla); solo su
+    /// dueño.
+    ServerDescribe {
+        text: String,
+    },
+    /// Cambia el nombre de un canal; solo el dueño del servidor.
+    ChannelRename {
+        channel: ChannelId,
+        name: String,
+    },
+    /// Elimina un canal con todo lo que tenía; solo el dueño del servidor.
+    /// Siempre queda al menos un canal de texto.
+    ChannelDelete {
+        channel: ChannelId,
+    },
+    /// Pone los canales en este orden; los que no estén van después. Solo
+    /// el dueño del servidor.
+    ChannelOrder {
+        channels: Vec<ChannelId>,
+    },
+    /// Quien lo firma sale del servidor. Su dueño no puede.
+    MemberLeave,
+    /// Expulsa a un miembro; solo el dueño. Para volver necesita otra
+    /// invitación.
+    MemberRemove {
+        member: Id32,
+    },
+    /// Nombra (`admin`) o cesa a un administrador; solo el dueño. Vale para
+    /// los eventos del miembro posteriores a `seq`, el último que el dueño
+    /// le conocía al firmarlo: así todos coinciden en qué hizo con permiso.
+    MemberRole {
+        member: Id32,
+        admin: bool,
+        seq: u64,
+    },
+    /// Quién puede invitar: cualquier miembro (`open`) o solo el dueño y
+    /// los administradores. Lo cambian estos.
+    InvitePolicy {
+        open: bool,
+    },
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.
@@ -112,6 +195,11 @@ impl Payload {
                 | Payload::Delete { .. }
                 | Payload::React { .. }
                 | Payload::File { .. }
+                | Payload::ArtifactAdd { .. }
+                | Payload::BoardPut { .. }
+                | Payload::BoardDel { .. }
+                | Payload::Links { .. }
+                | Payload::Sticker { .. }
         )
     }
 }
@@ -462,8 +550,34 @@ pub fn valid_name(name: &str) -> bool {
     !n.is_empty() && n == name && name.chars().count() <= MAX_NAME_CHARS
 }
 
+pub const MAX_DESCRIPTION_CHARS: usize = 200;
+/// Canales que caben en la lista que los ordena.
+pub const MAX_CHANNELS: usize = 500;
+
+/// Descripción de un servidor: corta, de una línea; vacía es no tenerla.
+pub fn valid_description(text: &str) -> bool {
+    text.trim() == text
+        && text.chars().count() <= MAX_DESCRIPTION_CHARS
+        && !text.chars().any(|c| c.is_control())
+}
+
 pub fn valid_text(text: &str) -> bool {
     !text.trim().is_empty() && text.chars().count() <= MAX_TEXT_CHARS
+}
+
+pub fn valid_artifact(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind.len() <= MAX_ARTIFACT_KIND
+        && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+}
+
+pub fn valid_board_put(items: &[(BoardItemId, String)]) -> bool {
+    !items.is_empty()
+        && items.len() <= MAX_BOARD_ITEMS
+        && items
+            .iter()
+            .all(|(_, data)| !data.is_empty() && data.len() <= MAX_BOARD_ITEM_BYTES)
+        && items.iter().map(|(_, data)| data.len()).sum::<usize>() <= MAX_BOARD_BATCH_BYTES
 }
 
 pub fn valid_emoji(emoji: &str) -> bool {
