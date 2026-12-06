@@ -48,12 +48,14 @@ export type Dialog =
   | 'server'
   | 'invite'
   | 'channel'
-  | 'profile'
   | 'settings'
   | 'serverSettings';
 
 /** Secciones de los ajustes de un servidor. */
 export type ServerSection = 'general' | 'channels' | 'members' | 'invites' | 'you';
+
+/** Secciones de los ajustes del programa. */
+export type SettingsSection = 'profile' | 'media' | 'privacy' | 'security' | 'about';
 
 const PAGE = 80;
 /** Resultados que trae cada tanda de una búsqueda. */
@@ -105,6 +107,8 @@ class AppState {
   dialog = $state<Dialog>(null);
   /** Sección con la que se abren los ajustes del servidor. */
   serverSection = $state<ServerSection>('general');
+  /** Sección de los ajustes del programa que se abre o está abierta. */
+  settingsSection = $state<SettingsSection>('profile');
   toast = $state<{ text: string; kind: 'ok' | 'error' } | null>(null);
 
   #lastChannel: Record<string, string> = {};

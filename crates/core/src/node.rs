@@ -367,14 +367,20 @@ impl Node {
     // ── Seguridad ───────────────────────────────────────────────────────
 
     pub fn security(&self) -> Result<Security> {
+        // El almacén se toma una sola vez: pedirlo dos veces en la misma
+        // expresión deja el hilo esperándose a sí mismo.
+        let (relay_only, no_previews) = {
+            let store = self.inner.store();
+            (store.flag(RELAY_ONLY)?, store.flag(NO_LINK_PREVIEWS)?)
+        };
         Ok(Security {
             key_store: match self.inner.key_store {
                 Some(KeyStore::Keyring) => "keyring",
                 Some(KeyStore::File) => "file",
                 None => "none",
             },
-            relay_only: self.inner.store().flag(RELAY_ONLY)?,
-            link_previews: !self.inner.store().flag(NO_LINK_PREVIEWS)?,
+            relay_only,
+            link_previews: !no_previews,
             relay_only_active: self.inner.relay_only,
             public_network: self.inner.network == Network::Public,
         })

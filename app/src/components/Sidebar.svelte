@@ -240,7 +240,14 @@
         </div>
       </div>
     {/if}
-    <button class="me" onclick={() => (app.dialog = 'profile')} title="Tu perfil">
+    <button
+      class="me"
+      onclick={() => {
+        app.settingsSection = 'profile';
+        app.dialog = 'settings';
+      }}
+      title="Tu perfil"
+    >
       <Avatar id={app.me?.id ?? ''} name={app.me?.name ?? ''} size={32} status={app.me?.status ?? 'online'} />
       <span class="who">
         <span class="name">{app.me?.name}</span>
