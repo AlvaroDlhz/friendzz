@@ -52,9 +52,27 @@ fn encode<T: Serialize>(prefix: &str, value: &T) -> String {
 }
 
 fn decode<T: DeserializeOwned>(prefix: &str, s: &str) -> Result<T> {
-    let body = s.trim().strip_prefix(prefix).ok_or(Error::BadCode)?;
+    let s = s.trim();
+    let body = s.strip_prefix(prefix).ok_or_else(|| misplaced(s))?;
     let bytes = BASE64URL_NOPAD
         .decode(body.as_bytes())
         .map_err(|_| Error::BadCode)?;
     postcard::from_bytes(&bytes).map_err(|_| Error::BadCode)
+}
+
+/// Un código bueno pegado donde no toca merece decir dónde va.
+fn misplaced(s: &str) -> Error {
+    if s.starts_with(INVITE_PREFIX) {
+        Error::Invalid(
+            "esto es una invitación a un servidor, no el código de una persona; \
+             pégala en «Unirme a un servidor»",
+        )
+    } else if s.starts_with(FRIEND_PREFIX) {
+        Error::Invalid(
+            "esto es el código de una persona, no una invitación a un servidor; \
+             pégalo en «Añadir contacto»",
+        )
+    } else {
+        Error::BadCode
+    }
 }

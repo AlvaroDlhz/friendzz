@@ -524,6 +524,9 @@ async fn invitacion_falsa_y_extranos() {
 
     assert!(matches!(a.add_contact("fzu_basura"), Err(Error::BadCode)));
     assert!(matches!(a.join_server("hola").await, Err(Error::BadCode)));
+    // Un código pegado en el sitio equivocado dice dónde va.
+    assert!(matches!(a.add_contact("fzs_algo"), Err(Error::Invalid(_))));
+    assert!(matches!(a.join_server("fzu_algo").await, Err(Error::Invalid(_))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
