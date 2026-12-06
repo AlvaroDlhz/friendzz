@@ -55,7 +55,7 @@ cd "$work/ffmpeg"
     --enable-shared --disable-static --enable-pic \
     --disable-programs --disable-doc --disable-debug \
     --disable-autodetect --disable-everything --disable-network \
-    --disable-avfilter --disable-swresample --disable-postproc \
+    --disable-avfilter --disable-swresample \
     --enable-avdevice --enable-swscale \
     --enable-indev=v4l2 \
     --enable-decoder=mjpeg,rawvideo \
