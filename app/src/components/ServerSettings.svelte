@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { spell } from '../lib/spell.svelte';
   import { compare, dateFormat, t, tn } from '../lib/i18n.svelte';
   // Ajustes de un servidor, por secciones. Lo general y eliminarlo son
   // cosa de su dueño; canales, miembros e invitaciones, también de los
@@ -6,6 +7,7 @@
   import { untrack } from 'svelte';
   import { call, type Ban, type Channel, type Invite, type Member, type Server } from '../lib/api';
   import { fold } from '../lib/emoji';
+  import { DEFAULT_FILE_LIMIT, FILE_LIMITS, formatSize } from '../lib/files.svelte';
   import { copy } from '../lib/format';
   import { app, message as errorText, type ServerSection } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
@@ -33,6 +35,27 @@
   );
 
   let busy = $state(false);
+
+  /** Lo que ocupan en este equipo los archivos del servidor. */
+  let storage = $state<number | null>(null);
+  $effect(() => {
+    if (section !== 'general' || !server.isOwner) return;
+    void server.fileLimit;
+    call<number>('serverStorage', { server: server.id }).then(
+      (bytes) => (storage = bytes),
+      () => (storage = null),
+    );
+  });
+
+  async function changeFileLimit(e: Event & { currentTarget: HTMLSelectElement }) {
+    const select = e.currentTarget;
+    const bytes = Number(select.value);
+    const ok = await run(
+      () => call('setServerFileLimit', { server: server.id, bytes }),
+      t('Ahora se pueden enviar archivos de hasta {max}.', { max: formatSize(bytes) }),
+    );
+    if (!ok) select.value = String(server.fileLimit);
+  }
 
   /** Hace un cambio, refresca lo que se ve y avisa si falla. */
   async function run(action: () => Promise<unknown>, done?: string): Promise<boolean> {
@@ -425,6 +448,7 @@
               <input
                 id="server-about"
                 class="input"
+                spellcheck={spell.on}
                 bind:value={description}
                 maxlength="200"
                 autocomplete="off"
@@ -439,6 +463,35 @@
               {t('Guardar cambios')}
             </button>
           </form>
+          <div class="file-limit">
+            <div class="field">
+              <label for="server-file-limit">{t('Tamaño máximo de cada archivo')}</label>
+              <select
+                id="server-file-limit"
+                class="input"
+                value={server.fileLimit}
+                onchange={changeFileLimit}
+                disabled={busy}
+              >
+                {#each FILE_LIMITS as bytes (bytes)}
+                  <option value={bytes}>{formatSize(bytes)}</option>
+                {/each}
+              </select>
+              <p class="hint">
+                {t('Vale para lo que se envíe desde ahora; lo ya enviado se queda como está.')}
+                {#if storage}
+                  {t('Los archivos de este servidor ocupan {size} en este equipo.', {
+                    size: formatSize(storage),
+                  })}
+                {/if}
+              </p>
+            </div>
+            {#if server.fileLimit > DEFAULT_FILE_LIMIT}
+              <p class="hint old-clients">
+                {t('Quien no tenga la última versión de friendzz no verá los archivos de más de 100 MB.')}
+              </p>
+            {/if}
+          </div>
         {:else}
           <div class="about">
             <span class="badge">
@@ -455,6 +508,7 @@
           </div>
           <p class="hint">
             {t('Solo quien creó el servidor puede cambiar su nombre, icono y descripción.')}
+            {t('Se pueden enviar archivos de hasta {max}.', { max: formatSize(server.fileLimit) })}
           </p>
         {/if}
       {:else if section === 'channels'}
@@ -1059,6 +1113,22 @@
   }
   form > .btn {
     align-self: flex-end;
+  }
+
+  .file-limit {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+    margin-top: var(--s-5);
+    padding-top: var(--s-5);
+    border-top: 1px solid var(--n-4);
+  }
+  .file-limit select {
+    max-width: 240px;
+  }
+  .old-clients {
+    padding-left: var(--s-3);
+    border-left: 2px solid var(--warning);
   }
 
   .about {

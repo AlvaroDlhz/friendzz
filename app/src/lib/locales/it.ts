@@ -173,7 +173,6 @@ const messages: Messages = {
   'Crear un pack': 'Crea un pacchetto',
   'Crear uno nuevo': 'Creane uno nuovo',
   'Creó el servidor': 'Ha creato il server',
-  'Cualquier archivo, hasta 100 MB': 'Qualsiasi file, fino a 100 MB',
   'Datos en este equipo': 'Dati su questo computer',
   'datos no válidos': 'dati non validi',
   'De qué va este servidor (opcional)': 'Di cosa tratta questo server (facoltativo)',
@@ -281,7 +280,6 @@ const messages: Messages = {
   'Escribe…': 'Scrivi…',
   'Ese archivo está vacío.': 'Questo file è vuoto.',
   'ese archivo no se soltó aquí': 'questo file non è stato rilasciato qui',
-  'Ese archivo ocupa {size}; el máximo es 100 MB.': 'Questo file pesa {size}; il massimo è 100 MB.',
   'Ese archivo supera el máximo de 100 MB.': 'Questo file supera il massimo di 100 MB.',
   'ese cambio del tablero es demasiado grande': 'questa modifica alla lavagna è troppo grande',
   'ese canal ya no existe': 'questo canale non esiste più',
@@ -645,8 +643,6 @@ const messages: Messages = {
   'un sticker tiene que ser una imagen (PNG, WebP, GIF o JPEG) de 2 MB como mucho':
     'uno sticker deve essere un\'immagine (PNG, WebP, GIF o JPEG) di al massimo 2 MB',
   'Unirme al servidor': 'Unisciti al server',
-  'Uno o varios, hasta 100 MB cada uno. Podrás añadir un mensaje antes de enviar.':
-    'Uno o più, fino a 100 MB ciascuno. Potrai aggiungere un messaggio prima di inviarli.',
   'Usados hace poco': 'Usate di recente',
   'Usar esta imagen': 'Usa questa immagine',
   'Usos': 'Utilizzi',
@@ -914,6 +910,33 @@ const messages: Messages = {
     'Il suo computer conserva l\'intero server. Finché è acceso, ricevi ciò che ti sei perso e gli invitati entrano anche se chi li ha invitati non c\'è.',
   'Este servidor no está alojado en ningún equipo: los mensajes llegan cuando coincides conectado con alguien que ya los tenga.':
     'Questo server non è ospitato su nessun computer: i messaggi arrivano quando sei connesso insieme a qualcuno che li ha già.',
+  'Corregir la ortografía': 'Controlla l\'ortografia',
+  'Subraya en rojo lo que parece mal escrito. Con el botón derecho sobre la palabra salen las sugerencias.':
+    'Sottolinea in rosso ciò che sembra scritto male. Con il tasto destro sulla parola compaiono i suggerimenti.',
+  'Idiomas que se corrigen': 'Lingue controllate',
+  'No hay ningún diccionario para corregir. Instala el de tu idioma en el sistema (los paquetes «hunspell») y vuelve a abrir friendzz.':
+    'Non c\'è nessun dizionario per il controllo. Installa quello della tua lingua nel sistema (i pacchetti «hunspell») e riapri friendzz.',
+  'Salen los idiomas que tienen diccionario instalado en este equipo.':
+    'Compaiono le lingue con un dizionario installato su questo computer.',
+  'Corrige en los idiomas que tengas puestos en tu sistema.':
+    'Controlla nelle lingue impostate nel tuo sistema.',
+  'Cualquier archivo, hasta {max}': 'Qualsiasi file, fino a {max}',
+  'Ese archivo ocupa {size}; aquí el máximo es {max}.':
+    'Quel file occupa {size}; qui il massimo è {max}.',
+  'Uno o varios, hasta {max} cada uno. Podrás añadir un mensaje antes de enviar.':
+    'Uno o più, fino a {max} ciascuno. Potrai aggiungere un messaggio prima di inviare.',
+  'Tamaño máximo de cada archivo': 'Dimensione massima di ogni file',
+  'Vale para lo que se envíe desde ahora; lo ya enviado se queda como está.':
+    'Vale per ciò che viene inviato da ora in poi; ciò che è già stato inviato resta com\'è.',
+  'Los archivos de este servidor ocupan {size} en este equipo.':
+    'I file di questo server occupano {size} su questo computer.',
+  'Quien no tenga la última versión de friendzz no verá los archivos de más de 100 MB.':
+    'Chi non ha l\'ultima versione di friendzz non vedrà i file di oltre 100 MB.',
+  'Se pueden enviar archivos de hasta {max}.': 'Si possono inviare file fino a {max}.',
+  'Ahora se pueden enviar archivos de hasta {max}.': 'Ora si possono inviare file fino a {max}.',
+  'el archivo supera los 2 GB': 'il file supera i 2 GB',
+  'el archivo supera el máximo de este servidor': 'il file supera il massimo di questo server',
+  'ese tamaño máximo no vale': 'quella dimensione massima non è valida',
 };
 
 export default messages;

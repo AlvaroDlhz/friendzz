@@ -152,6 +152,8 @@ export interface Server {
   handleClash: boolean;
   /** Quien lo aloja en su equipo, si su dueño lo ha puesto a alojar. */
   host: ServerHost | null;
+  /** Lo más que puede ocupar cada archivo que se envíe, en bytes. */
+  fileLimit: number;
 }
 /** Quien aloja un servidor: su equipo lo guarda entero y lo da a los demás. */
 export interface ServerHost {

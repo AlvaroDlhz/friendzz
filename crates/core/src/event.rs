@@ -249,6 +249,9 @@ pub enum Payload {
     /// el dueño, y hoy solo puede ser el suyo: ese equipo lo guarda entero y
     /// deja entrar a los invitados de cualquier miembro.
     ServerHost { host: Option<Id32> },
+    /// Lo más que puede ocupar cada archivo que se envíe al servidor desde
+    /// ahora. Lo decide el dueño.
+    ServerFileLimit { bytes: u64 },
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.

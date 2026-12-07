@@ -164,6 +164,8 @@ pub struct ServerView {
     pub handle_clash: bool,
     /// El equipo que aloja el servidor, si su dueño lo ha puesto a alojar.
     pub host: Option<HostView>,
+    /// Lo más que puede ocupar cada archivo que se envíe, en bytes.
+    pub file_limit: u64,
     #[serde(skip)]
     pub raw: [u8; 32],
 }

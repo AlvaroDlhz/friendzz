@@ -4,7 +4,10 @@ import { i18n, t } from './i18n.svelte';
 import { invoke } from '@tauri-apps/api/core';
 import { call, inTauri, type FileInfo } from './api';
 
-export const MAX_FILE_BYTES = 100 * 1024 * 1024;
+/** El máximo de una conversación directa, y el de un servidor mientras su dueño no elija otro. */
+export const DEFAULT_FILE_LIMIT = 100 * 1024 * 1024;
+/** Los máximos entre los que elige el dueño de un servidor. */
+export const FILE_LIMITS = [10, 25, 100, 500, 2048].map((mb) => mb * 1024 * 1024);
 /** Bytes que se entregan al nodo en cada llamada. */
 const UPLOAD_CHUNK = 720 * 1024;
 /** Bytes en claro de cada tramo que devuelve `readFile`. */
@@ -54,6 +57,9 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) {
+    return `${(mb / 1024).toLocaleString(i18n.locale, { maximumFractionDigits: 1 })} GB`;
+  }
   const digits = mb < 10 ? 1 : 0;
   return `${mb.toLocaleString(i18n.locale, { minimumFractionDigits: digits, maximumFractionDigits: digits })} MB`;
 }
@@ -147,10 +153,13 @@ interface Thumb {
 }
 
 /** Por qué no se puede enviar un archivo, o `null` si se puede. */
-export function rejection(file: File): string | null {
+export function rejection(file: File, limit = DEFAULT_FILE_LIMIT): string | null {
   if (file.size === 0) return t('Ese archivo está vacío.');
-  if (file.size > MAX_FILE_BYTES) {
-    return t('Ese archivo ocupa {size}; el máximo es 100 MB.', { size: formatSize(file.size) });
+  if (file.size > limit) {
+    return t('Ese archivo ocupa {size}; aquí el máximo es {max}.', {
+      size: formatSize(file.size),
+      max: formatSize(limit),
+    });
   }
   return null;
 }

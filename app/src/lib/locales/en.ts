@@ -172,7 +172,6 @@ const messages: Messages = {
   'Crear un pack': 'Create a pack',
   'Crear uno nuevo': 'Create a new one',
   'Creó el servidor': 'Created the server',
-  'Cualquier archivo, hasta 100 MB': 'Any file, up to 100 MB',
   'Datos en este equipo': 'Data on this computer',
   'datos no válidos': 'invalid data',
   'De qué va este servidor (opcional)': 'What this server is about (optional)',
@@ -276,7 +275,6 @@ const messages: Messages = {
   'Escribe…': 'Type…',
   'Ese archivo está vacío.': 'That file is empty.',
   'ese archivo no se soltó aquí': 'that file wasn\'t dropped here',
-  'Ese archivo ocupa {size}; el máximo es 100 MB.': 'That file is {size}; the maximum is 100 MB.',
   'Ese archivo supera el máximo de 100 MB.': 'That file is over the 100 MB maximum.',
   'ese cambio del tablero es demasiado grande': 'that board change is too large',
   'ese canal ya no existe': 'that channel no longer exists',
@@ -633,8 +631,6 @@ const messages: Messages = {
   'un sticker tiene que ser una imagen (PNG, WebP, GIF o JPEG) de 2 MB como mucho':
     'a sticker has to be an image (PNG, WebP, GIF or JPEG) of 2 MB at most',
   'Unirme al servidor': 'Join the server',
-  'Uno o varios, hasta 100 MB cada uno. Podrás añadir un mensaje antes de enviar.':
-    'One or several, up to 100 MB each. You can add a message before sending.',
   'Usados hace poco': 'Recently used',
   'Usar esta imagen': 'Use this image',
   'Usos': 'Uses',
@@ -899,6 +895,33 @@ const messages: Messages = {
     'Their computer keeps the whole server. While it\'s on, you get what you missed and invitees can join even if the person who invited them is away.',
   'Este servidor no está alojado en ningún equipo: los mensajes llegan cuando coincides conectado con alguien que ya los tenga.':
     'This server isn\'t hosted on any computer: messages arrive when you\'re online at the same time as someone who already has them.',
+  'Corregir la ortografía': 'Check spelling',
+  'Subraya en rojo lo que parece mal escrito. Con el botón derecho sobre la palabra salen las sugerencias.':
+    'Underlines in red what looks misspelled. Right-click the word to see suggestions.',
+  'Idiomas que se corrigen': 'Languages to check',
+  'No hay ningún diccionario para corregir. Instala el de tu idioma en el sistema (los paquetes «hunspell») y vuelve a abrir friendzz.':
+    'There\'s no dictionary to check with. Install the one for your language on your system (the “hunspell” packages) and reopen friendzz.',
+  'Salen los idiomas que tienen diccionario instalado en este equipo.':
+    'Languages with a dictionary installed on this computer are listed.',
+  'Corrige en los idiomas que tengas puestos en tu sistema.':
+    'It checks the languages set up in your system.',
+  'Cualquier archivo, hasta {max}': 'Any file, up to {max}',
+  'Ese archivo ocupa {size}; aquí el máximo es {max}.':
+    'That file is {size}; the maximum here is {max}.',
+  'Uno o varios, hasta {max} cada uno. Podrás añadir un mensaje antes de enviar.':
+    'One or several, up to {max} each. You can add a message before sending.',
+  'Tamaño máximo de cada archivo': 'Maximum size of each file',
+  'Vale para lo que se envíe desde ahora; lo ya enviado se queda como está.':
+    'Applies to what is sent from now on; what was already sent stays as it is.',
+  'Los archivos de este servidor ocupan {size} en este equipo.':
+    'This server\'s files take up {size} on this computer.',
+  'Quien no tenga la última versión de friendzz no verá los archivos de más de 100 MB.':
+    'Anyone without the latest version of friendzz won\'t see files over 100 MB.',
+  'Se pueden enviar archivos de hasta {max}.': 'Files of up to {max} can be sent.',
+  'Ahora se pueden enviar archivos de hasta {max}.': 'Files of up to {max} can now be sent.',
+  'el archivo supera los 2 GB': 'the file is over 2 GB',
+  'el archivo supera el máximo de este servidor': 'the file is over this server\'s maximum',
+  'ese tamaño máximo no vale': 'that maximum size isn\'t valid',
 };
 
 export default messages;

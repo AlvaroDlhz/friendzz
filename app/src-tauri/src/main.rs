@@ -100,6 +100,73 @@ fn show_tray(app: &tauri::AppHandle, labels: &TrayLabels) -> bool {
     .is_ok_and(|built: tauri::Result<()>| built.is_ok())
 }
 
+/// Carpetas donde las distribuciones de Linux dejan los diccionarios.
+#[cfg(target_os = "linux")]
+const DICT_DIRS: [&str; 3] = [
+    "/usr/share/hunspell",
+    "/usr/share/myspell",
+    "/usr/share/myspell/dicts",
+];
+
+/// Si un nombre es el de un diccionario de un idioma, como `es` o `es_MX`.
+#[cfg(target_os = "linux")]
+fn is_dict_name(name: &str) -> bool {
+    let (lang, region) = name.split_once('_').unwrap_or((name, ""));
+    (2..=3).contains(&lang.len())
+        && lang.bytes().all(|b| b.is_ascii_lowercase())
+        && (region.is_empty() || (region.len() == 2 && region.bytes().all(|b| b.is_ascii_uppercase())))
+}
+
+/// Lo que la interfaz necesita saber del corrector ortográfico: si los
+/// idiomas se eligen aquí (Linux) o los pone el sistema, y qué diccionarios
+/// hay instalados.
+#[tauri::command]
+fn spellcheck_info() -> Value {
+    #[cfg(target_os = "linux")]
+    {
+        let mut dicts: Vec<String> = DICT_DIRS
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let stem = path.file_stem()?.to_str()?;
+                (path.extension()?.to_str()? == "dic" && is_dict_name(stem)).then(|| stem.to_string())
+            })
+            .collect();
+        dicts.sort();
+        dicts.dedup();
+        json!({ "picks": true, "dicts": dicts })
+    }
+    #[cfg(not(target_os = "linux"))]
+    json!({ "picks": false, "dicts": [] })
+}
+
+/// Enciende o apaga el corrector y dice qué idiomas corrige. Fuera de
+/// Linux no hace nada: allí manda el sistema y basta con lo que la interfaz
+/// marca en cada cuadro de texto.
+#[tauri::command]
+fn spellcheck_set(app: tauri::AppHandle, on: bool, langs: Vec<String>) {
+    #[cfg(target_os = "linux")]
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.with_webview(move |webview| {
+            use webkit2gtk::{WebContextExt, WebViewExt};
+            let Some(context) = webview.inner().context() else {
+                return;
+            };
+            let langs: Vec<&str> = langs
+                .iter()
+                .map(String::as_str)
+                .filter(|lang| is_dict_name(lang))
+                .collect();
+            context.set_spell_checking_languages(&langs);
+            context.set_spell_checking_enabled(on && !langs.is_empty());
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, on, langs);
+}
+
 /// Archivos que el usuario acaba de soltar sobre la ventana: los únicos que
 /// la interfaz puede pedir que se lean del disco.
 #[derive(Default)]
@@ -532,6 +599,8 @@ fn main() {
             open_link,
             notify,
             keep_running,
+            spellcheck_info,
+            spellcheck_set,
             save_file,
             read_dropped,
             app_version,

@@ -2142,6 +2142,91 @@ async fn conversaciones_dentro_de_un_mensaje() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn el_dueno_decide_el_tamano_maximo_de_los_archivos() {
+    const MB: u64 = 1024 * 1024;
+    let dirs = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+
+    let server = a.create_server("Empresa").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    eventually("Beto entra", || async { b.servers().unwrap().len() == 1 }).await;
+    assert_eq!(a.servers().unwrap()[0].file_limit, 100 * MB);
+
+    let big: Vec<u8> = (0..11 * MB as u32).map(|i| (i * 13 % 251) as u8).collect();
+    let send = |data: &[u8], text: &str| {
+        let upload = b.upload_begin().unwrap();
+        b.upload_append(&upload, data).unwrap();
+        b.send_file(
+            &server,
+            Some(&general),
+            text,
+            None,
+            None,
+            Attachment {
+                upload: &upload,
+                name: "copia.zip",
+                mime: "application/zip",
+                thumb: None,
+                width: 0,
+                height: 0,
+            },
+        )
+    };
+    let seen = |n: &Node| n.messages(&server, Some(&general), None, 10).unwrap().len();
+
+    // Solo el dueño lo cambia, y solo a uno de los tamaños previstos.
+    assert!(b.set_server_file_limit(&server, 10 * MB).is_err());
+    assert!(a.set_server_file_limit(&server, 11 * MB).is_err());
+    a.set_server_file_limit(&server, 10 * MB).unwrap();
+    eventually("Beto ve el máximo nuevo", || async {
+        b.servers().unwrap()[0].file_limit == 10 * MB
+    })
+    .await;
+    assert!(send(&big, "no cabe").is_err());
+    send(&big[..1000], "pequeño").unwrap();
+    eventually("llega el pequeño", || async { seen(&a) == 1 }).await;
+
+    // Al subirlo ya cabe.
+    a.set_server_file_limit(&server, 500 * MB).unwrap();
+    eventually("Beto ve el máximo subido", || async {
+        b.servers().unwrap()[0].file_limit == 500 * MB
+    })
+    .await;
+    send(&big, "ahora sí").unwrap();
+    eventually("llega el grande", || async { seen(&a) == 2 }).await;
+    assert!(b.server_storage(&server).unwrap() > 11 * MB);
+
+    // Bajarlo no toca lo ya enviado, tampoco para quien entra después.
+    a.set_server_file_limit(&server, 10 * MB).unwrap();
+    eventually("Beto ve el máximo bajado", || async {
+        b.servers().unwrap()[0].file_limit == 10 * MB
+    })
+    .await;
+    assert!(send(&big, "otra vez no").is_err());
+    let c = start(&dirs[2], "Caro").await;
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    c.join_server(&invite).await.unwrap();
+    eventually("Caro ve los dos archivos", || async {
+        c.servers().unwrap().len() == 1
+            && c.servers().unwrap()[0].file_limit == 10 * MB
+            && seen(&c) == 2
+    })
+    .await;
+    assert_eq!(seen(&a), 2);
+
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn el_dueno_aloja_el_servidor_en_su_equipo() {
     let dirs = [
         TempDir::new().unwrap(),

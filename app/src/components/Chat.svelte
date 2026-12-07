@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { spell } from '../lib/spell.svelte';
   import { dateFormat, t, tn } from '../lib/i18n.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -54,10 +55,17 @@
   let replyingTo = $state<Message | null>(null);
   let editing = $state<Message | null>(null);
   let deleting = $state<Message | null>(null);
+  /** Lo más que puede ocupar aquí un archivo: lo decide el dueño del servidor. */
+  const fileLimit = $derived(app.server?.fileLimit ?? files.DEFAULT_FILE_LIMIT);
   const ATTACH = $derived<ComposerOption[]>([
     { id: 'image', icon: 'image', label: t('Imagen'), hint: t('Fotos y capturas') },
     { id: 'video', icon: 'video', label: t('Vídeo'), hint: t('Clips y grabaciones') },
-    { id: 'file', icon: 'file', label: t('Archivo'), hint: t('Cualquier archivo, hasta 100 MB') },
+    {
+      id: 'file',
+      icon: 'file',
+      label: t('Archivo'),
+      hint: t('Cualquier archivo, hasta {max}', { max: files.formatSize(fileLimit) }),
+    },
     // Dentro de una conversación no hay encuestas.
     ...(thread
       ? []
@@ -124,6 +132,8 @@
   let menu = $state<{ msg: Message; x: number; y: number; emojiOnly: boolean } | null>(null);
   /** Panel de emojis, stickers y GIFs del cuadro de escribir. */
   let picking = $state<{ x: number; y: number } | null>(null);
+  /** Ancho de la zona de mensajes: sin sitio, la conversación la ocupa entera. */
+  let wrapWidth = $state(0);
   /** Panel de emojis para reaccionar a un mensaje. */
   let reacting = $state<{ msg: Message; x: number; y: number } | null>(null);
   /** Mensaje resaltado un momento tras saltar a él desde una cita. */
@@ -461,7 +471,7 @@
           app.notify(t('Se pueden preparar hasta {max} archivos a la vez.', { max: MAX_STAGED }), 'error');
           break;
         }
-        const problem = files.rejection(file);
+        const problem = files.rejection(file, fileLimit);
         if (problem) {
           app.notify(incoming.length > 1 ? `${file.name}: ${problem}` : problem, 'error');
           continue;
@@ -929,7 +939,7 @@
   <!-- La conversación sigue montada bajo el artefacto para no perder el
        borrador ni por dónde se iba leyendo. -->
   <div class="pane" class:gone={!thread && app.tab !== 'chat'}>
-  <div class="scroll-wrap">
+  <div class="scroll-wrap" class:narrow={wrapWidth > 0 && wrapWidth <= 560} bind:clientWidth={wrapWidth}>
   <div class="scroller" bind:this={scroller} onscroll={onScroll}>
     {#if thread ? app.thread?.loading : app.messagesLoading}
       <div class="state"><span class="spinner"></span></div>
@@ -1280,6 +1290,7 @@
         aria-controls="mention-list"
         aria-autocomplete="list"
         onpaste={onPaste}
+        spellcheck={spell.on}
         rows="1"
         maxlength="4000"
         disabled={!!upload}
@@ -1311,7 +1322,9 @@
       <Icon name="paperclip" size={28} />
       <strong>{t('Suelta el archivo para adjuntarlo')}</strong>
       <span>
-        {t('Uno o varios, hasta 100 MB cada uno. Podrás añadir un mensaje antes de enviar.')}
+        {t('Uno o varios, hasta {max} cada uno. Podrás añadir un mensaje antes de enviar.', {
+          max: files.formatSize(fileLimit),
+        })}
       </span>
     </div>
   {/if}
@@ -1626,7 +1639,6 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    container-type: inline-size;
   }
   /* La conversación de un mensaje: un panel sobre el chat, que sigue debajo. */
   .thread-panel {
@@ -1657,14 +1669,12 @@
     }
   }
   /* Sin sitio para flotar, ocupa toda la zona de mensajes. */
-  @container (max-width: 560px) {
-    .thread-panel {
-      inset: 0;
-      width: auto;
-      height: auto;
-      border: 0;
-      border-radius: 0;
-    }
+  .narrow > .thread-panel {
+    inset: 0;
+    width: auto;
+    height: auto;
+    border: 0;
+    border-radius: 0;
   }
   .chat.inner {
     min-height: 0;
@@ -1986,8 +1996,13 @@
     border-radius: var(--r-sm);
     background: var(--n-1);
     border: 1px solid var(--n-4);
+    /* Escondidos del todo, no solo transparentes: así no se pulsan sin
+       verlos ni queda su dibujo en pantalla al quitar el ratón. */
+    visibility: hidden;
     opacity: 0;
-    transition: opacity var(--fast);
+    transition:
+      opacity var(--fast),
+      visibility var(--fast);
   }
   .mine .tools {
     order: -1;
@@ -1995,6 +2010,7 @@
   .msg:hover .tools,
   .msg:focus-within .tools,
   .msg.active .tools {
+    visibility: visible;
     opacity: 1;
   }
   .tools button {
@@ -2024,9 +2040,11 @@
     height: 28px;
     border-radius: var(--r-sm);
     color: var(--n-6);
+    visibility: hidden;
     opacity: 0;
     transition:
       opacity var(--fast),
+      visibility var(--fast),
       background var(--fast),
       color var(--fast);
   }
@@ -2038,6 +2056,7 @@
   .msg.active .thread-btn,
   .thread-btn.has,
   .thread-btn.open {
+    visibility: visible;
     opacity: 1;
   }
   .thread-btn:hover,

@@ -97,6 +97,7 @@ struct Args {
     input: Option<String>,
     output: Option<String>,
     on: Option<bool>,
+    bytes: Option<u64>,
     device: Option<String>,
     before: Option<u64>,
     limit: Option<u32>,
@@ -234,6 +235,10 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         "silenceMember" => json!(node.silence_member(&need(a.server)?, &need(a.id)?, a.seconds)?),
         "deleteServer" => json!(node.delete_server(&need(a.server)?)?),
         "setServerHosted" => json!(node.set_server_hosted(&need(a.server)?, a.on.unwrap_or(false))?),
+        "setServerFileLimit" => {
+            json!(node.set_server_file_limit(&need(a.server)?, a.bytes.ok_or(Error::Invalid("faltan argumentos"))?)?)
+        }
+        "serverStorage" => json!(node.server_storage(&need(a.server)?)?),
         "sendPoll" => json!(node.send_poll(
             &need(a.chat)?,
             a.channel.as_deref(),

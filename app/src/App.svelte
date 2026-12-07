@@ -15,6 +15,7 @@
   import { updates } from './lib/update.svelte';
   import { inTauri } from './lib/api';
   import { callVideo } from './lib/video.svelte';
+  import { spell } from './lib/spell.svelte';
 
   // El documento dice en qué idioma está, para lectores de pantalla y guiones.
   $effect(() => {
@@ -33,6 +34,9 @@
       tip: t('friendzz sigue en marcha: este equipo aloja un servidor'),
     }).catch(() => {});
   });
+
+  // El corrector sigue a sus ajustes y, sin idiomas elegidos, al de la app.
+  $effect(() => spell.apply());
 
   const hasVideo = $derived(callVideo.peers.length > 0);
   let videoExpanded = $state(false);
@@ -56,6 +60,7 @@
     void app.init();
     callVideo.start();
     void updates.init();
+    void spell.init();
   });
 </script>
 

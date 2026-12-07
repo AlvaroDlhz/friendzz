@@ -30,7 +30,7 @@ use crate::{
         valid_poll_vote, valid_status, valid_text, MAX_MENTIONS, Mention, valid_handle, STATUS_INVISIBLE,
     },
     files::{
-        BLOCK, FileRef, FileStore, MAX_PACK_STICKERS, MAX_STICKER_BYTES, MAX_THUMB_BYTES, PackRef,
+        BLOCK, DEFAULT_FILE_LIMIT, FILE_LIMITS, FileRef, FileStore, MAX_PACK_STICKERS, MAX_STICKER_BYTES, MAX_THUMB_BYTES, PackRef,
         READ_BLOCKS, Upload, WIRE_CHUNK, clean_file_name, pack_list, read_pack_list,
         valid_pack_name,
     },
@@ -1139,6 +1139,33 @@ impl Node {
         Ok(())
     }
 
+    /// Cambia lo más que puede ocupar cada archivo que se envíe a un
+    /// servidor mío. Lo ya enviado se queda como está.
+    pub fn set_server_file_limit(&self, server: &str, bytes: u64) -> Result<()> {
+        let log = parse_id(server)?;
+        if !FILE_LIMITS.contains(&bytes) {
+            return Err(Error::Invalid("ese tamaño máximo no vale"));
+        }
+        {
+            let store = self.inner.store();
+            let info = store.log_info(&log)?.ok_or(Error::NotFound)?;
+            if !info.is_server || info.owner != Some(self.inner.me) {
+                return Err(Error::Forbidden);
+            }
+            if store.file_limit(&log, now_ms())? == bytes {
+                return Ok(());
+            }
+        }
+        self.inner.publish(log, Payload::ServerFileLimit { bytes })?;
+        self.inner.emit(NodeEvent::Changed);
+        Ok(())
+    }
+
+    /// Lo que ocupan en este equipo los archivos de un servidor.
+    pub fn server_storage(&self, server: &str) -> Result<u64> {
+        self.inner.store().server_files_bytes(&parse_id(server)?)
+    }
+
     pub fn create_channel(&self, server: &str, name: &str, voice: bool) -> Result<String> {
         let log = parse_id(server)?;
         let name = name.trim().to_string();
@@ -1968,6 +1995,14 @@ impl Node {
         let reply_to = reply_to.map(parse_id).transpose()?;
         let root = self.thread_of(&log, &channel, thread)?;
         let file = self.take_upload(attachment)?;
+        let limit = self.inner.store().file_limit(&log, now_ms())?;
+        if file.size > limit {
+            self.inner.gc_files()?;
+            if limit == DEFAULT_FILE_LIMIT {
+                return Err(Error::Invalid("el archivo supera los 100 MB"));
+            }
+            return Err(Error::Invalid("el archivo supera el máximo de este servidor"));
+        }
         let sent = self.inner.publish_id(
             log,
             threaded(
@@ -3479,6 +3514,16 @@ impl Inner {
                 name,
                 handle: handle.clone(),
             });
+        }
+        // Con un máximo nuevo puede valer algún archivo que estaba esperando.
+        if let Payload::ServerFileLimit { .. } = &b.payload
+            && applied.effective
+        {
+            let waiting = self.store().apply_pending(&b.log, now_ms())?;
+            let store = self.store();
+            for (id, body) in &waiting {
+                self.notify(&store, &b.log, id, &body.payload)?;
+            }
         }
         if let Payload::ServerDelete = &b.payload
             && applied.effective

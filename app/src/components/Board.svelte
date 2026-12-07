@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import { spell } from '../lib/spell.svelte';
   import { t } from '../lib/i18n.svelte';
   // Tablero infinito del chat abierto. Lo dibujado se guarda en el registro
   // del chat, como los mensajes; los cursores y lo que alguien tiene a medio
@@ -970,7 +971,7 @@
       bind:value={editing.value}
       style:color={editing.color}
       rows="1"
-      spellcheck="false"
+      spellcheck={spell.on}
       placeholder={t('Escribe…')}
       oninput={placeEditor}
       onblur={finishText}

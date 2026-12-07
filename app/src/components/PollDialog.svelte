@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { spell } from '../lib/spell.svelte';
   // Diálogo para crear una encuesta en el chat abierto.
   import { tick } from 'svelte';
   import { t } from '../lib/i18n.svelte';
@@ -53,6 +54,7 @@
       <input
         id="poll-question"
         class="input"
+        spellcheck={spell.on}
         bind:value={question}
         maxlength="300"
         placeholder={t('¿Qué quieres preguntar?')}
@@ -68,6 +70,7 @@
           <li>
             <input
               class="input"
+              spellcheck={spell.on}
               bind:value={options[i]}
               maxlength="100"
               placeholder={t('Opción {n}', { n: i + 1 })}

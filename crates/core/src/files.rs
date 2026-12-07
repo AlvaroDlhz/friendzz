@@ -34,7 +34,19 @@ pub const WIRE_CHUNK: usize = 4 * SEALED_BLOCK;
 /// Bloques que la interfaz lee de cada vez.
 pub const READ_BLOCKS: u64 = 16;
 
-pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+/// Lo más que puede ocupar un archivo, ponga lo que ponga un servidor.
+pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// El máximo de una conversación directa, y el de un servidor mientras su
+/// dueño no elija otro.
+pub const DEFAULT_FILE_LIMIT: u64 = 100 * 1024 * 1024;
+/// Los máximos entre los que elige el dueño de un servidor.
+pub const FILE_LIMITS: [u64; 5] = [
+    10 * 1024 * 1024,
+    25 * 1024 * 1024,
+    DEFAULT_FILE_LIMIT,
+    500 * 1024 * 1024,
+    MAX_FILE_BYTES,
+];
 /// Las imágenes hasta este tamaño se descargan solas.
 pub const AUTO_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_THUMB_BYTES: usize = 32 * 1024;
@@ -228,6 +240,11 @@ impl FileStore {
         self.path(id).is_file()
     }
 
+    /// Lo que ocupa en este equipo un archivo ya completo.
+    pub fn stored_bytes(&self, id: &Id32) -> u64 {
+        fs::metadata(self.path(id)).map_or(0, |m| m.len())
+    }
+
     /// Empieza a cifrar un archivo nuevo.
     pub fn upload(&self) -> Result<Upload> {
         let tmp = self
@@ -365,7 +382,7 @@ pub struct Upload {
 impl Upload {
     pub fn push(&mut self, data: &[u8]) -> Result<()> {
         if self.size + data.len() as u64 > MAX_FILE_BYTES {
-            return Err(Error::Invalid("el archivo supera los 100 MB"));
+            return Err(Error::Invalid("el archivo supera los 2 GB"));
         }
         self.size += data.len() as u64;
         self.buffer.extend_from_slice(data);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { spell } from '../lib/spell.svelte';
   import { LOCALES, i18n, t, tn, type Locale } from '../lib/i18n.svelte';
   // Ajustes del programa, por secciones: lo de uno mismo, los aparatos de
   // voz y vídeo, la privacidad, la seguridad y la versión.
@@ -10,8 +11,7 @@
     type Cameras,
     type Games,
     type OwnStatus,
-    type Security,
-  } from '../lib/api';
+    type Security, inTauri } from '../lib/api';
   import { playingLabel, statusLabel } from '../lib/format';
   import { notices } from '../lib/notices.svelte';
   import { app, message as errorText, type SettingsSection } from '../lib/state.svelte';
@@ -25,6 +25,16 @@
   let { onclose }: { onclose: () => void } = $props();
 
   const PROJECT = 'https://github.com/AlvaroDlhz/friendzz';
+
+  /** El nombre de un idioma, como `es`, en el idioma de la app. */
+  function languageName(lang: string): string {
+    try {
+      const name = new Intl.DisplayNames([i18n.locale], { type: 'language' }).of(lang) ?? lang;
+      return name.charAt(0).toLocaleUpperCase(i18n.locale) + name.slice(1);
+    } catch {
+      return lang;
+    }
+  }
 
   const sections = $derived<{ id: SettingsSection; label: string }[]>([
     { id: 'profile', label: t('Perfil') },
@@ -370,6 +380,7 @@
             <input
               id="my-phrase"
               class="input"
+              spellcheck={spell.on}
               bind:value={phrase}
               maxlength="80"
               placeholder={t('En clase, jugando, de viaje…')}
@@ -410,6 +421,56 @@
             )}
           </p>
         </div>
+        <button
+          class="switch-row"
+          role="switch"
+          aria-checked={spell.on}
+          onclick={() => spell.setOn(!spell.on)}
+        >
+          <span class="switch-text">
+            <span class="switch-title">{t('Corregir la ortografía')}</span>
+            <span class="switch-hint">
+              {t(
+                'Subraya en rojo lo que parece mal escrito. Con el botón derecho sobre la palabra salen las sugerencias.',
+              )}
+            </span>
+          </span>
+          <span class="switch" class:on={spell.on} aria-hidden="true"></span>
+        </button>
+        {#if spell.on && spell.picks}
+          <div class="field">
+            <span class="label" id="spell-langs">{t('Idiomas que se corrigen')}</span>
+            {#if spell.available.length > 0}
+              <div class="langs" role="group" aria-labelledby="spell-langs">
+                {#each spell.available as lang (lang)}
+                  <label class="lang">
+                    <input
+                      type="checkbox"
+                      checked={spell.langs.includes(lang)}
+                      onchange={() => spell.toggle(lang)}
+                    />
+                    {languageName(lang)}
+                  </label>
+                {/each}
+              </div>
+            {/if}
+            {#if spell.missing}
+              <p class="notice">
+                {t(
+                  'No hay ningún diccionario para corregir. Instala el de tu idioma en el sistema (los paquetes «hunspell») y vuelve a abrir friendzz.',
+                )}
+              </p>
+            {:else}
+              <p class="hint">
+                {t('Salen los idiomas que tienen diccionario instalado en este equipo.')}
+              </p>
+            {/if}
+          </div>
+        {:else if spell.on && inTauri}
+          <p class="hint">
+            {t('Corrige en los idiomas que tengas puestos en tu sistema.')}
+          </p>
+        {/if}
       {:else if section === 'media'}
         <div class="field">
           <span class="label">{t('Voz')}</span>
@@ -1150,6 +1211,21 @@
   }
   .try {
     align-self: flex-start;
+  }
+  .langs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2) var(--s-4);
+  }
+  .lang {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    font-size: var(--t-sm);
+    cursor: pointer;
+  }
+  .lang input {
+    accent-color: var(--accent);
   }
   .notice {
     margin: 0;

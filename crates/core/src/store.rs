@@ -22,7 +22,9 @@ use crate::{
         valid_poll_vote, valid_text, MAX_CHANNELS, handle_from_name, handle_suffix, valid_handle,
         valid_mentions,
     },
-    files::{FileRef, FileStore, PackRef, thumb_mime, valid_sticker},
+    files::{
+        DEFAULT_FILE_LIMIT, FILE_LIMITS, FileRef, FileStore, PackRef, thumb_mime, valid_sticker,
+    },
     links::{self, LinkPreview},
     proto::LogClock,
     views::{
@@ -200,6 +202,14 @@ CREATE TABLE IF NOT EXISTS mutes(
     at INTEGER NOT NULL,
     until INTEGER NOT NULL,
     PRIMARY KEY(log, member, at)
+) WITHOUT ROWID;
+-- Cada cambio del tamaño máximo de los archivos de un servidor. Un archivo
+-- se mide con el que valía cuando se envió.
+CREATE TABLE IF NOT EXISTS file_limits(
+    log BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY(log, at)
 ) WITHOUT ROWID;
 -- Mensajes que quitó un moderador. Se recuerdan para no enseñarlos si
 -- llegan después que la orden de quitarlos.
@@ -415,6 +425,9 @@ enum Outcome {
     NoTarget,
     /// Falta algo anterior, como el canal.
     NotReady,
+    /// Su archivo pasa del máximo que el servidor tenía entonces. Espera,
+    /// por si el cambio que lo permite aún no ha llegado.
+    TooBig,
 }
 
 /// Qué hacer con el contenido de un evento que se va a guardar.
@@ -1698,6 +1711,7 @@ impl Store {
                             out.push((id, b));
                         }
                         Outcome::NoTarget if blocked => done = false,
+                        Outcome::TooBig => done = false,
                         _ => {}
                     }
                 }
@@ -1888,6 +1902,28 @@ impl Store {
             params![log],
         )?;
         Ok(())
+    }
+
+    /// Lo más que puede ocupar un archivo que se envíe ahora a `log`.
+    pub fn file_limit(&self, log: &Id32, now: u64) -> Result<u64> {
+        let is_server = self.log_info(log)?.is_some_and(|i| i.is_server);
+        file_limit_at(&self.db, log, is_server, now)
+    }
+
+    /// Lo que ocupan en este equipo los archivos de un servidor.
+    pub fn server_files_bytes(&self, log: &Id32) -> Result<u64> {
+        let Some(files) = &self.files else {
+            return Ok(0);
+        };
+        let mut q = self.db.prepare(
+            "SELECT DISTINCT file_id FROM messages WHERE log = ?1 AND file_id IS NOT NULL",
+        )?;
+        let rows = q.query_map(params![log], |r| r.get::<_, Id32>(0))?;
+        let mut total = 0;
+        for row in rows {
+            total += files.stored_bytes(&row?);
+        }
+        Ok(total)
     }
 
     /// Quién aloja un servidor en su equipo, si alguien.
@@ -2583,6 +2619,7 @@ impl Store {
                 silenced_until: None,
                 handle: String::new(),
                 handle_clash: false,
+                file_limit: DEFAULT_FILE_LIMIT,
                 host: host.map(|host| HostView {
                     id: hex(&host),
                     name: host_name.unwrap_or_default(),
@@ -2596,6 +2633,7 @@ impl Store {
         let mut out: Vec<ServerView> = rows.collect::<rusqlite::Result<_>>()?;
         for server in &mut out {
             (server.silenced, server.silenced_until) = self.silence(&server.raw, me, now)?;
+            server.file_limit = file_limit_at(&self.db, &server.raw, true, now)?;
             if let Some(info) = self.server_handles(&server.raw)?.get(me) {
                 server.handle = info.shown(me);
                 server.handle_clash = info.clash;
@@ -3921,6 +3959,15 @@ fn apply_event(
                     )? > 0;
                 }
             }
+            Payload::ServerFileLimit { bytes } => {
+                if owner && FILE_LIMITS.contains(bytes) {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO file_limits(log, at, bytes) VALUES(?1, ?2, ?3)",
+                        params![b.log, ts as i64, *bytes as i64],
+                    )?;
+                    effective = true;
+                }
+            }
             Payload::ServerHost { host } => {
                 // Solo el dueño, y solo en su propio equipo.
                 if owner && host.is_none_or(|host| host == b.author) {
@@ -4216,6 +4263,22 @@ fn drop_message(tx: &Transaction, id: &Id32) -> Result<()> {
     Ok(())
 }
 
+/// Lo más que podía ocupar un archivo enviado a `log` en el instante `ts`.
+fn file_limit_at(db: &Connection, log: &Id32, is_server: bool, ts: u64) -> Result<u64> {
+    if !is_server {
+        return Ok(DEFAULT_FILE_LIMIT);
+    }
+    let bytes: Option<i64> = db
+        .query_row(
+            "SELECT bytes FROM file_limits WHERE log = ?1 AND at <= ?2
+             ORDER BY at DESC LIMIT 1",
+            params![log, ts as i64],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(bytes.map_or(DEFAULT_FILE_LIMIT, |b| b as u64))
+}
+
 /// Si `member` está silenciado en el instante `ts`, hasta cuándo.
 fn silenced_until(db: &Connection, log: &Id32, member: &Id32, ts: u64) -> Result<Option<u64>> {
     let until: Option<i64> = db
@@ -4254,6 +4317,7 @@ fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
         "mentions",
         "handles",
         "handle_fixes",
+        "file_limits",
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), params![log])?;
     }
@@ -4341,6 +4405,7 @@ fn content_step(
             },
             Outcome::Ignored => ignored,
             Outcome::NotReady => Step::NotReady,
+            Outcome::TooBig => Step::Pending(None),
             // Puede referirse a un mensaje que aún no se pudo descifrar.
             Outcome::NoTarget if has_pending(tx, &b.log)? || has_unknown(tx, &b.log)? => {
                 Step::Pending(None)
@@ -4767,6 +4832,12 @@ fn apply_content(
     };
     if !text_ok {
         return Ok(Outcome::Ignored);
+    }
+    if let Some(file) = file
+        && sticker.is_none()
+        && file.size > file_limit_at(tx, log, is_server, ts)?
+    {
+        return Ok(Outcome::TooBig);
     }
     let raw = file.map(|f| postcard::to_stdvec(f).expect("serializar adjunto"));
     tx.execute(
