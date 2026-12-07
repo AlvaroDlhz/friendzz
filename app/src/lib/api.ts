@@ -284,6 +284,32 @@ export interface ThreadInfo {
   involved: boolean;
 }
 /** Una tarea de la lista de un canal. */
+/** Un artículo de la wiki de un canal. */
+export interface WikiArticle {
+  id: string;
+  title: string;
+  /** El texto entero; vacío en las listas, que llevan `excerpt`. */
+  body: string;
+  /** El comienzo del texto o, al buscar, el trozo donde aparece lo buscado. */
+  excerpt: string;
+  author: string;
+  authorName: string;
+  mine: boolean;
+  created: number;
+  /** Cuándo se escribió el texto actual. */
+  edited: number;
+  status: 'validated' | 'false' | 'unverified';
+  /** Quiénes lo validan y quiénes lo marcan como falso. */
+  up: number;
+  down: number;
+  /** Votos de ventaja que hacen falta para un veredicto. */
+  need: number;
+  /** Lo que dije yo: 1 lo valido, -1 lo marco como falso, 0 nada. */
+  myVote: number;
+  canDelete: boolean;
+  /** La conversación que cuelga de él, si alguien ha escrito. */
+  thread: ThreadInfo | null;
+}
 /** Un evento del calendario de un canal. */
 export interface CalendarEvent {
   id: string;
@@ -425,6 +451,8 @@ export type NodeEvent =
   | { type: 'artifacts'; chat: string; channel: string }
   | { type: 'tasks'; chat: string; channel: string }
   | { type: 'tasksGone'; chat: string }
+  | { type: 'wiki'; chat: string; channel: string }
+  | { type: 'wikiGone'; chat: string }
   | { type: 'calendar'; chat: string }
   | {
       type: 'calendarInvited';

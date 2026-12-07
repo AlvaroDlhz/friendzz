@@ -23,7 +23,7 @@ use crate::{
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
-        ARTIFACT_BOARD, ARTIFACT_CALENDAR, ARTIFACT_TASKS, seal_private, valid_calendar, valid_task, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
+        ARTIFACT_BOARD, ARTIFACT_CALENDAR, ARTIFACT_TASKS, ARTIFACT_WIKI, MAX_WIKI_BODY_CHARS, valid_wiki, seal_private, valid_calendar, valid_task, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS, MAX_BOARD_LIVE_BYTES, MAX_CHANNELS, Payload, SignedEvent, SignedProfile, blob_hash,
         dm_log_id, epoch_id, hex, image_mime, now_ms, parse_status, pq_pin, status_name, unhex,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
@@ -43,7 +43,7 @@ use crate::{
     store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, Ingest, OwnProfile, Store},
     video::{self, Camera, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
-        ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, GameView, GamesView, CamerasView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
+        ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, WikiArticleView, GameView, GamesView, CamerasView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
         MediaCounts,
         MemberView, MessageView, NodeEvent, PersonView, PlayerView, Security, ServerView, StickerPackView, VoiceCurrent,
         VoiceParticipant,
@@ -1471,7 +1471,9 @@ impl Node {
         let root = parse_id(thread)?;
         let store = self.inner.store();
         // De una tarea también cuelga una conversación.
-        if store.task_info(log, &root)?.map(|t| t.channel) == Some(*channel) {
+        if store.task_info(log, &root)?.map(|t| t.channel) == Some(*channel)
+            || store.wiki_info(log, &root)?.map(|w| w.channel) == Some(*channel)
+        {
             return Ok(Some(root));
         }
         if store.message_channel(log, &root)? != Some(*channel) {
@@ -1516,6 +1518,11 @@ impl Node {
             self.inner.emit(NodeEvent::Tasks {
                 chat: chat.to_string(),
                 channel: hex(&task.channel),
+            });
+        } else if let Some(article) = self.inner.store().wiki_info(&log, &root)? {
+            self.inner.emit(NodeEvent::Wiki {
+                chat: chat.to_string(),
+                channel: hex(&article.channel),
             });
         }
         Ok(())
@@ -1836,6 +1843,170 @@ impl Node {
         self.inner.publish(log, Payload::CalendarDelete { id })?;
         self.inner.emit(NodeEvent::Calendar { chat: hex(&log) });
         Ok(())
+    }
+
+    // ── Wiki ────────────────────────────────────────────────────────────
+
+    /// Activa la wiki en un canal de un servidor mío.
+    pub fn add_wiki(&self, chat: &str, channel: Option<&str>) -> Result<()> {
+        let log = parse_id(chat)?;
+        let channel = self.text_channel(&log, channel)?;
+        let info = self.inner.store().log_info(&log)?.ok_or(Error::NotFound)?;
+        if !info.is_server || info.owner != Some(self.inner.me) {
+            return Err(Error::Invalid("solo quien creó el servidor activa la wiki"));
+        }
+        if self
+            .inner
+            .store()
+            .artifacts(&log, &channel)?
+            .iter()
+            .any(|k| k == ARTIFACT_WIKI)
+        {
+            return Ok(());
+        }
+        self.inner.publish(
+            log,
+            Payload::ArtifactAdd {
+                channel,
+                kind: ARTIFACT_WIKI.to_string(),
+            },
+        )
+    }
+
+    /// Los artículos de la wiki de un canal; con `query`, los que la contienen.
+    pub fn wiki(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        query: &str,
+    ) -> Result<Vec<WikiArticleView>> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner
+            .store()
+            .wiki(&log, &channel, &self.inner.me, query)
+    }
+
+    /// Un artículo con su texto entero.
+    pub fn wiki_article(&self, chat: &str, id: &str) -> Result<WikiArticleView> {
+        let (log, id) = (parse_id(chat)?, parse_id(id)?);
+        self.inner
+            .store()
+            .wiki_article(&log, &id, &self.inner.me)?
+            .ok_or(Error::NotFound)
+    }
+
+    /// Título y texto de un artículo, ya limpios, o por qué no valen.
+    fn wiki_text(title: &str, body: &str) -> Result<(String, String)> {
+        let (title, body) = (title.trim().to_string(), body.trim().to_string());
+        if body.chars().count() > MAX_WIKI_BODY_CHARS {
+            return Err(Error::Invalid("el artículo es demasiado largo"));
+        }
+        if !valid_wiki(&title, &body) {
+            return Err(Error::Invalid(
+                "un artículo necesita un título de hasta 120 caracteres y algo de texto",
+            ));
+        }
+        Ok((title, body))
+    }
+
+    /// Publica un artículo en la wiki de un canal. Devuelve su identificador.
+    pub fn wiki_add(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        title: &str,
+        body: &str,
+    ) -> Result<String> {
+        let log = parse_id(chat)?;
+        let (title, body) = Self::wiki_text(title, body)?;
+        let channel = self.text_channel(&log, channel)?;
+        if !self
+            .inner
+            .store()
+            .artifacts(&log, &channel)?
+            .iter()
+            .any(|k| k == ARTIFACT_WIKI)
+        {
+            return Err(Error::NotFound);
+        }
+        let id = self.inner.publish_id(
+            log,
+            Payload::WikiAdd {
+                channel,
+                title,
+                body,
+            },
+        )?;
+        Ok(hex(&id))
+    }
+
+    /// Cambia un artículo mío. Lo que ya se había votado deja de contar.
+    pub fn wiki_edit(&self, chat: &str, id: &str, title: &str, body: &str) -> Result<()> {
+        let (log, target) = (parse_id(chat)?, parse_id(id)?);
+        let (title, body) = Self::wiki_text(title, body)?;
+        let article = self
+            .inner
+            .store()
+            .wiki_info(&log, &target)?
+            .ok_or(Error::NotFound)?;
+        if article.author != self.inner.me {
+            return Err(Error::Invalid("solo quien escribió el artículo puede cambiarlo"));
+        }
+        if article.title == title && article.body == body {
+            return Ok(());
+        }
+        self.inner.publish(
+            log,
+            Payload::WikiEdit {
+                target,
+                title,
+                body,
+            },
+        )
+    }
+
+    /// Valida un artículo ("up"), lo marca como falso ("down") o retira lo
+    /// que dije ("none").
+    pub fn wiki_vote(&self, chat: &str, id: &str, kind: &str) -> Result<()> {
+        let (log, target) = (parse_id(chat)?, parse_id(id)?);
+        let vote = match kind {
+            "up" => 1,
+            "down" => -1,
+            "none" => 0,
+            _ => return Err(Error::Invalid("falta un argumento")),
+        };
+        let article = self
+            .inner
+            .store()
+            .wiki_info(&log, &target)?
+            .ok_or(Error::NotFound)?;
+        if article.author == self.inner.me {
+            return Err(Error::Invalid("no puedes validar tu propio artículo"));
+        }
+        self.inner.publish(
+            log,
+            Payload::WikiVote {
+                target,
+                rev: article.edited,
+                vote,
+            },
+        )
+    }
+
+    /// Quita un artículo mío, o cualquiera si modero el servidor.
+    pub fn wiki_delete(&self, chat: &str, id: &str) -> Result<()> {
+        let (log, target) = (parse_id(chat)?, parse_id(id)?);
+        let allowed = self
+            .inner
+            .store()
+            .wiki_article(&log, &target, &self.inner.me)?
+            .ok_or(Error::NotFound)?
+            .can_delete;
+        if !allowed {
+            return Err(Error::Forbidden);
+        }
+        self.inner.publish(log, Payload::WikiDelete { target })
     }
 
     // ── Tareas ──────────────────────────────────────────────────────────
@@ -4046,6 +4217,11 @@ impl Inner {
                             chat,
                             channel: hex(&task.channel),
                         });
+                    } else if let Some(article) = store.wiki_info(log, root)? {
+                        self.emit(NodeEvent::Wiki {
+                            chat,
+                            channel: hex(&article.channel),
+                        });
                     }
                 }
             }
@@ -4108,6 +4284,20 @@ impl Inner {
             Payload::CalendarPut { .. } | Payload::CalendarDelete { .. } => {
                 self.emit(NodeEvent::Calendar { chat })
             }
+            Payload::WikiAdd { channel, .. } => self.emit(NodeEvent::Wiki {
+                chat,
+                channel: hex(channel),
+            }),
+            Payload::WikiEdit { target, .. } | Payload::WikiVote { target, .. } => {
+                if let Some(article) = store.wiki_info(log, target)? {
+                    self.emit(NodeEvent::Wiki {
+                        chat,
+                        channel: hex(&article.channel),
+                    });
+                }
+            }
+            // El artículo ya no está: la interfaz vuelve a pedir la lista.
+            Payload::WikiDelete { .. } => self.emit(NodeEvent::WikiGone { chat }),
             Payload::Private { .. } => self.notify_calendar(store, log, id)?,
             // La tarea ya no está: la interfaz vuelve a pedir la lista.
             Payload::TaskDelete { .. } => self.emit(NodeEvent::TasksGone { chat }),

@@ -24,6 +24,7 @@ import {
   type Server,
   type Task,
   type CalendarEvent,
+  type WikiArticle,
 } from './api';
 import type { MentionArg } from './mentions';
 
@@ -33,7 +34,7 @@ export type View =
   | { kind: 'server'; server: string; channel: string | null };
 
 /** Qué se ve en un chat: la conversación o uno de sus artefactos. */
-export type Tab = 'chat' | 'board' | 'tasks' | 'calendar' | 'media';
+export type Tab = 'chat' | 'board' | 'tasks' | 'calendar' | 'wiki' | 'media';
 export type MediaKind = 'image' | 'video' | 'file' | 'link';
 export interface MediaCounts {
   images: number;
@@ -118,7 +119,13 @@ class AppState {
     loading: boolean;
     /** Si cuelga de una tarea y no de un mensaje, cuál. */
     task?: Task;
+    /** O si cuelga de un artículo de la wiki. */
+    article?: WikiArticle;
   } | null>(null);
+  /** Los artículos de la wiki del canal abierto, sin su texto entero. */
+  wiki = $state<WikiArticle[]>([]);
+  /** El artículo que se está leyendo, con su texto. */
+  wikiOpen = $state<WikiArticle | null>(null);
   /** Las tareas del canal abierto, si tiene lista. */
   tasks = $state<Task[]>([]);
   /** Los eventos del calendario del canal abierto que puedo ver. */
@@ -474,6 +481,8 @@ class AppState {
     this.artifacts = [];
     this.tasks = [];
     this.calendar = [];
+    this.wiki = [];
+    this.wikiOpen = null;
     this.tab = 'chat';
     this.mediaCounts = { images: 0, videos: 0, files: 0, links: 0 };
     delete this.unread[key];
@@ -507,6 +516,117 @@ class AppState {
     if (last && last !== 'chat' && artifacts.includes(last)) this.tab = last;
     if (artifacts.includes('tasks')) await this.loadTasks();
     if (artifacts.includes('calendar')) await this.loadCalendar();
+    if (artifacts.includes('wiki')) await this.loadWiki();
+  }
+
+  // ── Wiki ────────────────────────────────────────────────────────────
+
+  /** Abre la wiki del canal, activándola antes si no lo estaba. */
+  async openWiki() {
+    const args = this.#chatArgs();
+    if (!args) return;
+    if (!this.artifacts.includes('wiki')) {
+      await call('addWiki', args);
+      await this.#loadArtifacts();
+    }
+    if (this.artifacts.includes('wiki')) this.setTab('wiki');
+  }
+
+  async loadWiki() {
+    const key = this.chatKey;
+    const args = this.#chatArgs();
+    if (!key || !args) return;
+    const list = await call<WikiArticle[]>('wiki', args);
+    if (this.chatKey !== key) return;
+    this.wiki = list;
+    // El artículo abierto sigue al día, o se cierra si lo han quitado.
+    const open = this.wikiOpen;
+    if (!open) return;
+    if (!list.some((w) => w.id === open.id)) {
+      this.wikiOpen = null;
+      if (this.thread?.article) this.thread = null;
+      return;
+    }
+    const fresh = await call<WikiArticle>('wikiArticle', { chat: args.chat, id: open.id });
+    if (this.chatKey !== key || this.wikiOpen?.id !== fresh.id) return;
+    this.wikiOpen = fresh;
+    const thread = this.thread;
+    if (thread?.article?.id === fresh.id) {
+      thread.article = fresh;
+      thread.root = wikiRoot(fresh);
+      if (document.hasFocus()) this.#markThreadRead();
+    }
+  }
+
+  /** Los artículos de la wiki que contienen lo buscado. */
+  async searchWiki(query: string): Promise<WikiArticle[]> {
+    const args = this.#chatArgs();
+    if (!args) return [];
+    return call<WikiArticle[]>('wiki', { ...args, text: query });
+  }
+
+  async openWikiArticle(id: string) {
+    const chat = this.chatId;
+    if (!chat) return;
+    const article = await call<WikiArticle>('wikiArticle', { chat, id });
+    if (this.chatId !== chat) return;
+    if (this.thread?.article && this.thread.article.id !== id) this.thread = null;
+    this.wikiOpen = article;
+  }
+
+  closeWikiArticle() {
+    this.wikiOpen = null;
+    if (this.thread?.article) this.thread = null;
+  }
+
+  /** Publica un artículo y lo deja abierto. */
+  async addWikiArticle(title: string, text: string) {
+    const args = this.#chatArgs();
+    if (!args) return;
+    const id = await call<string>('wikiAdd', { ...args, title, text });
+    await this.loadWiki();
+    await this.openWikiArticle(id);
+  }
+
+  async editWikiArticle(id: string, title: string, text: string) {
+    if (!this.chatId) return;
+    await call('wikiEdit', { chat: this.chatId, id, title, text });
+    await this.loadWiki();
+  }
+
+  /** Valida un artículo, lo marca como falso o retira lo dicho. */
+  async voteWiki(id: string, kind: 'up' | 'down' | 'none') {
+    if (!this.chatId) return;
+    await call('wikiVote', { chat: this.chatId, id, kind });
+    await this.loadWiki();
+  }
+
+  async deleteWikiArticle(id: string) {
+    if (!this.chatId) return;
+    await call('wikiDelete', { chat: this.chatId, id });
+    await this.loadWiki();
+  }
+
+  /** Abre la conversación que cuelga de un artículo de la wiki. */
+  async openWikiThread(article: WikiArticle) {
+    const chat = this.chatId;
+    if (!chat) return;
+    if (this.tab !== 'wiki') this.setTab('wiki');
+    if (this.wikiOpen?.id !== article.id) await this.openWikiArticle(article.id);
+    if (this.thread?.article?.id === article.id) return;
+    this.thread = { root: wikiRoot(article), messages: [], loading: true, article };
+    try {
+      const messages = await call<Message[]>('thread', { chat, id: article.id });
+      if (this.thread?.article?.id !== article.id) return;
+      this.thread.messages = messages;
+      this.threadArrivals++;
+      this.#markThreadRead();
+    } catch (e) {
+      if (this.thread?.article?.id === article.id) this.thread = null;
+      throw e;
+    } finally {
+      if (this.thread?.article?.id === article.id) this.thread.loading = false;
+    }
   }
 
   // ── Calendario ──────────────────────────────────────────────────────
@@ -764,7 +884,10 @@ class AppState {
     // No es de un mensaje: será la de una tarea.
     if (!this.tasks.some((k) => k.id === id)) await this.loadTasks();
     const task = this.tasks.find((k) => k.id === id);
-    if (task) await this.openTaskThread(task);
+    if (task) return this.openTaskThread(task);
+    // Ni de una tarea: de un artículo de la wiki.
+    const article = this.wiki.find((w) => w.id === id);
+    if (article) await this.openWikiThread(article);
   }
 
   closeThread() {
@@ -1072,6 +1195,16 @@ class AppState {
           this.loadTasks().catch((e) => this.notify(message(e), 'error'));
         }
         break;
+      case 'wiki':
+        if (this.#isOpen(event.chat, event.channel)) {
+          this.loadWiki().catch((e) => this.notify(message(e), 'error'));
+        }
+        break;
+      case 'wikiGone':
+        if (event.chat === this.chatId && this.artifacts.includes('wiki')) {
+          this.loadWiki().catch((e) => this.notify(message(e), 'error'));
+        }
+        break;
       case 'calendar':
         if (event.chat === this.chatId && this.artifacts.includes('calendar')) {
           this.loadCalendar().catch((e) => this.notify(message(e), 'error'));
@@ -1182,6 +1315,29 @@ function taskRoot(task: Task): Message {
     mentionsMe: false,
     threadRoot: null,
     thread: task.thread,
+  };
+}
+
+/** Un artículo hecho pasar por el mensaje del que cuelga su conversación. */
+function wikiRoot(article: WikiArticle): Message {
+  return {
+    id: article.id,
+    author: article.author,
+    authorName: article.authorName,
+    ts: article.created,
+    text: article.title,
+    mine: article.mine,
+    edited: false,
+    replyTo: null,
+    reactions: [],
+    file: null,
+    sticker: null,
+    links: [],
+    poll: null,
+    mentions: [],
+    mentionsMe: false,
+    threadRoot: null,
+    thread: article.thread,
   };
 }
 

@@ -29,6 +29,13 @@ pub const MAX_CALENDAR_NOTE_CHARS: usize = 2000;
 pub const MAX_CALENDAR_AUDIENCE: usize = 256;
 /// Colores entre los que se elige el de un evento.
 pub const CALENDAR_COLORS: u8 = 8;
+/// Artefacto «wiki»: artículos que escriben los miembros y validan entre todos.
+pub const ARTIFACT_WIKI: &str = "wiki";
+pub const MAX_WIKI_TITLE_CHARS: usize = 120;
+pub const MAX_WIKI_BODY_CHARS: usize = 20_000;
+/// Con cuántas validaciones de ventaja basta siempre, por grande que sea el
+/// servidor.
+pub const WIKI_VOTES_CAP: u32 = 10;
 pub const MAX_TASK_TITLE_CHARS: usize = 200;
 pub const MAX_TASK_NOTE_CHARS: usize = 2000;
 pub const MAX_ARTIFACT_KIND: usize = 32;
@@ -311,6 +318,28 @@ pub enum Payload {
     /// (`secret` la identifica) que solo ellas reciben, por el canal cifrado
     /// entre equipos. Los demás miembros lo guardan sin poder leerlo.
     Private { secret: EpochId, data: Vec<u8> },
+    /// Un artículo nuevo en la wiki de un canal; cualquier miembro. El
+    /// identificador del evento es el del artículo, y de él cuelga su
+    /// conversación, como de un mensaje.
+    WikiAdd {
+        channel: ChannelId,
+        title: String,
+        body: String,
+    },
+    /// Cambia el texto de un artículo; quien lo escribió. Los votos que
+    /// tenía dejan de contar: eran para el texto anterior.
+    WikiEdit {
+        target: Id32,
+        title: String,
+        body: String,
+    },
+    /// Lo que opina un miembro de un artículo: 1 lo valida, -1 lo marca como
+    /// falso y 0 retira lo dicho. `rev` es la hora del texto que leyó: solo
+    /// cuenta mientras el artículo siga siendo ese.
+    WikiVote { target: Id32, rev: u64, vote: i8 },
+    /// Quita un artículo y su conversación: quien lo escribió, el dueño del
+    /// servidor o un administrador.
+    WikiDelete { target: Id32 },
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.
@@ -348,6 +377,10 @@ impl Payload {
                 | Payload::CalendarPut { .. }
                 | Payload::CalendarDelete { .. }
                 | Payload::Private { .. }
+                | Payload::WikiAdd { .. }
+                | Payload::WikiEdit { .. }
+                | Payload::WikiVote { .. }
+                | Payload::WikiDelete { .. }
         )
     }
 
@@ -845,6 +878,25 @@ pub fn valid_task(title: &str, note: &str) -> bool {
         && !title.chars().any(|c| c.is_control())
         && note.trim() == note
         && note.chars().count() <= MAX_TASK_NOTE_CHARS
+}
+
+/// Un artículo de la wiki: título en una línea y un texto que no esté vacío.
+pub fn valid_wiki(title: &str, body: &str) -> bool {
+    !title.trim().is_empty()
+        && title.trim() == title
+        && title.chars().count() <= MAX_WIKI_TITLE_CHARS
+        && !title.chars().any(|c| c.is_control())
+        && !body.is_empty()
+        && body.trim() == body
+        && body.chars().count() <= MAX_WIKI_BODY_CHARS
+}
+
+/// Cuántos votos de ventaja hacen falta para validar un artículo (o para
+/// darlo por falso) en un servidor de `members` personas: más de la mitad de
+/// quienes pueden votar, que son todos menos quien lo escribió, hasta un tope.
+pub fn wiki_votes_needed(members: u32) -> u32 {
+    let voters = members.saturating_sub(1).max(1);
+    (voters / 2 + 1).min(WIKI_VOTES_CAP)
 }
 
 /// Un evento del calendario: título en una línea, nota opcional, que no

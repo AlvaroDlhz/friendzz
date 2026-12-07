@@ -454,6 +454,27 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             &a.members.unwrap_or_default(),
         )?),
         "calendarDelete" => json!(node.calendar_delete(&need(a.chat)?, &need(a.id)?)?),
+        "addWiki" => json!(node.add_wiki(&need(a.chat)?, a.channel.as_deref())?),
+        "wiki" => json!(node.wiki(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            a.text.as_deref().unwrap_or(""),
+        )?),
+        "wikiArticle" => json!(node.wiki_article(&need(a.chat)?, &need(a.id)?)?),
+        "wikiAdd" => json!(node.wiki_add(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            &need(a.title)?,
+            &need(a.text)?,
+        )?),
+        "wikiEdit" => json!(node.wiki_edit(
+            &need(a.chat)?,
+            &need(a.id)?,
+            &need(a.title)?,
+            &need(a.text)?,
+        )?),
+        "wikiVote" => json!(node.wiki_vote(&need(a.chat)?, &need(a.id)?, &need(a.kind)?)?),
+        "wikiDelete" => json!(node.wiki_delete(&need(a.chat)?, &need(a.id)?)?),
         "addTasks" => json!(node.add_tasks(&need(a.chat)?, a.channel.as_deref())?),
         "tasks" => json!(node.tasks(&need(a.chat)?, a.channel.as_deref())?),
         "taskAdd" => json!(node.task_add(

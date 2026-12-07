@@ -1059,6 +1059,72 @@ const messages: Messages = {
     'nur wer den Server erstellt hat, verwaltet den Kalender',
   'un evento necesita un título de hasta 120 caracteres y no puede acabar antes de empezar':
     'ein Termin braucht einen Titel mit höchstens 120 Zeichen und darf nicht vor seinem Beginn enden',
+  'Wiki': 'Wiki',
+  'Abrir la wiki de este canal': 'Das Wiki dieses Kanals öffnen',
+  'Artículos que escriben y validan entre todos':
+    'Artikel, die alle gemeinsam schreiben und bestätigen',
+  'Artículo': 'Artikel',
+  'Escrito por ti': 'Von dir geschrieben',
+  'De {name}': 'Von {name}',
+  'Validado': 'Bestätigt',
+  'Sin validar': 'Nicht bestätigt',
+  'Marcado como falso': 'Als falsch markiert',
+  'Abrir «{title}»': '„{title}“ öffnen',
+  'Aún no existe. Pulsa para escribirlo.': 'Den gibt es noch nicht. Klicke, um ihn zu schreiben.',
+  'Cómo ver el artículo': 'Ansicht des Artikels',
+  'Escribir': 'Schreiben',
+  'Vista previa': 'Vorschau',
+  'Título del artículo': 'Titel des Artikels',
+  'Aún no has escrito nada.': 'Du hast noch nichts geschrieben.',
+  'Texto del artículo': 'Text des Artikels',
+  'Escribe aquí lo que sabes…': 'Schreib hier, was du weißt …',
+  'Formato': 'Formatierung',
+  'negrita': 'fett',
+  'cursiva': 'kursiv',
+  'lista': 'Liste',
+  'Otro artículo': 'Anderer Artikel',
+  'El artículo es demasiado largo: sobran {n} caracteres.':
+    'Der Artikel ist zu lang: {n} Zeichen zu viel.',
+  'Al guardar, el artículo vuelve a estar sin validar: los votos eran para el texto anterior.':
+    'Beim Speichern gilt der Artikel wieder als nicht bestätigt: Die Stimmen galten dem vorherigen Text.',
+  'Publicar artículo': 'Artikel veröffentlichen',
+  'Todos los artículos': 'Alle Artikel',
+  'Cambiado el {date}': 'Geändert am {date}',
+  'La mayoría lo da por bueno.': 'Die Mehrheit hält ihn für richtig.',
+  'La mayoría cree que no es correcto. Léelo con cuidado.':
+    'Die Mehrheit hält ihn für nicht richtig. Lies ihn mit Vorsicht.',
+  'Es tuyo: lo validan los demás.': 'Er ist von dir: Bestätigen müssen ihn die anderen.',
+  'Lo validas': 'Du bestätigst ihn',
+  'Validar': 'Bestätigen',
+  'Lo marcas como falso': 'Du markierst ihn als falsch',
+  'Marcar como falso': 'Als falsch markieren',
+  'Buscar en la wiki': 'Im Wiki suchen',
+  'Nuevo artículo': 'Neuer Artikel',
+  'Qué artículos ver': 'Welche Artikel angezeigt werden',
+  'Todos': 'Alle',
+  'Validados': 'Bestätigt',
+  'Falsos': 'Falsch',
+  'Nada coincide con «{query}»': 'Nichts passt zu „{query}“',
+  'Prueba con otras palabras, o escribe tú ese artículo.':
+    'Versuch es mit anderen Wörtern oder schreib den Artikel selbst.',
+  'No hay artículos así': 'Keine solchen Artikel',
+  'Elige otro filtro para ver los demás.': 'Wähle einen anderen Filter, um die übrigen zu sehen.',
+  'Aún no hay artículos': 'Noch keine Artikel',
+  'Escribe el primero. Aparecerá sin validar hasta que la mayoría lo dé por bueno.':
+    'Schreib den ersten. Er erscheint als nicht bestätigt, bis die Mehrheit ihn für richtig hält.',
+  '¿Quitar este artículo?': 'Diesen Artikel entfernen?',
+  'Quitar artículo': 'Artikel entfernen',
+  'Todavía no lo ha revisado suficiente gente. Faltan {n} validaciones más.': { one: 'Noch haben ihn nicht genug Leute geprüft. Es fehlt {n} weitere Bestätigung.', other: 'Noch haben ihn nicht genug Leute geprüft. Es fehlen {n} weitere Bestätigungen.' },
+  '{n} personas lo validan': { one: '{n} Person bestätigt ihn', other: '{n} Personen bestätigen ihn' },
+  '{n} lo marcan como falso': { one: '{n} markiert ihn als falsch', other: '{n} markieren ihn als falsch' },
+  'solo quien creó el servidor activa la wiki':
+    'nur wer den Server erstellt hat, kann das Wiki aktivieren',
+  'el artículo es demasiado largo': 'der Artikel ist zu lang',
+  'un artículo necesita un título de hasta 120 caracteres y algo de texto':
+    'ein Artikel braucht einen Titel mit höchstens 120 Zeichen und etwas Text',
+  'solo quien escribió el artículo puede cambiarlo':
+    'nur wer den Artikel geschrieben hat, kann ihn ändern',
+  'no puedes validar tu propio artículo': 'du kannst deinen eigenen Artikel nicht bestätigen',
 };
 
 export default messages;

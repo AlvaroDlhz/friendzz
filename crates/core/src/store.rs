@@ -20,7 +20,7 @@ use crate::{
         hex, open_payload, pq_sign_event, seal_payload, server_log_id, status_name, valid_artifact,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
         valid_poll_vote, valid_text, MAX_CHANNELS, handle_from_name, handle_suffix, valid_handle,
-        valid_mentions, valid_task, now_ms, open_private, valid_calendar,
+        valid_mentions, valid_task, valid_wiki, wiki_votes_needed, now_ms, open_private, valid_calendar,
     },
     files::{
         DEFAULT_FILE_LIMIT, FILE_LIMITS, FileRef, FileStore, PackRef, thumb_mime, valid_sticker,
@@ -28,7 +28,7 @@ use crate::{
     links::{self, LinkPreview},
     proto::LogClock,
     views::{
-        BoardItemView, CalendarEventView, CalendarPersonView, TaskView, ChannelView, ContactView, FileView, InboxView, LinkItem, LinkView,
+        BoardItemView, CalendarEventView, CalendarPersonView, TaskView, WikiArticleView, ChannelView, ContactView, FileView, InboxView, LinkItem, LinkView,
         MediaCounts, PreviewView,
         BanView, GifView, MemberView, MessageView, PollOptionView, PollView, ReactionView, ReplyView,
         ServerView, StickerPackView,
@@ -334,6 +334,31 @@ CREATE TABLE IF NOT EXISTS task_marks(
     ts INTEGER NOT NULL,
     PRIMARY KEY(task, author)
 ) WITHOUT ROWID;
+-- Artículos de la wiki de cada canal. `edited` es la hora del texto actual:
+-- distingue una redacción de la siguiente.
+CREATE TABLE IF NOT EXISTS wiki(
+    id BLOB PRIMARY KEY,
+    log BLOB NOT NULL,
+    channel BLOB NOT NULL,
+    author BLOB NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    edited INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS wiki_place ON wiki(log, channel);
+-- Lo último que opinó cada uno de un artículo (1 lo valida, -1 lo marca
+-- como falso) y de qué redacción lo dijo. Se guarda aunque el artículo aún
+-- no haya llegado.
+CREATE TABLE IF NOT EXISTS wiki_votes(
+    log BLOB NOT NULL,
+    article BLOB NOT NULL,
+    author BLOB NOT NULL,
+    rev INTEGER NOT NULL,
+    vote INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    PRIMARY KEY(article, author)
+) WITHOUT ROWID;
 -- Eventos del calendario de cada canal. `secret` es la clave con la que
 -- llegó, si es solo para unas personas; `first`, el evento que lo creó.
 CREATE TABLE IF NOT EXISTS calendar(
@@ -506,6 +531,16 @@ pub struct TaskInfo {
     pub done: bool,
     /// Quién dijo lo último de si está hecha.
     pub marked_by: Option<Id32>,
+}
+
+/// Un artículo de la wiki, para decidir qué se puede hacer con él.
+pub struct WikiInfo {
+    pub channel: ChannelId,
+    pub author: Id32,
+    pub title: String,
+    pub body: String,
+    /// La hora del texto actual: a esa redacción se refieren los votos.
+    pub edited: u64,
 }
 
 /// Resultado de aplicar un evento de mensajería.
@@ -2635,6 +2670,7 @@ impl Store {
                                   AND (t.id = m.thread OR t.thread = m.thread))
                         OR EXISTS(SELECT 1 FROM tasks k WHERE k.id = m.thread
                                   AND (k.author = ?1 OR k.assignee = ?1))
+                        OR EXISTS(SELECT 1 FROM wiki w WHERE w.id = m.thread AND w.author = ?1)
                         OR EXISTS(SELECT 1 FROM mentions x WHERE x.message = m.id
                                   AND (x.who = ?1 OR x.who = X'')))
                    AND (l.kind = ?2 OR (m.ts > l.created AND EXISTS(
@@ -3507,6 +3543,115 @@ impl Store {
         Ok(Some(info))
     }
 
+    /// Los artículos de la wiki de un canal, por título. Con `query`, solo
+    /// los que contienen todas sus palabras, primero los que las llevan en
+    /// el título. Sin el texto entero: cada uno trae un extracto.
+    pub fn wiki(
+        &self,
+        log: &Id32,
+        channel: &ChannelId,
+        me: &Id32,
+        query: &str,
+    ) -> Result<Vec<WikiArticleView>> {
+        let ids: Vec<Id32> = {
+            let mut q = self
+                .db
+                .prepare("SELECT id FROM wiki WHERE log = ?1 AND channel = ?2")?;
+            q.query_map(params![log, channel], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let terms: Vec<String> = fold(query).split_whitespace().map(String::from).collect();
+        let mut found: Vec<(bool, String, WikiArticleView)> = Vec::new();
+        for id in ids {
+            let Some(mut view) = self.wiki_article(log, &id, me)? else {
+                continue;
+            };
+            let (title, body) = (fold(&view.title), fold(&view.body));
+            if !terms.iter().all(|t| title.contains(t) || body.contains(t)) {
+                continue;
+            }
+            let in_title = !terms.is_empty() && terms.iter().all(|t| title.contains(t));
+            view.excerpt = wiki_excerpt(&view.body, terms.first().map(String::as_str));
+            view.body = String::new();
+            found.push((!in_title, title, view));
+        }
+        found.sort_by(|a, b| (a.0, &a.1, &a.2.id).cmp(&(b.0, &b.1, &b.2.id)));
+        Ok(found.into_iter().map(|(_, _, view)| view).collect())
+    }
+
+    /// Un artículo de la wiki con su texto entero y cómo va su validación.
+    pub fn wiki_article(&self, log: &Id32, id: &Id32, me: &Id32) -> Result<Option<WikiArticleView>> {
+        let Some(info) = self.wiki_info(log, id)? else {
+            return Ok(None);
+        };
+        let created: i64 =
+            self.db
+                .query_row("SELECT ts FROM wiki WHERE id = ?1", params![id], |r| r.get(0))?;
+        // Cuentan los votos de quienes siguen en el servidor, dados a esta
+        // redacción; el de quien lo escribió, no.
+        let (up, down, my_vote): (u32, u32, i8) = self.db.query_row(
+            "SELECT COALESCE(SUM(v.vote = 1), 0), COALESCE(SUM(v.vote = -1), 0),
+                    COALESCE(SUM(CASE WHEN v.author = ?5 THEN v.vote ELSE 0 END), 0)
+             FROM wiki_votes v
+             WHERE v.article = ?1 AND v.log = ?2 AND v.rev = ?3 AND v.author != ?4
+               AND EXISTS(SELECT 1 FROM members m WHERE m.log = v.log AND m.member = v.author)",
+            params![id, log, info.edited as i64, info.author, me],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let members: u32 = self.db.query_row(
+            "SELECT COUNT(*) FROM members WHERE log = ?1",
+            params![log],
+            |r| r.get(0),
+        )?;
+        let need = wiki_votes_needed(members);
+        let status = if up >= down + need {
+            "validated"
+        } else if down >= up + need {
+            "false"
+        } else {
+            "unverified"
+        };
+        let owner = self.log_info(log)?.and_then(|i| i.owner);
+        Ok(Some(WikiArticleView {
+            thread: self.thread_view(log, &info.channel, id, me)?,
+            id: hex(id),
+            excerpt: String::new(),
+            author_name: self.peer_name(&info.author)?,
+            mine: &info.author == me,
+            can_delete: &info.author == me || owner.as_ref() == Some(me) || self.is_admin(log, me)?,
+            author: hex(&info.author),
+            title: info.title,
+            body: info.body,
+            created: created as u64,
+            edited: info.edited,
+            status: status.to_string(),
+            up,
+            down,
+            need,
+            my_vote,
+        }))
+    }
+
+    /// Lo que hace falta saber de un artículo para actuar sobre él.
+    pub fn wiki_info(&self, log: &Id32, id: &Id32) -> Result<Option<WikiInfo>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT channel, author, title, body, edited FROM wiki WHERE log = ?1 AND id = ?2",
+                params![log, id],
+                |r| {
+                    Ok(WikiInfo {
+                        channel: r.get(0)?,
+                        author: r.get(1)?,
+                        title: r.get(2)?,
+                        body: r.get(3)?,
+                        edited: r.get::<_, i64>(4)? as u64,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// Las tareas de la lista de un canal, por orden de creación.
     pub fn tasks(&self, log: &Id32, channel: &ChannelId, me: &Id32) -> Result<Vec<TaskView>> {
         let rows: Vec<(Id32, String, String, Id32, Id32, Option<String>, i64)> = {
@@ -3669,6 +3814,7 @@ impl Store {
                         + EXISTS(SELECT 1 FROM messages o WHERE o.id = ?3 AND o.author = ?4)
                         + EXISTS(SELECT 1 FROM tasks k WHERE k.id = ?3
                                  AND (k.author = ?4 OR k.assignee = ?4))
+                        + EXISTS(SELECT 1 FROM wiki w WHERE w.id = ?3 AND w.author = ?4)
              FROM messages m JOIN events e ON e.id = m.id
              WHERE m.thread = ?3 AND m.log = ?1 AND m.channel = ?2",
         )?;
@@ -3689,7 +3835,8 @@ impl Store {
             "{MESSAGE_SELECT} WHERE m.log = ?1 AND m.thread = ?2
              AND m.channel = COALESCE(
                  (SELECT channel FROM messages WHERE id = ?2 AND thread IS NULL),
-                 (SELECT channel FROM tasks WHERE id = ?2))
+                 (SELECT channel FROM tasks WHERE id = ?2),
+                 (SELECT channel FROM wiki WHERE id = ?2))
              ORDER BY m.ts, m.id"
         ))?;
         let rows = q.query_map(params![log, root], message_row)?;
@@ -4112,6 +4259,60 @@ fn message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
         thread: r.get(12)?,
         channel: r.get(13)?,
     })
+}
+
+/// Un trozo corto de un artículo para las listas: donde aparece `term` (ya
+/// en minúsculas y sin acentos) o, si no, el comienzo. Sin marcas de formato.
+fn wiki_excerpt(body: &str, term: Option<&str>) -> String {
+    const LEN: usize = 180;
+    // Cada línea sin lo que la hace título, cita o elemento de una lista.
+    let plain: Vec<char> = body
+        .lines()
+        .map(|line| {
+            let line = line.trim().trim_start_matches(['#', '>', '-', '*', '•']);
+            let numbered = line.trim_start_matches(|c: char| c.is_ascii_digit());
+            let line = match numbered.strip_prefix(['.', ')']) {
+                Some(rest) if numbered.len() < line.len() => rest,
+                _ => line,
+            };
+            line.replace(['*', '`', '[', ']'], "")
+        })
+        .flat_map(|line| line.split_whitespace().map(String::from).collect::<Vec<_>>())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .collect();
+    // Dónde empieza cada letra original en el texto ya plegado.
+    let mut folded = String::new();
+    let mut starts = Vec::with_capacity(plain.len());
+    for c in &plain {
+        starts.push(folded.len());
+        folded.push_str(&fold(&c.to_string()));
+    }
+    let hit = term
+        .filter(|t| !t.is_empty())
+        .and_then(|t| folded.find(t))
+        .map(|at| starts.partition_point(|s| *s <= at).saturating_sub(1))
+        .unwrap_or(0);
+    let from = hit.saturating_sub(LEN / 3);
+    // Mejor empezar en una palabra entera.
+    let from = if from == 0 {
+        0
+    } else {
+        plain[from..hit]
+            .iter()
+            .position(|c| *c == ' ')
+            .map_or(from, |i| from + i + 1)
+    };
+    let to = (from + LEN).min(plain.len());
+    let mut out: String = plain[from..to].iter().collect();
+    if from > 0 {
+        out.insert(0, '…');
+    }
+    if to < plain.len() {
+        out.push('…');
+    }
+    out.trim().to_string()
 }
 
 /// Texto en minúsculas y sin acentos, para comparar al buscar.
@@ -4646,7 +4847,12 @@ fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<b
              (SELECT id FROM messages WHERE log = ?1 AND channel = ?2)",
         params![log, channel],
     )?;
-    for table in ["messages", "links", "artifacts", "board", "calendar"] {
+    tx.execute(
+        "DELETE FROM wiki_votes WHERE article IN
+             (SELECT id FROM wiki WHERE log = ?1 AND channel = ?2)",
+        params![log, channel],
+    )?;
+    for table in ["messages", "links", "artifacts", "board", "calendar", "wiki"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE log = ?1 AND channel = ?2"),
             params![log, channel],
@@ -4862,6 +5068,8 @@ fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
         "private_waiting",
         "tasks",
         "task_marks",
+        "wiki",
+        "wiki_votes",
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), params![log])?;
     }
@@ -5378,6 +5586,80 @@ fn apply_content(
                 params![target, log, author],
             )?;
             return Ok(done(n));
+        }
+        Payload::WikiAdd {
+            channel,
+            title,
+            body,
+        } => {
+            // Las wikis son de los servidores; escribe cualquier miembro.
+            if !is_server || !valid_wiki(title, body) {
+                return Ok(Outcome::Ignored);
+            }
+            if let Some(early) = board_channel(tx, log, channel, is_server)? {
+                return Ok(early);
+            }
+            let n = tx.execute(
+                "INSERT OR IGNORE INTO wiki(id, log, channel, author, title, body, ts, edited)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![id, log, channel, author, title, body, ts as i64],
+            )?;
+            return Ok(done(n));
+        }
+        Payload::WikiEdit {
+            target,
+            title,
+            body,
+        } => {
+            if !valid_wiki(title, body) {
+                return Ok(Outcome::Ignored);
+            }
+            let n = tx.execute(
+                "UPDATE wiki SET title = ?1, body = ?2, edited = ?3
+                 WHERE id = ?4 AND log = ?5 AND author = ?6 AND edited < ?3",
+                params![title, body, ts as i64, target, log, author],
+            )?;
+            return Ok(done(n));
+        }
+        Payload::WikiVote { target, rev, vote } => {
+            if !is_server || !(-1..=1).contains(vote) {
+                return Ok(Outcome::Ignored);
+            }
+            let n = tx.execute(
+                "INSERT INTO wiki_votes(log, article, author, rev, vote, ts)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(article, author) DO UPDATE
+                 SET rev = excluded.rev, vote = excluded.vote, ts = excluded.ts
+                 WHERE excluded.ts >= wiki_votes.ts AND wiki_votes.log = excluded.log",
+                params![log, target, author, *rev as i64, vote, ts as i64],
+            )?;
+            return Ok(done(n));
+        }
+        Payload::WikiDelete { target } => {
+            let writer: Option<Id32> = tx
+                .query_row(
+                    "SELECT author FROM wiki WHERE id = ?1 AND log = ?2",
+                    params![target, log],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(writer) = writer else {
+                return Ok(Outcome::NoTarget);
+            };
+            let owner: Option<Id32> = tx
+                .query_row("SELECT owner FROM logs WHERE id = ?1", params![log], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .flatten();
+            if &writer != author && owner.as_ref() != Some(author) && !is_admin(tx, log, author)? {
+                return Ok(Outcome::Ignored);
+            }
+            tx.execute("DELETE FROM wiki WHERE id = ?1", params![target])?;
+            tx.execute("DELETE FROM wiki_votes WHERE article = ?1", params![target])?;
+            // Con el artículo se va su conversación.
+            drop_message(tx, target)?;
+            return Ok(Outcome::Applied);
         }
         Payload::TaskAdd {
             channel,

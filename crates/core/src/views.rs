@@ -516,6 +516,36 @@ pub struct TaskView {
     pub thread: Option<ThreadView>,
 }
 
+/// Un artículo de la wiki de un canal.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiArticleView {
+    pub id: String,
+    pub title: String,
+    /// El texto entero; vacío en las listas, que llevan `excerpt`.
+    pub body: String,
+    /// El comienzo del texto o, al buscar, el trozo donde aparece lo buscado.
+    pub excerpt: String,
+    pub author: String,
+    pub author_name: String,
+    pub mine: bool,
+    pub created: u64,
+    /// Cuándo se escribió el texto actual.
+    pub edited: u64,
+    /// "validated", "false" o "unverified".
+    pub status: String,
+    /// Quiénes lo validan y quiénes lo marcan como falso.
+    pub up: u32,
+    pub down: u32,
+    /// Votos de ventaja que hacen falta para un veredicto.
+    pub need: u32,
+    /// Lo que dije yo: 1, -1 o 0.
+    pub my_vote: i8,
+    pub can_delete: bool,
+    /// La conversación que cuelga de él, si alguien ha escrito.
+    pub thread: Option<ThreadView>,
+}
+
 /// Un evento del calendario de un canal.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -624,6 +654,15 @@ pub enum NodeEvent {
     },
     /// Se quitó una tarea de algún canal de ese servidor.
     TasksGone {
+        chat: String,
+    },
+    /// Cambió la wiki de un canal, o la conversación de algún artículo.
+    Wiki {
+        chat: String,
+        channel: String,
+    },
+    /// Se quitó un artículo de la wiki de algún canal de ese servidor.
+    WikiGone {
         chat: String,
     },
     /// Cambió el calendario de algún canal de ese servidor.

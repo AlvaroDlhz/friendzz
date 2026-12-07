@@ -2240,6 +2240,164 @@ async fn el_dueno_reparte_tareas() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn la_wiki_valida_articulos_entre_todos() {
+    let dirs = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let c = start(&dirs[2], "Caro").await;
+
+    let server = a.create_server("Cocina").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    for n in [&b, &c] {
+        let invite = a.create_invite(&server, None, None).await.unwrap();
+        n.join_server(&invite).await.unwrap();
+    }
+    eventually("entran los dos", || async {
+        [&a, &b, &c]
+            .iter()
+            .all(|n| n.servers().unwrap().len() == 1 && n.members(&server).unwrap().len() == 3)
+    })
+    .await;
+    let wiki = |n: &Node, query: &str| n.wiki(&server, Some(&general), query).unwrap();
+
+    // La activa el dueño; escribe cualquiera.
+    assert!(b.add_wiki(&server, Some(&general)).is_err());
+    assert!(b.wiki_add(&server, Some(&general), "Colarme", "Sin wiki").is_err());
+    a.add_wiki(&server, Some(&general)).unwrap();
+    eventually("todos ven la wiki", || async {
+        [&b, &c].iter().all(|n| {
+            n.artifacts(&server, Some(&general))
+                .unwrap()
+                .contains(&"wiki".to_string())
+        })
+    })
+    .await;
+    assert!(b.wiki_add(&server, Some(&general), "", "Sin título").is_err());
+    let slot = Mutex::new(String::new());
+    eventually("Beto publica", || async {
+        match b.wiki_add(
+            &server,
+            Some(&general),
+            "Paella valenciana",
+            "## Ingredientes\n\nArroz, pollo, conejo y **azafrán** de verdad.",
+        ) {
+            Ok(id) => {
+                *slot.lock().unwrap() = id;
+                true
+            }
+            Err(_) => false,
+        }
+    })
+    .await;
+    let paella = slot.into_inner().unwrap();
+    a.wiki_add(&server, Some(&general), "Árbol de recetas", "Índice de todo lo demás.")
+        .unwrap();
+    eventually("llegan sin validar", || async {
+        [&a, &b, &c].iter().all(|n| {
+            let list = wiki(n, "");
+            list.len() == 2
+                && list[0].title == "Árbol de recetas"
+                && list.iter().all(|w| w.status == "unverified" && w.need == 2 && w.body.is_empty())
+        })
+    })
+    .await;
+    assert_eq!(
+        wiki(&c, "")[1].excerpt,
+        "Ingredientes Arroz, pollo, conejo y azafrán de verdad."
+    );
+
+    // El buscador no mira acentos ni mayúsculas, y enseña dónde lo encontró.
+    let found = wiki(&c, "AZAFRAN arroz");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].excerpt.contains("azafrán"));
+    assert_eq!(wiki(&c, "recetas")[0].title, "Árbol de recetas");
+    assert!(wiki(&c, "sushi").is_empty());
+
+    // Hace falta más de la mitad de los demás; lo propio no se vota.
+    assert!(b.wiki_vote(&server, &paella, "up").is_err());
+    a.wiki_vote(&server, &paella, "up").unwrap();
+    eventually("con un voto no basta", || async {
+        let w = b.wiki_article(&server, &paella).unwrap();
+        w.up == 1 && w.status == "unverified"
+    })
+    .await;
+    c.wiki_vote(&server, &paella, "up").unwrap();
+    eventually("queda validado", || async {
+        [&a, &b, &c].iter().all(|n| {
+            let w = n.wiki_article(&server, &paella).unwrap();
+            w.up == 2 && w.status == "validated" && !w.body.is_empty()
+        })
+    })
+    .await;
+    assert_eq!(c.wiki_article(&server, &paella).unwrap().my_vote, 1);
+
+    // Un voto en contra resta: ya no hay ventaja suficiente.
+    c.wiki_vote(&server, &paella, "down").unwrap();
+    eventually("vuelve a estar sin validar", || async {
+        let w = b.wiki_article(&server, &paella).unwrap();
+        w.up == 1 && w.down == 1 && w.status == "unverified"
+    })
+    .await;
+
+    // Al cambiar el texto, lo votado deja de contar.
+    assert!(c.wiki_edit(&server, &paella, "Paella", "Con chorizo.").is_err());
+    b.wiki_edit(&server, &paella, "Paella valenciana", "Con chorizo y guisantes.")
+        .unwrap();
+    eventually("se reinician los votos", || async {
+        [&a, &c].iter().all(|n| {
+            let w = n.wiki_article(&server, &paella).unwrap();
+            w.up == 0 && w.down == 0 && w.my_vote == 0 && w.body == "Con chorizo y guisantes."
+        })
+    })
+    .await;
+
+    // Si la mayoría lo marca como falso, así queda.
+    a.wiki_vote(&server, &paella, "down").unwrap();
+    c.wiki_vote(&server, &paella, "down").unwrap();
+    eventually("queda como falso", || async {
+        b.wiki_article(&server, &paella).unwrap().status == "false"
+    })
+    .await;
+    c.wiki_vote(&server, &paella, "none").unwrap();
+    eventually("Caro retira lo dicho", || async {
+        let w = b.wiki_article(&server, &paella).unwrap();
+        w.down == 1 && w.status == "unverified"
+    })
+    .await;
+
+    // Del artículo cuelga una conversación, que no sale en el canal.
+    c.send_message_with(&server, Some(&general), "La paella no lleva chorizo", None, Some(&paella), &[])
+        .unwrap();
+    eventually("Beto ve la conversación", || async {
+        b.wiki_article(&server, &paella)
+            .unwrap()
+            .thread
+            .is_some_and(|t| t.count == 1 && t.unread == 1 && t.involved)
+    })
+    .await;
+    assert_eq!(b.thread(&server, &paella).unwrap()[0].text, "La paella no lleva chorizo");
+    assert!(b.messages(&server, Some(&general), None, 10).unwrap().is_empty());
+
+    // Lo quita quien lo escribió o quien modera; los demás no.
+    assert!(c.wiki_delete(&server, &paella).is_err());
+    a.wiki_delete(&server, &paella).unwrap();
+    eventually("ya no está", || async {
+        [&b, &c].iter().all(|n| {
+            wiki(n, "").len() == 1 && n.thread(&server, &paella).unwrap().is_empty()
+        })
+    })
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn el_dueno_decide_el_tamano_maximo_de_los_archivos() {
     const MB: u64 = 1024 * 1024;
     let dirs = [

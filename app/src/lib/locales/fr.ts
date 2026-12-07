@@ -1057,6 +1057,72 @@ const messages: Messages = {
     'seule la personne qui a créé le serveur gère le calendrier',
   'un evento necesita un título de hasta 120 caracteres y no puede acabar antes de empezar':
     'un événement a besoin d\'un titre de 120 caractères au plus et ne peut pas finir avant de commencer',
+  'Wiki': 'Wiki',
+  'Abrir la wiki de este canal': 'Ouvrir le wiki de ce salon',
+  'Artículos que escriben y validan entre todos':
+    'Des articles écrits et validés par tout le monde',
+  'Artículo': 'Article',
+  'Escrito por ti': 'Écrit par toi',
+  'De {name}': 'De {name}',
+  'Validado': 'Validé',
+  'Sin validar': 'Non validé',
+  'Marcado como falso': 'Signalé comme faux',
+  'Abrir «{title}»': 'Ouvrir « {title} »',
+  'Aún no existe. Pulsa para escribirlo.': 'Il n\'existe pas encore. Clique pour l\'écrire.',
+  'Cómo ver el artículo': 'Comment voir l\'article',
+  'Escribir': 'Écrire',
+  'Vista previa': 'Aperçu',
+  'Título del artículo': 'Titre de l\'article',
+  'Aún no has escrito nada.': 'Tu n\'as encore rien écrit.',
+  'Texto del artículo': 'Texte de l\'article',
+  'Escribe aquí lo que sabes…': 'Écris ici ce que tu sais…',
+  'Formato': 'Mise en forme',
+  'negrita': 'gras',
+  'cursiva': 'italique',
+  'lista': 'liste',
+  'Otro artículo': 'Autre article',
+  'El artículo es demasiado largo: sobran {n} caracteres.':
+    'L\'article est trop long : {n} caractères en trop.',
+  'Al guardar, el artículo vuelve a estar sin validar: los votos eran para el texto anterior.':
+    'En enregistrant, l\'article redevient non validé : les votes portaient sur le texte précédent.',
+  'Publicar artículo': 'Publier l\'article',
+  'Todos los artículos': 'Tous les articles',
+  'Cambiado el {date}': 'Modifié le {date}',
+  'La mayoría lo da por bueno.': 'La majorité le juge correct.',
+  'La mayoría cree que no es correcto. Léelo con cuidado.':
+    'La majorité pense qu\'il n\'est pas correct. Lis-le avec prudence.',
+  'Es tuyo: lo validan los demás.': 'C\'est le tien : ce sont les autres qui le valident.',
+  'Lo validas': 'Tu le valides',
+  'Validar': 'Valider',
+  'Lo marcas como falso': 'Tu le signales comme faux',
+  'Marcar como falso': 'Signaler comme faux',
+  'Buscar en la wiki': 'Rechercher dans le wiki',
+  'Nuevo artículo': 'Nouvel article',
+  'Qué artículos ver': 'Quels articles afficher',
+  'Todos': 'Tous',
+  'Validados': 'Validés',
+  'Falsos': 'Faux',
+  'Nada coincide con «{query}»': 'Rien ne correspond à « {query} »',
+  'Prueba con otras palabras, o escribe tú ese artículo.':
+    'Essaie d\'autres mots, ou écris toi-même cet article.',
+  'No hay artículos así': 'Aucun article de ce type',
+  'Elige otro filtro para ver los demás.': 'Choisis un autre filtre pour voir les autres.',
+  'Aún no hay artículos': 'Pas encore d\'articles',
+  'Escribe el primero. Aparecerá sin validar hasta que la mayoría lo dé por bueno.':
+    'Écris le premier. Il apparaîtra comme non validé jusqu\'à ce que la majorité le juge correct.',
+  '¿Quitar este artículo?': 'Retirer cet article ?',
+  'Quitar artículo': 'Retirer l\'article',
+  'Todavía no lo ha revisado suficiente gente. Faltan {n} validaciones más.': { one: 'Pas assez de monde ne l\'a encore relu. Il manque {n} validation.', other: 'Pas assez de monde ne l\'a encore relu. Il manque {n} validations.' },
+  '{n} personas lo validan': { one: '{n} personne le valide', other: '{n} personnes le valident' },
+  '{n} lo marcan como falso': { one: '{n} le signale comme faux', other: '{n} le signalent comme faux' },
+  'solo quien creó el servidor activa la wiki':
+    'seule la personne qui a créé le serveur peut activer le wiki',
+  'el artículo es demasiado largo': 'l\'article est trop long',
+  'un artículo necesita un título de hasta 120 caracteres y algo de texto':
+    'un article a besoin d\'un titre de 120 caractères au plus et d\'un peu de texte',
+  'solo quien escribió el artículo puede cambiarlo':
+    'seule la personne qui a écrit l\'article peut le modifier',
+  'no puedes validar tu propio artículo': 'tu ne peux pas valider ton propre article',
 };
 
 export default messages;

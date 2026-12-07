@@ -23,6 +23,7 @@
   import PollDialog from './PollDialog.svelte';
   import Tasks from './Tasks.svelte';
   import Calendar from './Calendar.svelte';
+  import Wiki from './Wiki.svelte';
   import StickerCard from './StickerCard.svelte';
   import Avatar from './Avatar.svelte';
   import Board from './Board.svelte';
@@ -107,6 +108,7 @@
     board: { label: () => t('Tablero'), icon: 'board' },
     tasks: { label: () => t('Tareas'), icon: 'tasks' },
     calendar: { label: () => t('Calendario'), icon: 'calendar' },
+    wiki: { label: () => t('Wiki'), icon: 'wiki' },
   };
   /** Tareas mías sin hacer en este canal. */
   const myTasks = $derived(app.tasks.filter((k) => k.mine && !k.done).length);
@@ -146,11 +148,25 @@
           },
         ]
       : []),
+    // La wiki la activa el dueño; después escribe en ella cualquiera.
+    ...(app.server && (app.server.isOwner || app.artifacts.includes('wiki'))
+      ? [
+          {
+            id: 'wiki',
+            icon: 'wiki',
+            label: t('Wiki'),
+            hint: app.artifacts.includes('wiki')
+              ? t('Abrir la wiki de este canal')
+              : t('Artículos que escriben y validan entre todos'),
+          },
+        ]
+      : []),
   ]);
 
   function openArtifact(kind: string) {
     if (kind === 'calendar') app.openCalendar().catch((e) => app.notify(errorText(e), 'error'));
     if (kind === 'board') app.openBoard().catch((e) => app.notify(errorText(e), 'error'));
+    if (kind === 'wiki') app.openWiki().catch((e) => app.notify(errorText(e), 'error'));
     if (kind === 'tasks') app.openTasks().catch((e) => app.notify(errorText(e), 'error'));
   }
 
@@ -859,6 +875,22 @@
           <p class="root-text">{task.title}</p>
         </div>
       </div>
+    {:else if app.thread?.article}
+      {@const article = app.thread.article}
+      <div class="root">
+        <span class="root-task">
+          <Icon name="wiki" size={16} />
+        </span>
+        <div class="root-body">
+          <span class="root-who">
+            <strong>{t('Artículo')}</strong>
+            <span>
+              {article.mine ? t('Escrito por ti') : t('De {name}', { name: article.authorName })}
+            </span>
+          </span>
+          <p class="root-text">{article.title}</p>
+        </div>
+      </div>
     {:else}
     <div class="root">
       <Avatar id={root.author} name={root.authorName} size={28} />
@@ -996,6 +1028,21 @@
         <Tasks />
       {/key}
       {#if app.thread?.task}
+        <aside class="thread-panel" aria-label={t('Conversación')}>
+          <Self thread />
+        </aside>
+      {/if}
+    </div>
+  {:else if app.tab === 'wiki'}
+    <div
+      class="scroll-wrap"
+      class:narrow={tasksWidth > 0 && tasksWidth <= 560}
+      bind:clientWidth={tasksWidth}
+    >
+      {#key app.chatKey}
+        <Wiki />
+      {/key}
+      {#if app.thread?.article}
         <aside class="thread-panel" aria-label={t('Conversación')}>
           <Self thread />
         </aside>
@@ -1204,7 +1251,7 @@
       </div>
     {/if}
   </div>
-  {#if !thread && app.thread && !app.thread.task}
+  {#if !thread && app.thread && !app.thread.task && !app.thread.article}
     <aside class="thread-panel" aria-label={t('Conversación')}>
       <Self thread />
     </aside>
