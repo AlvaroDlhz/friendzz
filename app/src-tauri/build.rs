@@ -5,6 +5,8 @@ fn main() {
     // publica GitHub: hace falta la clave pública con la que se comprueban
     // (en `tauri.release.conf.json`) y saber de qué repositorio se descargan.
     println!("cargo:rerun-if-changed=tauri.release.conf.json");
+    // Los iconos van dentro del programa: si cambian, hay que recompilarlo.
+    println!("cargo:rerun-if-changed=icons");
     println!("cargo:rerun-if-env-changed=FRIENDZZ_UPDATE_URL");
     println!("cargo:rerun-if-env-changed=GITHUB_REPOSITORY");
     let key = fs::read_to_string("tauri.release.conf.json")
