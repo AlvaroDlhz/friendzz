@@ -62,14 +62,11 @@ const messages: Messages = {
   'Añadir contacto': 'Add contact',
   'Añadir imágenes': 'Add images',
   'Añadir servidor': 'Add server',
-  'Añadir un contacto': 'Add a contact',
   'Añadir un servidor': 'Add a server',
   'Apagar la cámara': 'Turn off the camera',
   'Aquí aparecen los GIFs que envías o recibes en tus chats. Marca con la estrella los que quieras tener siempre a mano.':
     'The GIFs you send or receive in your chats show up here. Star the ones you want to keep handy.',
   'Aquí empieza tu conversación con {name}': 'This is the start of your conversation with {name}',
-  'Aquí no hay servidor central: los mensajes van directamente entre los equipos de quienes hablan. Elige por dónde empezar.':
-    'There\'s no central server here: messages go straight between the computers of the people talking. Choose where to start.',
   'Aquí solo ves las tuyas. La entrada pasa por tu equipo: tienes que tener la app abierta cuando alguien use el código.':
     'You only see your own here. Joining goes through your computer: you need to have the app open when someone uses the code.',
   'Archivo': 'File',
@@ -92,7 +89,6 @@ const messages: Messages = {
   'Bajar': 'Move down',
   'Bajar {name}': 'Move {name} down',
   'base de datos': 'database',
-  'Basta con que uno de los dos añada al otro.': 'Only one of you needs to add the other.',
   'Borrar': 'Clear',
   'Borrar búsqueda': 'Clear search',
   'Buscando…': 'Searching…',
@@ -150,7 +146,6 @@ const messages: Messages = {
     'Encrypted. No system keyring is available, so the key is in a file next to the data: this protects less if someone copies the whole folder.',
   'Clips y grabaciones': 'Clips and recordings',
   'Código de invitación': 'Invite code',
-  'Código de la otra persona': 'The other person\'s code',
   'código no válido': 'invalid code',
   'Color': 'Color',
   'Color {color}': 'Color {color}',
@@ -314,7 +309,6 @@ const messages: Messages = {
   'esto es una invitación a un servidor, no el código de una persona; úsala en «Añadir servidor»':
     'this is a server invite, not a person\'s code; use it in “Add server”',
   'Expulsar': 'Remove',
-  'Expulsar a {name}': 'Remove {name}',
   'falta el canal': 'the channel is missing',
   'falta la clave de la base de datos de este perfil':
     'the database key for this profile is missing',
@@ -409,8 +403,6 @@ const messages: Messages = {
   'Listo': 'Done',
   'Llegará cuando haya alguien conectado que la tenga':
     'It will arrive when someone who has it is connected',
-  'Los administradores pueden crear, ordenar y eliminar canales, y decidir quién invita. Solo tú puedes expulsar y nombrar administradores.':
-    'Admins can create, reorder and delete channels, and decide who can invite. Only you can remove members and appoint admins.',
   'Los del viernes': 'The Friday crew',
   'Los demás te ven desconectado, pero sigues recibiendo mensajes.':
     'Others see you as offline, but you still receive messages.',
@@ -461,8 +453,6 @@ const messages: Messages = {
   'no puedes expulsarte': 'you can\'t remove yourself',
   'no se encontró en el llavero del sistema la clave de la base de datos':
     'the database key wasn\'t found in the system keyring',
-  'No se marca como pendiente en la barra de servidores cuando hay mensajes nuevos. Dentro del servidor sigues viendo qué canales tienen novedades.':
-    'It isn\'t marked as unread in the server bar when there are new messages. Inside the server you still see which channels have news.',
   'No se pudieron cargar los emojis.': 'Couldn\'t load the emojis.',
   'No se pudieron cargar los GIFs.': 'Couldn\'t load the GIFs.',
   'No se pudieron cargar los stickers.': 'Couldn\'t load the stickers.',
@@ -591,7 +581,6 @@ const messages: Messages = {
   'Sí, salir': 'Yes, leave',
   'Siguiente': 'Next',
   'Siguiente (→)': 'Next (→)',
-  'Silenciar este servidor': 'Mute this server',
   'Silenciar micrófono': 'Mute microphone',
   'Sin cifrar.': 'Not encrypted.',
   'Sin descripción.': 'No description.',
@@ -666,6 +655,250 @@ const messages: Messages = {
   'Ya está en tus stickers.': 'It\'s already in your stickers.',
   'ya tienes la última versión': 'you already have the latest version',
   'Zoom': 'Zoom',
+  'Tú: {text}': 'You: {text}',
+  '{name}: {text}': '{name}: {text}',
+  'Estás al día: no tienes mensajes por leer.': 'You\'re all caught up: no unread messages.',
+  'Por leer': 'Unread',
+  'Nuevo contacto': 'New contact',
+  'En voz ahora': 'In voice now',
+  'Estás aquí': 'You\'re here',
+  'Entrar': 'Join',
+  'Conectados ahora': 'Online now',
+  'Ninguno de tus contactos está conectado.': 'None of your contacts are online.',
+  'Conversaciones recientes': 'Recent conversations',
+  'Tienes {n} mensajes por leer.': { one: 'You have {n} unread message.', other: 'You have {n} unread messages.' },
+  'Inicio': 'Home',
+  'Encuesta': 'Poll',
+  'Una pregunta con opciones para votar': 'A question with options to vote on',
+  'Encuesta: {text}': 'Poll: {text}',
+  'Encuesta cerrada': 'Poll closed',
+  'Puedes elegir varias': 'You can choose several',
+  'Elige una opción': 'Choose one option',
+  'Nadie ha votado todavía': 'Nobody has voted yet',
+  '¿Cerrarla? Ya no se podrá votar.': 'Close it? Voting will end.',
+  'Sí, cerrar': 'Yes, close',
+  'Cerrar encuesta': 'Close poll',
+  'Han votado {n} personas': { one: '{n} person has voted', other: '{n} people have voted' },
+  'Crear encuesta': 'Create poll',
+  'Pregunta': 'Question',
+  '¿Qué quieres preguntar?': 'What do you want to ask?',
+  'Opciones': 'Options',
+  'Opción {n}': 'Option {n}',
+  'Quitar opción': 'Remove option',
+  'Añadir opción': 'Add option',
+  'Las opciones no pueden repetirse.': 'Options can\'t be repeated.',
+  'Permitir elegir varias': 'Allow multiple choices',
+  'Cada persona puede marcar más de una opción.': 'Each person can pick more than one option.',
+  'Los votos se ven: cualquiera del chat sabe quién eligió qué.': 'Votes are visible: anyone in the chat can see who chose what.',
+  'una encuesta necesita una pregunta y de dos a diez opciones distintas': 'a poll needs a question and two to ten different options',
+  'la encuesta está cerrada': 'the poll is closed',
+  'voto no válido': 'invalid vote',
+  'Te han silenciado en este servidor. Puedes leer, pero no escribir.':
+    'You\'ve been muted in this server. You can read, but not write.',
+  'Te han silenciado en este servidor hasta el {date}. Puedes leer, pero no escribir.':
+    'You\'ve been muted in this server until {date}. You can read, but not write.',
+  'Zona de peligro': 'Danger zone',
+  'Hasta que lo quite': 'Until I lift it',
+  '{name} ya puede escribir': '{name} can write again',
+  'Has silenciado a {name}': 'You muted {name}',
+  'Has vetado a {name}': 'You banned {name}',
+  '{name} puede volver a entrar con una invitación':
+    '{name} can join again with an invite',
+  'Has eliminado «{name}»': 'You deleted “{name}”',
+  '¿Vetar a {name}? Sale del servidor, se borran sus mensajes y no podrá volver aunque tenga una invitación.':
+    'Ban {name}? They leave the server, their messages are deleted and they can\'t come back even with an invite.',
+  'Sí, vetar': 'Yes, ban',
+  'Silenciado hasta el {date}': 'Muted until {date}',
+  'Silenciado': 'Muted',
+  'Moderar': 'Moderate',
+  'Silenciado hasta que se lo quiten': 'Muted until someone lifts it',
+  'Silenciar durante': 'Mute for',
+  'Quitar silencio': 'Unmute',
+  'Vetar': 'Ban',
+  'Vetados': 'Banned',
+  'Quitar veto': 'Lift ban',
+  'Los administradores gestionan canales e invitaciones, eliminan mensajes y silencian a miembros. Solo tú puedes expulsar, vetar y nombrar administradores.':
+    'Admins manage channels and invites, delete messages and mute members. Only you can kick, ban and appoint admins.',
+  'Como administrador puedes silenciar a miembros y eliminar sus mensajes desde el chat. Expulsar y vetar es cosa del dueño.':
+    'As an admin you can mute members and delete their messages from the chat. Kicking and banning is up to the owner.',
+  'Eliminar servidor': 'Delete server',
+  'Desaparece para todos sus miembros, con sus canales, mensajes y archivos. No se puede deshacer.':
+    'It disappears for all its members, along with its channels, messages and files. This can\'t be undone.',
+  'Escribe {name} para confirmar': 'Type {name} to confirm',
+  '«{name}» se ha eliminado': '“{name}” has been deleted',
+  'no puedes vetarte': 'you can\'t ban yourself',
+  'ese servidor se eliminó': 'that server was deleted',
+  'te han silenciado en este servidor': 'you\'ve been muted in this server',
+  'todos': 'everyone',
+  'Avisa a todo el canal': 'Notifies the whole channel',
+  'Mencionar': 'Mention',
+  'Código o @ de la otra persona': 'The other person\'s code or @',
+  'fzu_… o @nombre': 'fzu_… or @name',
+  'No compartes ningún servidor con nadie que tenga ese @. Pídele su código de contacto.':
+    'You don\'t share a server with anyone who has that @. Ask them for their contact code.',
+  'Abrir chat': 'Open chat',
+  'Añadir': 'Add',
+  'Basta con que uno de los dos añada al otro. Por @ solo se encuentra a gente de tus servidores.':
+    'Only one of you needs to add the other. By @ you can only find people from your servers.',
+  'Avisos': 'Notices',
+  'Tu @ está repetido en {name}': 'Your @ is taken in {name}',
+  'Otra persona lo tenía antes. Allí se te ve como @{handle} hasta que elijas otro o el dueño te ponga uno.':
+    'Someone else had it first. There you appear as @{handle} until you pick another or the owner gives you one.',
+  'Cambiar mi @': 'Change my @',
+  'Te mencionan': 'You\'re mentioned',
+  '@ copiado': '@ copied',
+  'Copiar su @': 'Copy their @',
+  '{name} es ahora @{handle} en este servidor': '{name} is now @{handle} in this server',
+  'Otro miembro tenía ese @ antes': 'Another member had that @ first',
+  '@ repetido': 'Duplicate @',
+  'Le pusiste este @ aquí. Cambiarlo por': 'You gave them this @ here. Change it to',
+  'Su @ está repetido. Ponerle aquí': 'Their @ is a duplicate. Give them here',
+  '@nuevo': '@new',
+  'Tu @': 'Your @',
+  'Con él te mencionan y te encuentran en los servidores que compartís. De 3 a 20 letras minúsculas, números, puntos o guiones bajos.':
+    'People use it to mention you and to find you in the servers you share. 3 to 20 lowercase letters, numbers, dots or underscores.',
+  'En «{name}» ya hay alguien con tu @. Allí se te ve como @{handle}.':
+    'Someone in “{name}” already has your @. There you appear as @{handle}.',
+  '{name} te ha mencionado': '{name} mentioned you',
+  'En «{name}» ahora eres @{handle}': 'In “{name}” you are now @{handle}',
+  'el @ debe tener entre 3 y 20 letras minúsculas, números, puntos o guiones bajos':
+    'the @ must be 3 to 20 lowercase letters, numbers, dots or underscores',
+  'tu @ se cambia en tu perfil': 'you change your own @ in your profile',
+  'ese miembro no tiene el @ repetido': 'that member\'s @ isn\'t a duplicate',
+  'ese @ ya lo usa otro miembro': 'another member already uses that @',
+  'no puedes añadirte a ti mismo': 'you can\'t add yourself',
+  'Enseñar a qué estoy jugando': 'Show what I\'m playing',
+  'Tus contactos y la gente de tus servidores ven el nombre del juego que tienes abierto. Se detecta en tu equipo, sin cuentas ni tiendas de por medio, y no se guarda. En invisible no se enseña.':
+    'Your contacts and the people in your servers see the name of the game you have open. It\'s detected on your computer, with no accounts or stores involved, and it isn\'t stored. It isn\'t shown while you\'re invisible.',
+  '{game} · oculto mientras estés invisible': '{game} · hidden while you\'re invisible',
+  'Ahora mismo no se detecta ningún juego abierto.': 'No open game detected right now.',
+  'Se reconocen solos los juegos instalados con Steam, Epic o Heroic. Los demás se añaden a mano.':
+    'Games installed with Steam, Epic or Heroic are recognized automatically. Add the rest by hand.',
+  'Mirando qué programas tienes abiertos…': 'Checking which programs you have open…',
+  'No se ve ningún programa abierto.': 'No open programs found.',
+  'Programa abierto': 'Open program',
+  'Elige el juego, que debe estar abierto': 'Pick the game, which must be open',
+  'Nombre que verán los demás': 'Name others will see',
+  'Añadir juego': 'Add game',
+  'Añadir un juego que no se reconoce': 'Add a game that isn\'t recognized',
+  'Se reconocen solos {n} juegos instalados con Steam, Epic o Heroic. Los demás se añaden a mano.': {
+    one: '{n} game installed with Steam, Epic or Heroic is recognized automatically. Add the rest by hand.',
+    other: '{n} games installed with Steam, Epic or Heroic are recognized automatically. Add the rest by hand.',
+  },
+  'Los demás ven a qué juegas': 'Others can see what you\'re playing',
+  'Jugando a {game}': 'Playing {game}',
+  'desde hace un momento': 'for a moment',
+  'desde hace {n} minutos': {
+    one: 'for {n} minute',
+    other: 'for {n} minutes',
+  },
+  'desde hace {n} horas': {
+    one: 'for {n} hour',
+    other: 'for {n} hours',
+  },
+  'ponle un nombre al juego': 'give the game a name',
+  'elige un programa de la lista': 'pick a program from the list',
+  'ya hay demasiados juegos añadidos': 'too many games added already',
+  'hecho': 'done',
+  'Primeros pasos': 'Getting started',
+  '{done} de {total}': '{done} of {total}',
+  'Ocultar': 'Hide',
+  'Deja tu perfil a tu gusto': 'Make your profile yours',
+  'Pon una foto y revisa tu @, que es como te mencionan y te encuentran.':
+    'Add a photo and check your @, which is how people mention and find you.',
+  'Abrir mi perfil': 'Open my profile',
+  'Añade a alguien': 'Add someone',
+  'Pásale tu código, o pega el suyo. Basta con que lo haga uno de los dos.':
+    'Send them your code, or paste theirs. Only one of you needs to do it.',
+  'Tengo el código de otra persona': 'I have someone else\'s code',
+  'Entra en un servidor': 'Join a server',
+  'Un servidor es un grupo con canales de texto y de voz. Crea el tuyo o entra en uno con una invitación.':
+    'A server is a group with text and voice channels. Create your own or join one with an invite.',
+  'Con el micrófono apagado': 'Microphone off',
+  'Aquí no hay servidor central: los mensajes van directamente entre los equipos de quienes hablan.':
+    'There\'s no central server here: messages go directly between the computers of the people talking.',
+  'Jugando ahora': 'Playing now',
+  'de {name}': 'from {name}',
+  'Entrar en {name}': 'Join {name}',
+  '{n} personas': { one: '{n} person', other: '{n} people' },
+  'Todos los mensajes': 'All messages',
+  'Un aviso del sistema con cada mensaje de cualquier canal.':
+    'A system notification for every message in any channel.',
+  'Solo menciones': 'Mentions only',
+  'Aviso solo cuando te mencionan. Lo demás se marca como pendiente, sin avisar.':
+    'A notification only when you\'re mentioned. Everything else is marked as unread, without notifying.',
+  'No se marca como pendiente en la barra de servidores. Solo te enteras si te mencionan.':
+    'It isn\'t marked as unread in the server bar. You only find out if you\'re mentioned.',
+  'Avisos de este servidor': 'Notifications for this server',
+  'Notificaciones': 'Notifications',
+  'Avisos del sistema': 'System notifications',
+  'Un aviso de tu sistema cuando te escriben por mensaje directo o te mencionan y no tienes ese chat a la vista. Solo mientras friendzz está abierto.':
+    'A notification from your system when someone sends you a direct message or mentions you and you don\'t have that chat in view. Only while friendzz is open.',
+  'Tu sistema o tu navegador tienen bloqueados los avisos de friendzz. Permítelos en sus ajustes.':
+    'Your system or your browser is blocking friendzz notifications. Allow them in its settings.',
+  'Enseñar el texto del mensaje': 'Show the message text',
+  'Apagado, el aviso solo dice quién te escribe. Tu sistema guarda un historial de avisos que queda fuera del cifrado de friendzz.':
+    'When off, the notification only says who wrote to you. Your system keeps a notification history that sits outside friendzz\'s encryption.',
+  'Sonidos': 'Sounds',
+  'Un sonido corto con cada mensaje nuevo, y otro distinto cuando te mencionan.':
+    'A short sound with each new message, and a different one when you\'re mentioned.',
+  'Probar aviso': 'Test notification',
+  'En «No molestar» no hay avisos ni sonidos. De cada servidor eliges en sus ajustes si se avisa de todo, solo de las menciones o de nada.':
+    'In “Do not disturb” there are no notifications or sounds. For each server, you choose in its settings whether to be notified of everything, mentions only or nothing.',
+  'Te ha mencionado': 'Mentioned you',
+  'Mensaje nuevo': 'New message',
+  'Así se ven los avisos de friendzz.': 'This is what friendzz notifications look like.',
+  '{n} mensajes nuevos mientras no estabas': { one: '{n} new message while you were away', other: '{n} new messages while you were away' },
+  'y {n} mensajes más': { one: 'and {n} more message', other: 'and {n} more messages' },
+  '{name} en #{channel} · {server}': '{name} in #{channel} · {server}',
+  '{name} · {server}': '{name} · {server}',
+  'Escribe en la conversación': 'Write in the thread',
+  'Conversación': 'Thread',
+  'Cerrar conversación': 'Close thread',
+  'Aún no hay respuestas. Escribe la primera.': 'No replies yet. Write the first one.',
+  'Iniciar conversación': 'Start a thread',
+  '{n} mensajes': { one: '{n} message', other: '{n} messages' },
+  'Conversación: {n} mensajes': { one: 'Thread: {n} message', other: 'Thread: {n} messages' },
+  'Conversación: {n} mensajes, con novedades': { one: 'Thread: {n} message, with new activity', other: 'Thread: {n} messages, with new activity' },
+  'Abrir conversación': 'Open thread',
+  'dentro de una conversación no se abre otra':
+    'you can\'t start a thread inside a thread',
+  'Conectado': 'Connected',
+  'Sin conexión ahora mismo': 'Not connected right now',
+  'Alojar aquí': 'Host here',
+  'Abrir friendzz': 'Open friendzz',
+  'Salir de friendzz': 'Quit friendzz',
+  'friendzz sigue en marcha: este equipo aloja un servidor':
+    'friendzz is still running: this computer hosts a server',
+  'Alojamiento': 'Hosting',
+  'Este equipo aloja el servidor': 'This computer now hosts the server',
+  'Este equipo ya no aloja el servidor': 'This computer no longer hosts the server',
+  'Aquí solo ves las tuyas. La entrada pasa por el equipo de {name}, que aloja el servidor: tiene que estar encendido cuando alguien use el código.':
+    'You only see your own here. People join through {name}\'s computer, which hosts the server: it has to be on when someone uses the code.',
+  'Alojar este servidor en este equipo': 'Host this server on this computer',
+  'Tu equipo lo guarda entero y se lo da a los demás, para que no dependa de quién esté conectado.':
+    'Your computer keeps all of it and hands it to the others, so it doesn\'t depend on who is online.',
+  '¿Alojar {name} en este equipo?': 'Host {name} on this computer?',
+  'Guardará todos los mensajes y archivos del servidor, también los que no se descargan solos.':
+    'It will store every message and file in the server, including the ones that don\'t download on their own.',
+  'Los invitados de cualquier miembro entrarán por tu equipo, esté o no quien invitó.':
+    'Anyone\'s invitees will join through your computer, whether or not the person who invited them is online.',
+  'Al cerrar la ventana, friendzz seguirá en marcha en la bandeja del sistema.':
+    'When you close the window, friendzz will keep running in the system tray.',
+  'Solo funciona mientras tu equipo esté encendido y con conexión.':
+    'It only works while your computer is on and connected.',
+  '¿Dejar de alojarlo?': 'Stop hosting it?',
+  'No se borra nada. Los mensajes volverán a llegar solo cuando coincidáis conectados, y cada invitación dependerá de quien la hizo.':
+    'Nothing is deleted. Messages will again arrive only when you\'re online at the same time, and each invite will depend on whoever made it.',
+  'Sí, dejar de alojar': 'Yes, stop hosting',
+  'Deja friendzz abierto: al cerrar la ventana sigue en la bandeja del sistema. Si apagas el equipo, el servidor funciona como antes hasta que vuelvas.':
+    'Leave friendzz open: closing the window keeps it in the system tray. If you turn the computer off, the server works as before until you\'re back.',
+  'Alojado por {name}': 'Hosted by {name}',
+  'su dueño': 'its owner',
+  'Su equipo guarda el servidor entero. Mientras esté encendido, recibes lo que te hayas perdido y entran los invitados aunque quien invitó no esté.':
+    'Their computer keeps the whole server. While it\'s on, you get what you missed and invitees can join even if the person who invited them is away.',
+  'Este servidor no está alojado en ningún equipo: los mensajes llegan cuando coincides conectado con alguien que ya los tenga.':
+    'This server isn\'t hosted on any computer: messages arrive when you\'re online at the same time as someone who already has them.',
 };
 
 export default messages;

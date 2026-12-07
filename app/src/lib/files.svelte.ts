@@ -265,6 +265,7 @@ export async function send(
   replyTo: string | undefined,
   progress: (fraction: number) => void,
   signal: AbortSignal,
+  thread?: string,
 ) {
   const { file, thumb } = staged;
   const id = await upload(file, progress, signal);
@@ -274,6 +275,7 @@ export async function send(
       upload: id,
       text,
       replyTo,
+      thread,
       name: file.name || 'archivo',
       mime: file.type,
       thumb: thumb?.data,

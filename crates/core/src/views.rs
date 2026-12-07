@@ -13,6 +13,58 @@ pub struct Me {
     /// `online`, `away`, `dnd` o `invisible`.
     pub status: &'static str,
     pub status_text: String,
+    /// Mi @, sin la arroba.
+    pub handle: String,
+    /// Lo elegí yo; si no, sale de mi nombre.
+    pub handle_set: bool,
+    /// A qué juego ahora, tal como lo ven los demás.
+    pub activity: Option<ActivityView>,
+}
+
+/// Juego en marcha y desde cuándo.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityView {
+    pub name: String,
+    pub since: u64,
+}
+
+/// Alguien que conozco y que está jugando ahora.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerView {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub game: String,
+    pub since: u64,
+    /// Mi conversación directa con esa persona, si es contacto.
+    pub chat: Option<String>,
+    /// Servidores que comparto con esa persona.
+    pub servers: Vec<String>,
+}
+
+/// Juego añadido a mano: cualquier programa con ese nombre de archivo.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameView {
+    pub name: String,
+    pub exe: String,
+}
+
+/// Lo que este equipo sabe de a qué se juega en él.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamesView {
+    /// Si se enseña a los demás.
+    pub enabled: bool,
+    /// Si este programa puede mirar los programas abiertos.
+    pub available: bool,
+    /// Lo que se ha detectado, se enseñe o no.
+    pub playing: Option<ActivityView>,
+    /// Juegos de las tiendas que se reconocen solos.
+    pub known: usize,
+    pub manual: Vec<GameView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +82,58 @@ pub struct ContactView {
     pub status: &'static str,
     /// Vacío si está desconectado.
     pub status_text: String,
+    /// Me escribió sin que yo lo hubiera añadido y aún no he abierto su chat.
+    pub is_new: bool,
+    /// Su @; con `#` y unas letras de su clave si otro contacto lo repite.
+    pub handle: String,
+    /// A qué juega ahora.
+    pub activity: Option<ActivityView>,
+    #[serde(skip)]
+    pub raw: [u8; 32],
+}
+
+/// Alguien de mis servidores, al buscarlo por su @.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonView {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub handle: String,
+    /// Su @ es justo el buscado, no solo empieza igual.
+    pub exact: bool,
+    /// Servidores que comparto con esa persona.
+    pub servers: Vec<String>,
+    pub is_contact: bool,
+}
+
+/// Lo último de una conversación o de un canal, y cuánto queda por leer.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxView {
+    /// La conversación directa o el servidor.
+    pub chat: String,
+    /// El canal, si es de un servidor.
+    pub channel: Option<String>,
+    pub channel_name: Option<String>,
+    /// Mensajes de otros que llegaron después de la última vez que lo abrí.
+    pub unread: u32,
+    /// Cuántos de ellos me mencionan.
+    pub mentions: u32,
+    pub last: Option<PreviewView>,
+}
+
+/// Un mensaje resumido, para enseñarlo en una lista.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewView {
+    pub author_name: String,
+    pub mine: bool,
+    pub ts: u64,
+    pub text: String,
+    /// `image`, `video`, `file`, `gif` o `sticker` si lleva adjunto, o
+    /// `poll` si es una encuesta.
+    pub attachment: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,9 +149,38 @@ pub struct ServerView {
     pub description: String,
     /// No aviso de lo nuevo de este servidor.
     pub muted: bool,
+    /// Aviso de cada mensaje de este servidor, no solo de las menciones.
+    pub notify_all: bool,
     /// Cualquier miembro puede invitar, no solo dueño y administradores.
     pub invites_open: bool,
     pub can_invite: bool,
+    /// Me han silenciado: no puedo escribir aquí.
+    pub silenced: bool,
+    /// Hasta cuándo, si tiene fin.
+    pub silenced_until: Option<u64>,
+    /// Mi @ en este servidor.
+    pub handle: String,
+    /// Otro miembro lo tenía antes: aquí se me ve con la marca de mi clave.
+    pub handle_clash: bool,
+    /// El equipo que aloja el servidor, si su dueño lo ha puesto a alojar.
+    pub host: Option<HostView>,
+    #[serde(skip)]
+    pub raw: [u8; 32],
+}
+
+/// Quien aloja un servidor en su equipo: lo guarda entero y lo da a los
+/// demás mientras tenga la app abierta.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostView {
+    pub id: String,
+    pub name: String,
+    /// Es este equipo.
+    pub mine: bool,
+    /// Está conectado ahora mismo.
+    pub online: bool,
+    #[serde(skip)]
+    pub raw: [u8; 32],
 }
 
 /// Una invitación mía que sigue valiendo.
@@ -136,6 +269,29 @@ pub struct MemberView {
     pub avatar: Option<String>,
     pub status: &'static str,
     pub status_text: String,
+    /// Silenciado ahora mismo: no puede escribir.
+    pub silenced: bool,
+    /// Hasta cuándo, si tiene fin.
+    pub silenced_until: Option<u64>,
+    /// Su @ en este servidor.
+    pub handle: String,
+    /// Otro miembro tenía ese @ antes: se le ve con la marca de su clave.
+    pub handle_clash: bool,
+    /// Ese @ se lo puso el dueño.
+    pub handle_fixed: bool,
+    /// A qué juega ahora.
+    pub activity: Option<ActivityView>,
+    #[serde(skip)]
+    pub raw: [u8; 32],
+}
+
+/// Alguien vetado en un servidor.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BanView {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -155,6 +311,65 @@ pub struct MessageView {
     pub sticker: Option<StickerRefView>,
     /// Vistas previas de sus enlaces, si quien lo envió las adjuntó.
     pub links: Vec<LinkView>,
+    /// Si es una encuesta (la pregunta va en `text`), sus opciones y votos.
+    pub poll: Option<PollView>,
+    /// A quién menciona y en qué tramos del texto.
+    pub mentions: Vec<MentionView>,
+    /// Me menciona a mí (o a todos) y no es mío.
+    pub mentions_me: bool,
+    /// Si va dentro de una conversación, el mensaje del que cuelga.
+    pub thread_root: Option<String>,
+    /// La conversación que cuelga de este mensaje, si tiene alguna; en un
+    /// mensaje de dentro, la suya.
+    pub thread: Option<ThreadView>,
+}
+
+/// Resumen de la conversación que cuelga de un mensaje.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadView {
+    pub count: u32,
+    /// Cuándo se escribió lo último.
+    pub last: u64,
+    /// Cuántos mensajes de otros no he visto.
+    pub unread: u32,
+    /// Es cosa mía: el mensaje del que cuelga es mío o he escrito en ella.
+    pub involved: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionView {
+    /// Dónde empieza y cuánto ocupa, en unidades UTF-16 del texto.
+    pub start: u32,
+    pub len: u32,
+    /// A quién; `None` es a todos.
+    pub id: Option<String>,
+    /// Soy yo, o es a todos.
+    pub me: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollView {
+    pub options: Vec<PollOptionView>,
+    /// Si se puede elegir más de una opción.
+    pub multiple: bool,
+    /// Cerrada por su autor: ya no se vota.
+    pub closed: bool,
+    /// Cuántas personas han votado.
+    pub voters: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollOptionView {
+    pub text: String,
+    pub votes: u32,
+    /// Si es una de las que elegí yo.
+    pub mine: bool,
+    /// Nombres de quienes la eligieron.
+    pub voters: Vec<String>,
 }
 
 /// De qué pack es el sticker de un mensaje.
@@ -319,10 +534,28 @@ pub enum NodeEvent {
     JoinDenied {
         server: String,
     },
+    /// El dueño eliminó un servidor en el que estaba.
+    ServerDeleted {
+        server: String,
+        name: String,
+    },
     /// El dueño me expulsó de un servidor.
     Expelled {
         server: String,
         name: String,
+    },
+    /// Alguien me mencionó en un mensaje.
+    Mentioned {
+        chat: String,
+        channel: String,
+        message: MessageView,
+    },
+    /// El dueño de un servidor me puso otro @ allí porque el mío estaba
+    /// repetido.
+    HandleAssigned {
+        server: String,
+        name: String,
+        handle: String,
     },
     /// Alguien usa una versión más nueva: hay cosas que no se pueden ver.
     Outdated,

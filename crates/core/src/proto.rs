@@ -21,9 +21,11 @@ pub const ALPN: &[u8] = b"friendzz/1";
 /// Versión del protocolo que habla este programa. Sube en uno cada vez que
 /// se añade un mensaje o un tipo de evento, para que quien se quedó atrás
 /// sepa que le conviene actualizar.
-pub const PROTO_VERSION: u32 = 2;
+pub const PROTO_VERSION: u32 = 3;
 /// Primera versión que sabe recibir vídeo.
 pub const VIDEO_VERSION: u32 = 2;
+/// Primera versión que entiende a qué juega cada uno.
+pub const ACTIVITY_VERSION: u32 = 3;
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 /// Tamaño orientativo de cada lote de eventos al sincronizar.
@@ -110,6 +112,17 @@ pub enum Msg {
         log: Id32,
         channel: ChannelId,
         data: String,
+    },
+    /// A qué estoy jugando y desde cuándo, o que ya no juego a nada. No se
+    /// guarda: vale mientras dure la conexión.
+    Activity { game: Option<String>, since: u64 },
+    /// Mis invitaciones a un servidor que siguen valiendo, para el equipo
+    /// que lo aloja: así deja entrar a mis invitados aunque yo no esté. Van
+    /// todas cada vez; las que falten dejan de valer. De cada una, su
+    /// contraseña, cuándo caduca y cuántas veces sirve.
+    Invites {
+        server: Id32,
+        invites: Vec<([u8; 16], Option<u64>, Option<u32>)>,
     },
     /// Mensaje de una versión más nueva que esta. No viaja: es como se lee
     /// aquí uno que no se entiende.

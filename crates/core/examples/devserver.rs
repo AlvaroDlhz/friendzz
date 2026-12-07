@@ -55,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         network,
         db_key,
         audio,
+        games: true,
     })
     .await?;
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;

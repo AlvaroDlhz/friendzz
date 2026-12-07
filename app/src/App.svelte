@@ -1,11 +1,12 @@
 <script lang="ts">
   import { i18n, t } from './lib/i18n.svelte';
   import { onMount } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
   import { app } from './lib/state.svelte';
   import CallVideo from './components/CallVideo.svelte';
   import Chat from './components/Chat.svelte';
   import Dialogs from './components/Dialogs.svelte';
-  import Icon from './components/Icon.svelte';
+  import Home from './components/Home.svelte';
   import Onboarding from './components/Onboarding.svelte';
   import Rail from './components/Rail.svelte';
   import Sidebar from './components/Sidebar.svelte';
@@ -18,6 +19,19 @@
   // El documento dice en qué idioma está, para lectores de pantalla y guiones.
   $effect(() => {
     document.documentElement.lang = i18n.locale;
+  });
+
+  // Alojando algún servidor, cerrar la ventana no apaga la app: se queda
+  // en la bandeja del sistema, con su menú en mi idioma.
+  const hosting = $derived(app.servers.some((s) => s.host?.mine));
+  $effect(() => {
+    if (!inTauri) return;
+    void invoke('keep_running', {
+      on: hosting,
+      open: t('Abrir friendzz'),
+      quit: t('Salir de friendzz'),
+      tip: t('friendzz sigue en marcha: este equipo aloja un servidor'),
+    }).catch(() => {});
   });
 
   const hasVideo = $derived(callVideo.peers.length > 0);
@@ -78,22 +92,7 @@
         {:else if app.view.kind === 'server'}
           <main class="center"><span class="spinner"></span></main>
         {:else}
-          <main class="center welcome">
-            <h1>{t('Hola, {name}', { name: app.me.name })}</h1>
-            <p class="hint">
-              {t(
-                'Aquí no hay servidor central: los mensajes van directamente entre los equipos de quienes hablan. Elige por dónde empezar.',
-              )}
-            </p>
-            <div class="actions">
-              <button class="btn primary" onclick={() => (app.dialog = 'contact')}>
-                <Icon name="userPlus" size={16} /> {t('Añadir un contacto')}
-              </button>
-              <button class="btn quiet" onclick={() => (app.dialog = 'server')}>
-                <Icon name="users" size={16} /> {t('Crear o unirme a un servidor')}
-              </button>
-            </div>
-          </main>
+          <Home />
         {/if}
         <Sidebar />
       </div>
@@ -157,13 +156,6 @@
   .center .hint {
     max-width: 46ch;
     font-size: var(--t-sm);
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: var(--s-3);
-    margin-top: var(--s-4);
   }
   .toast {
     position: fixed;

@@ -1,10 +1,10 @@
 <script lang="ts">
   import { compare, dateFormat, t, tn } from '../lib/i18n.svelte';
-  // Ajustes de un servidor, por secciones. Lo general y los miembros son
-  // cosa de su dueño; canales e invitaciones, también de los
+  // Ajustes de un servidor, por secciones. Lo general y eliminarlo son
+  // cosa de su dueño; canales, miembros e invitaciones, también de los
   // administradores; lo de «Para ti» es de cada miembro.
   import { untrack } from 'svelte';
-  import { call, type Channel, type Invite, type Member, type Server } from '../lib/api';
+  import { call, type Ban, type Channel, type Invite, type Member, type Server } from '../lib/api';
   import { fold } from '../lib/emoji';
   import { copy } from '../lib/format';
   import { app, message as errorText, type ServerSection } from '../lib/state.svelte';
@@ -21,9 +21,11 @@
   const sections = $derived<{ id: ServerSection; label: string }[]>([
     { id: 'general', label: t('General') },
     ...(manages ? [{ id: 'channels' as const, label: t('Canales') }] : []),
-    ...(server.isOwner ? [{ id: 'members' as const, label: t('Miembros') }] : []),
+    ...(manages ? [{ id: 'members' as const, label: t('Miembros') }] : []),
     { id: 'invites', label: t('Invitaciones') },
+    { id: 'host', label: t('Alojamiento') },
     { id: 'you', label: t('Para ti') },
+    ...(server.isOwner ? [{ id: 'danger' as const, label: t('Zona de peligro') }] : []),
   ]);
   /** La sección pedida, o General si esa ya no me corresponde. */
   const section = $derived(
@@ -121,8 +123,81 @@
   // ── Miembros ──────────────────────────────────────────────────────────
 
   let memberQuery = $state('');
-  /** Miembro al que se ha pedido expulsar, a falta de confirmarlo. */
-  let expelling = $state<string | null>(null);
+  /** Miembro con las opciones de moderación desplegadas. */
+  let managing = $state<string | null>(null);
+  /** Expulsión o veto pedido, a falta de confirmarlo. */
+  let confirming = $state<{ id: string; kind: 'expel' | 'ban' } | null>(null);
+  /** Vetados del servidor: solo los ve su dueño. */
+  let bans = $state<Ban[]>([]);
+
+  const silences = $derived([
+    { label: tn(10, '{n} minuto', '{n} minutos'), secs: 600 },
+    { label: tn(1, '{n} hora', '{n} horas'), secs: 3600 },
+    { label: tn(1, '{n} día', '{n} días'), secs: 86400 },
+    { label: t('Hasta que lo quite'), secs: null },
+  ]);
+
+  /** El @ que el dueño le está poniendo a un miembro que lo tenía repetido. */
+  let fixing = $state('');
+
+  function fixHandle(e: SubmitEvent, member: Member) {
+    e.preventDefault();
+    const next = fixing.trim().replace(/^@+/, '').toLowerCase();
+    if (!next) return;
+    void run(
+      () => call('setMemberHandle', { server: server.id, id: member.id, text: next }),
+      t('{name} es ahora @{handle} en este servidor', { name: member.name, handle: next }),
+    ).then((ok) => ok && (fixing = ''));
+  }
+
+  /** Puedo moderar a ese miembro: ni a mí, ni al dueño, ni un admin a otro. */
+  function moderable(member: Member): boolean {
+    if (member.isMe || member.isOwner) return false;
+    return server.isOwner || !member.isAdmin;
+  }
+
+  async function loadBans() {
+    try {
+      bans = await call<Ban[]>('bans', { server: server.id });
+    } catch (e) {
+      bans = [];
+      app.notify(errorText(e), 'error');
+    }
+  }
+
+  $effect(() => {
+    if (section === 'members' && server.isOwner) void untrack(loadBans);
+  });
+
+  function moment(ms: number): string {
+    return dateFormat({ day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(ms);
+  }
+
+  function silence(member: Member, secs: number | null) {
+    void run(
+      () => call('silenceMember', { server: server.id, id: member.id, seconds: secs ?? undefined }),
+      secs === 0
+        ? t('{name} ya puede escribir', { name: member.name })
+        : t('Has silenciado a {name}', { name: member.name }),
+    );
+  }
+
+  function ban(member: Member) {
+    void run(async () => {
+      await call('banMember', { server: server.id, id: member.id });
+      await loadBans();
+    }, t('Has vetado a {name}', { name: member.name })).then(() => {
+      confirming = null;
+      managing = null;
+    });
+  }
+
+  function unban(banned: Ban) {
+    void run(async () => {
+      await call('unbanMember', { server: server.id, id: banned.id });
+      await loadBans();
+    }, t('{name} puede volver a entrar con una invitación', { name: banned.name }));
+  }
 
   const people = $derived.by(() => {
     const q = fold(memberQuery.trim());
@@ -145,7 +220,10 @@
     void run(
       () => call('expelMember', { server: server.id, id: member.id }),
       t('Has expulsado a {name}', { name: member.name }),
-    ).then(() => (expelling = null));
+    ).then(() => {
+      confirming = null;
+      managing = null;
+    });
   }
 
   // ── Invitaciones ──────────────────────────────────────────────────────
@@ -239,15 +317,71 @@
 
   // ── Para ti ───────────────────────────────────────────────────────────
 
+  // ── Alojamiento ───────────────────────────────────────────────────────
+
+  /** Lo aloja este equipo. */
+  const hosting = $derived(server.host?.mine ?? false);
+  /** Pidiendo confirmación para cambiarlo. */
+  let hostAsk = $state(false);
+
+  function setHosted(on: boolean) {
+    void run(
+      () => call('setServerHosted', { server: server.id, on }),
+      on ? t('Este equipo aloja el servidor') : t('Este equipo ya no aloja el servidor'),
+    ).then(() => {
+      hostAsk = false;
+    });
+  }
+
   let leaving = $state(false);
 
-  function toggleMuted() {
-    void run(() => call('setServerMuted', { server: server.id, on: !server.muted }));
+  type NotifyLevel = 'all' | 'mentions' | 'none';
+  const notifyLevel = $derived<NotifyLevel>(
+    server.muted ? 'none' : server.notifyAll ? 'all' : 'mentions',
+  );
+  const notifyLevels = $derived<{ id: NotifyLevel; title: string; hint: string }[]>([
+    {
+      id: 'all',
+      title: t('Todos los mensajes'),
+      hint: t('Un aviso del sistema con cada mensaje de cualquier canal.'),
+    },
+    {
+      id: 'mentions',
+      title: t('Solo menciones'),
+      hint: t('Aviso solo cuando te mencionan. Lo demás se marca como pendiente, sin avisar.'),
+    },
+    {
+      id: 'none',
+      title: t('Silenciado'),
+      hint: t(
+        'No se marca como pendiente en la barra de servidores. Solo te enteras si te mencionan.',
+      ),
+    },
+  ]);
+  function setNotify(kind: NotifyLevel) {
+    if (kind === notifyLevel) return;
+    void run(() => call('setServerNotify', { server: server.id, kind }));
   }
 
   function leave() {
     const left = server.name;
     void run(() => call('leaveServer', { server: server.id }), t('Has salido de «{name}»', { name: left }));
+  }
+
+  // ── Zona de peligro ───────────────────────────────────────────────────
+
+  /** El nombre del servidor, tecleado para confirmar que se elimina. */
+  let typed = $state('');
+  const sure = $derived(typed.trim() === server.name.trim());
+
+  function destroy(e: SubmitEvent) {
+    e.preventDefault();
+    if (!sure) return;
+    const gone = server.name;
+    void run(
+      () => call('deleteServer', { server: server.id }),
+      t('Has eliminado «{name}»', { name: gone }),
+    );
   }
 </script>
 
@@ -447,41 +581,142 @@
         </label>
         <ul class="rows people">
           {#each people as member (member.id)}
-            <li>
-              {#if expelling === member.id}
+            <li class:open={managing === member.id}>
+              {#if confirming?.id === member.id}
                 <span class="confirm">
                   <Rich
-                    text={t(
-                      '¿Expulsar a {name}? Deja de ver el servidor. Podrá volver si alguien le da otra invitación.',
-                    )}
+                    text={confirming.kind === 'ban'
+                      ? t(
+                          '¿Vetar a {name}? Sale del servidor, se borran sus mensajes y no podrá volver aunque tenga una invitación.',
+                        )
+                      : t(
+                          '¿Expulsar a {name}? Deja de ver el servidor. Podrá volver si alguien le da otra invitación.',
+                        )}
                     values={{ name: member.name }}
                   />
                 </span>
-                <button class="btn quiet" onclick={() => (expelling = null)}>{t('No')}</button>
-                <button class="btn danger" onclick={() => expel(member)} disabled={busy}>
-                  {t('Sí, expulsar')}
+                <button class="btn quiet" onclick={() => (confirming = null)}>{t('No')}</button>
+                <button
+                  class="btn danger"
+                  onclick={() => (confirming?.kind === 'ban' ? ban(member) : expel(member))}
+                  disabled={busy}
+                >
+                  {confirming.kind === 'ban' ? t('Sí, vetar') : t('Sí, expulsar')}
                 </button>
               {:else}
-                <Avatar id={member.id} name={member.name} size={28} status={member.status} />
-                <span class="channel-name">{member.name}{member.isMe ? ` ${t('(tú)')}` : ''}</span>
-                {#if member.isOwner}
-                  <span class="role"><Icon name="crown" size={14} /> {t('Dueño')}</span>
-                {:else}
-                  {#if member.isAdmin}
+                <div class="who">
+                  <Avatar id={member.id} name={member.name} size={28} status={member.status} />
+                  <span class="channel-name">
+                    {member.name}{member.isMe ? ` ${t('(tú)')}` : ''}
+                    <span class="at">@{member.handle}</span>
+                  </span>
+                  {#if member.handleClash}
+                    <span class="role muted" title={t('Otro miembro tenía ese @ antes')}>
+                      {t('@ repetido')}
+                    </span>
+                  {/if}
+                  {#if member.silenced}
+                    <span
+                      class="role muted"
+                      title={member.silencedUntil
+                        ? t('Silenciado hasta el {date}', { date: moment(member.silencedUntil) })
+                        : undefined}
+                    >
+                      <Icon name="micOff" size={14} /> {t('Silenciado')}
+                    </span>
+                  {/if}
+                  {#if member.isOwner}
+                    <span class="role"><Icon name="crown" size={14} /> {t('Dueño')}</span>
+                  {:else if member.isAdmin}
                     <span class="role"><Icon name="shield" size={14} /> {t('Admin')}</span>
                   {/if}
-                  <button class="btn quiet small" onclick={() => setAdmin(member)} disabled={busy}>
-                    {member.isAdmin ? t('Quitar admin') : t('Hacer admin')}
-                  </button>
-                  <button
-                    class="icon-btn danger"
-                    onclick={() => (expelling = member.id)}
-                    disabled={busy}
-                    title={t('Expulsar')}
-                    aria-label={t('Expulsar a {name}', { name: member.name })}
-                  >
-                    <Icon name="userMinus" size={16} />
-                  </button>
+                  {#if moderable(member)}
+                    <button
+                      class="btn quiet small"
+                      aria-expanded={managing === member.id}
+                      onclick={() => {
+                        managing = managing === member.id ? null : member.id;
+                        fixing = '';
+                      }}
+                    >
+                      {t('Moderar')}
+                      <Icon name={managing === member.id ? 'chevronUp' : 'chevronDown'} size={14} />
+                    </button>
+                  {/if}
+                </div>
+                {#if managing === member.id && moderable(member)}
+                  <div class="tools">
+                    <div class="tool">
+                      <span class="tool-label">
+                        {#if member.silenced}
+                          {member.silencedUntil
+                            ? t('Silenciado hasta el {date}', { date: moment(member.silencedUntil) })
+                            : t('Silenciado hasta que se lo quiten')}
+                        {:else}
+                          {t('Silenciar durante')}
+                        {/if}
+                      </span>
+                      {#if member.silenced}
+                        <button class="btn quiet small" onclick={() => silence(member, 0)} disabled={busy}>
+                          {t('Quitar silencio')}
+                        </button>
+                      {:else}
+                        {#each silences as s (s.secs)}
+                          <button
+                            class="btn quiet small"
+                            onclick={() => silence(member, s.secs)}
+                            disabled={busy}
+                          >
+                            {s.label}
+                          </button>
+                        {/each}
+                      {/if}
+                    </div>
+                    {#if server.isOwner && (member.handleClash || member.handleFixed)}
+                      <form class="tool" onsubmit={(e) => fixHandle(e, member)}>
+                        <label class="tool-label" for="fix-handle">
+                          {member.handleFixed
+                            ? t('Le pusiste este @ aquí. Cambiarlo por')
+                            : t('Su @ está repetido. Ponerle aquí')}
+                        </label>
+                        <input
+                          id="fix-handle"
+                          class="input fix"
+                          bind:value={fixing}
+                          maxlength="21"
+                          placeholder={t('@nuevo')}
+                          autocomplete="off"
+                          spellcheck="false"
+                        />
+                        <button class="btn quiet small" type="submit" disabled={busy || !fixing.trim()}>
+                          {t('Guardar')}
+                        </button>
+                      </form>
+                    {/if}
+                    {#if server.isOwner}
+                      <div class="tool">
+                        <button class="btn quiet small" onclick={() => setAdmin(member)} disabled={busy}>
+                          <Icon name="shield" size={14} />
+                          {member.isAdmin ? t('Quitar admin') : t('Hacer admin')}
+                        </button>
+                        <span class="grow"></span>
+                        <button
+                          class="btn quiet small out"
+                          onclick={() => (confirming = { id: member.id, kind: 'expel' })}
+                          disabled={busy}
+                        >
+                          <Icon name="userMinus" size={14} /> {t('Expulsar')}
+                        </button>
+                        <button
+                          class="btn quiet small out"
+                          onclick={() => (confirming = { id: member.id, kind: 'ban' })}
+                          disabled={busy}
+                        >
+                          <Icon name="x" size={14} /> {t('Vetar')}
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
                 {/if}
               {/if}
             </li>
@@ -489,10 +724,30 @@
             <li class="none">{t('Nadie se llama así.')}</li>
           {/each}
         </ul>
+        {#if server.isOwner && bans.length > 0}
+          <h3 class="sub">{t('Vetados')}</h3>
+          <ul class="rows people">
+            {#each bans as banned (banned.id)}
+              <li>
+                <div class="who">
+                  <Avatar id={banned.id} name={banned.name} size={28} />
+                  <span class="channel-name">{banned.name}</span>
+                  <button class="btn quiet small" onclick={() => unban(banned)} disabled={busy}>
+                    {t('Quitar veto')}
+                  </button>
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
         <p class="hint">
-          {t(
-            'Los administradores pueden crear, ordenar y eliminar canales, y decidir quién invita. Solo tú puedes expulsar y nombrar administradores.',
-          )}
+          {server.isOwner
+            ? t(
+                'Los administradores gestionan canales e invitaciones, eliminan mensajes y silencian a miembros. Solo tú puedes expulsar, vetar y nombrar administradores.',
+              )
+            : t(
+                'Como administrador puedes silenciar a miembros y eliminar sus mensajes desde el chat. Expulsar y vetar es cosa del dueño.',
+              )}
         </p>
       {:else if section === 'invites'}
         {#if manages}
@@ -566,31 +821,162 @@
             </ul>
           {/if}
           <p class="hint">
-            {t(
-              'Aquí solo ves las tuyas. La entrada pasa por tu equipo: tienes que tener la app abierta cuando alguien use el código.',
-            )}
+            {#if server.host && !server.host.mine}
+              {t(
+                'Aquí solo ves las tuyas. La entrada pasa por el equipo de {name}, que aloja el servidor: tiene que estar encendido cuando alguien use el código.',
+                { name: server.host.name },
+              )}
+            {:else}
+              {t(
+                'Aquí solo ves las tuyas. La entrada pasa por tu equipo: tienes que tener la app abierta cuando alguien use el código.',
+              )}
+            {/if}
           </p>
         {:else}
           <p class="empty">{t('En este servidor solo invitan el dueño y los administradores.')}</p>
         {/if}
-      {:else}
-        <button
-          class="switch-row"
-          role="switch"
-          aria-checked={server.muted}
-          disabled={busy}
-          onclick={toggleMuted}
-        >
-          <span class="switch-text">
-            <span class="switch-title">{t('Silenciar este servidor')}</span>
-            <span class="switch-hint">
-              {t(
-                'No se marca como pendiente en la barra de servidores cuando hay mensajes nuevos. Dentro del servidor sigues viendo qué canales tienen novedades.',
-              )}
+      {:else if section === 'host'}
+        {#if server.isOwner}
+          <button
+            class="switch-row"
+            role="switch"
+            aria-checked={hosting}
+            disabled={busy || hostAsk}
+            onclick={() => (hostAsk = true)}
+          >
+            <span class="switch-text">
+              <span class="switch-title">{t('Alojar este servidor en este equipo')}</span>
+              <span class="switch-hint">
+                {t(
+                  'Tu equipo lo guarda entero y se lo da a los demás, para que no dependa de quién esté conectado.',
+                )}
+              </span>
             </span>
-          </span>
-          <span class="switch" class:on={server.muted} aria-hidden="true"></span>
-        </button>
+            <span class="switch" class:on={hosting} aria-hidden="true"></span>
+          </button>
+          {#if hostAsk && !hosting}
+            <div class="host-ask">
+              <strong>
+                <Rich text={t('¿Alojar {name} en este equipo?')} values={{ name: server.name }} />
+              </strong>
+              <ul>
+                <li>
+                  {t(
+                    'Guardará todos los mensajes y archivos del servidor, también los que no se descargan solos.',
+                  )}
+                </li>
+                <li>
+                  {t('Los invitados de cualquier miembro entrarán por tu equipo, esté o no quien invitó.')}
+                </li>
+                <li>
+                  {t('Al cerrar la ventana, friendzz seguirá en marcha en la bandeja del sistema.')}
+                </li>
+                <li>
+                  {t('Solo funciona mientras tu equipo esté encendido y con conexión.')}
+                </li>
+              </ul>
+              <div class="host-actions">
+                <button class="btn quiet" onclick={() => (hostAsk = false)}>{t('Cancelar')}</button>
+                <button class="btn primary" onclick={() => setHosted(true)} disabled={busy}>
+                  {t('Alojar aquí')}
+                </button>
+              </div>
+            </div>
+          {:else if hostAsk}
+            <div class="host-ask">
+              <strong>{t('¿Dejar de alojarlo?')}</strong>
+              <p>
+                {t(
+                  'No se borra nada. Los mensajes volverán a llegar solo cuando coincidáis conectados, y cada invitación dependerá de quien la hizo.',
+                )}
+              </p>
+              <div class="host-actions">
+                <button class="btn quiet" onclick={() => (hostAsk = false)}>{t('No')}</button>
+                <button class="btn danger" onclick={() => setHosted(false)} disabled={busy}>
+                  {t('Sí, dejar de alojar')}
+                </button>
+              </div>
+            </div>
+          {:else if hosting}
+            <p class="hint">
+              {t(
+                'Deja friendzz abierto: al cerrar la ventana sigue en la bandeja del sistema. Si apagas el equipo, el servidor funciona como antes hasta que vuelvas.',
+              )}
+            </p>
+          {/if}
+        {:else if server.host}
+          <div class="host-card">
+            <span class="host-icon"><Icon name="host" size={20} /></span>
+            <span class="host-text">
+              <span class="host-name">
+                {t('Alojado por {name}', { name: server.host.name || t('su dueño') })}
+              </span>
+              <span class="host-state" class:on={server.host.online}>
+                <span class="dot" aria-hidden="true"></span>
+                {server.host.online ? t('Conectado') : t('Sin conexión ahora mismo')}
+              </span>
+            </span>
+          </div>
+          <p class="hint">
+            {t(
+              'Su equipo guarda el servidor entero. Mientras esté encendido, recibes lo que te hayas perdido y entran los invitados aunque quien invitó no esté.',
+            )}
+          </p>
+        {:else}
+          <p class="empty">
+            {t(
+              'Este servidor no está alojado en ningún equipo: los mensajes llegan cuando coincides conectado con alguien que ya los tenga.',
+            )}
+          </p>
+        {/if}
+      {:else if section === 'danger'}
+        <form class="doom" onsubmit={destroy}>
+          <strong>{t('Eliminar servidor')}</strong>
+          <p>
+            {t(
+              'Desaparece para todos sus miembros, con sus canales, mensajes y archivos. No se puede deshacer.',
+            )}
+          </p>
+          <div class="field">
+            <label for="server-doom">
+              <Rich
+                text={t('Escribe {name} para confirmar')}
+                values={{ name: server.name }}
+              />
+            </label>
+            <input
+              id="server-doom"
+              class="input"
+              bind:value={typed}
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <button class="btn danger" type="submit" disabled={!sure || busy}>
+            <Icon name="trash" size={16} /> {t('Eliminar servidor')}
+          </button>
+        </form>
+      {:else}
+        <div class="field">
+          <span class="label" id="notify-label">{t('Avisos de este servidor')}</span>
+          <div class="levels" role="radiogroup" aria-labelledby="notify-label">
+            {#each notifyLevels as level (level.id)}
+              <button
+                class="level"
+                role="radio"
+                aria-checked={notifyLevel === level.id}
+                disabled={busy}
+                onclick={() => setNotify(level.id)}
+              >
+                <span class="radio" class:on={notifyLevel === level.id} aria-hidden="true"></span>
+                <span class="switch-text">
+                  <span class="switch-title">{level.title}</span>
+                  <span class="switch-hint">{level.hint}</span>
+                </span>
+              </button>
+            {/each}
+          </div>
+        </div>
 
         <div class="leave">
           <div class="leave-text">
@@ -777,8 +1163,154 @@
     font-size: var(--t-sm);
   }
   .people li {
+    flex-wrap: wrap;
     padding-left: var(--s-3);
     gap: var(--s-3);
+  }
+  .people li.open {
+    padding-bottom: var(--s-3);
+    background: var(--n-2);
+  }
+  .who {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    min-width: 0;
+    min-height: 40px;
+  }
+  .tools {
+    flex: none;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .tool {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2);
+  }
+  .tool-label {
+    color: var(--n-6);
+    font-size: var(--t-xs);
+    font-weight: 600;
+  }
+  .grow {
+    flex: 1;
+  }
+  .at {
+    margin-left: var(--s-1);
+    color: var(--n-6);
+    font-size: var(--t-xs);
+    font-weight: 400;
+  }
+  form.tool {
+    flex-direction: row;
+  }
+  .input.fix {
+    flex: 1;
+    min-width: 120px;
+    height: 30px;
+    font-size: var(--t-xs);
+  }
+  .role.muted {
+    color: var(--danger);
+  }
+  .btn.small {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-1);
+  }
+  .sub {
+    margin: 0;
+    color: var(--n-6);
+    font-size: var(--t-xs);
+    font-weight: 600;
+  }
+  .host-ask {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+    padding: var(--s-4);
+    border: 1px solid var(--n-4);
+    border-radius: var(--r-md);
+  }
+  .host-ask ul,
+  .host-ask p {
+    margin: 0;
+    color: var(--n-6);
+    font-size: var(--t-sm);
+    line-height: 1.5;
+  }
+  .host-ask ul {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
+    padding-left: var(--s-4);
+  }
+  .host-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--s-2);
+  }
+  .host-card {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    padding: var(--s-3);
+    border-radius: var(--r-md);
+    background: var(--n-1);
+  }
+  .host-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-sm);
+    background: var(--n-2);
+    color: var(--accent);
+  }
+  .host-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .host-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .host-state {
+    display: flex;
+    align-items: center;
+    gap: var(--s-1);
+    color: var(--n-6);
+    font-size: var(--t-xs);
+  }
+  .host-state .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--n-5);
+  }
+  .host-state.on .dot {
+    background: var(--accent);
+  }
+  .doom {
+    padding: var(--s-4);
+    border: 1px solid var(--danger);
+    border-radius: var(--r-md);
+  }
+  .doom p {
+    margin: 0;
+    color: var(--n-6);
+    font-size: var(--t-sm);
   }
   .role {
     flex: none;
@@ -951,6 +1483,40 @@
     background: var(--on-accent);
   }
 
+  .levels {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
+  }
+  .level {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s-3);
+    width: 100%;
+    padding: var(--s-3);
+    border-radius: var(--r-md);
+    background: var(--n-0);
+    text-align: left;
+    transition: background var(--fast);
+  }
+  .level:hover:not(:disabled) {
+    background: var(--n-1);
+  }
+  .level[aria-checked='true'] {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .radio {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 3px;
+    border-radius: 50%;
+    border: 2px solid var(--n-5);
+  }
+  .radio.on {
+    border-color: var(--accent);
+    background: radial-gradient(circle, var(--accent) 0 4px, transparent 5px);
+  }
   .leave {
     display: flex;
     align-items: center;

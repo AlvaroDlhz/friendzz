@@ -1,7 +1,8 @@
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
   import { tick, untrack } from 'svelte';
-  import { call, type Invite } from '../lib/api';
+  import { call, type Invite, type Person } from '../lib/api';
+  import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
   import CodeBox from './CodeBox.svelte';
@@ -73,8 +74,47 @@
     }
   }
 
+  /** Lo escrito en «Añadir contacto» es un @ y no un código. */
+  const byHandle = $derived(
+    app.dialog === 'contact' && /^@?[a-z0-9_.]{1,20}(#[0-9a-f]{0,16})?$/i.test(value.trim()) &&
+      !value.trim().startsWith('fzu'),
+  );
+  /** Gente de mis servidores con ese @; `null` mientras se busca. */
+  let people = $state<Person[] | null>(null);
+
+  $effect(() => {
+    const query = value.trim();
+    if (!byHandle) {
+      people = null;
+      return;
+    }
+    people = null;
+    // Se espera a que deje de teclear para no buscar a cada letra.
+    const timer = setTimeout(() => {
+      call<Person[]>('findPeople', { text: query }).then(
+        (found) => query === value.trim() && (people = found),
+        (e) => (error = errorText(e)),
+      );
+    }, 200);
+    return () => clearTimeout(timer);
+  });
+
+  const addPerson = (person: Person) =>
+    run(async () => {
+      await app.addPerson(person.id);
+      close();
+    });
+
   const addContact = () =>
     run(async () => {
+      // Con un @, Intro añade a la única persona encontrada.
+      if (byHandle) {
+        if (people?.length === 1) {
+          await app.addPerson(people[0].id);
+          close();
+        }
+        return;
+      }
       const peer = await call<string>('addContact', { code: value.trim() });
       await app.refresh();
       const contact = app.contacts.find((c) => c.id === peer);
@@ -122,26 +162,57 @@
   <Modal title={t('Añadir contacto')} onclose={close}>
     <form onsubmit={submit(addContact)}>
       <div class="field">
-        <label for="friend-code">{t('Código de la otra persona')}</label>
+        <label for="friend-code">{t('Código o @ de la otra persona')}</label>
         <!-- svelte-ignore a11y_autofocus -->
         <input
           id="friend-code"
           class="input mono"
           bind:value
-          placeholder="fzu_…"
+          placeholder={t('fzu_… o @nombre')}
           autocomplete="off"
           spellcheck="false"
           autofocus
         />
         {#if error}<p class="error">{error}</p>{/if}
       </div>
-      <button class="btn primary" type="submit" disabled={!value.trim() || busy}>
-        {t('Añadir contacto')}
-      </button>
+      {#if byHandle}
+        {#if people === null}
+          <p class="hint"><span class="spinner"></span> {t('Buscando…')}</p>
+        {:else if people.length === 0}
+          <p class="hint">
+            {t(
+              'No compartes ningún servidor con nadie que tenga ese @. Pídele su código de contacto.',
+            )}
+          </p>
+        {:else}
+          <ul class="people">
+            {#each people as person (person.id)}
+              <li>
+                <Avatar id={person.id} name={person.name} size={32} />
+                <span class="person">
+                  <strong>{person.name}</strong>
+                  <span>@{person.handle} · {person.servers.join(', ')}</span>
+                </span>
+                <button class="btn quiet" type="button" onclick={() => addPerson(person)} disabled={busy}>
+                  {person.isContact ? t('Abrir chat') : t('Añadir')}
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {:else}
+        <button class="btn primary" type="submit" disabled={!value.trim() || busy}>
+          {t('Añadir contacto')}
+        </button>
+      {/if}
     </form>
     <hr />
     <CodeBox label={t('Tu código, para que te añadan a ti')} {code} />
-    <p class="hint">{t('Basta con que uno de los dos añada al otro.')}</p>
+    <p class="hint">
+      {t(
+        'Basta con que uno de los dos añada al otro. Por @ solo se encuentra a gente de tus servidores.',
+      )}
+    </p>
   </Modal>
 {:else if app.dialog === 'server'}
   <Modal title={t('Añadir un servidor')} onclose={close}>
@@ -345,6 +416,41 @@
   .kind-text span {
     color: var(--n-6);
     font-size: var(--t-xs);
+  }
+  .people {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .people li {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    min-height: 48px;
+    padding: var(--s-1) var(--s-2);
+    border-radius: var(--r-sm);
+    background: var(--n-1);
+  }
+  .person {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .person span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--n-6);
+    font-size: var(--t-xs);
+  }
+  .people .btn {
+    flex: none;
   }
   .mono {
     font-family: var(--mono);

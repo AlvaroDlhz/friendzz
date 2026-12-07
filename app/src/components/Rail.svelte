@@ -44,12 +44,12 @@
 <nav class="rail" aria-label={t('Servidores')}>
   <button class="row" class:active={app.view.kind !== 'server'} onclick={() => app.openHome()}>
     <span class="item">
-      <Icon name="message" size={22} />
+      <Icon name="home" size={22} />
       {#if app.dmUnread > 0 && app.view.kind === 'server'}
         <span class="badge">{app.dmUnread > 99 ? '99+' : app.dmUnread}</span>
       {/if}
     </span>
-    <span class="name">{t('Mensajes directos')}</span>
+    <span class="name">{t('Inicio')}</span>
   </button>
 
   <span class="rule"></span>

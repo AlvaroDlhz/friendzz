@@ -13,6 +13,7 @@ mod crypto;
 mod error;
 mod event;
 mod files;
+mod games;
 mod links;
 mod node;
 mod proto;
@@ -22,5 +23,6 @@ mod views;
 pub mod voice;
 
 pub use error::{Error, Result};
+pub use event::Mention;
 pub use node::{Attachment, Config, DbKey, KeyStore, Network, Node};
 pub use views::*;

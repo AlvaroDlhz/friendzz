@@ -62,14 +62,11 @@ const messages: Messages = {
   'Añadir contacto': 'Kontakt hinzufügen',
   'Añadir imágenes': 'Bilder hinzufügen',
   'Añadir servidor': 'Server hinzufügen',
-  'Añadir un contacto': 'Kontakt hinzufügen',
   'Añadir un servidor': 'Server hinzufügen',
   'Apagar la cámara': 'Kamera ausschalten',
   'Aquí aparecen los GIFs que envías o recibes en tus chats. Marca con la estrella los que quieras tener siempre a mano.':
     'Hier erscheinen die GIFs, die du in deinen Chats sendest oder erhältst. Markiere mit dem Stern die, die du immer griffbereit haben willst.',
   'Aquí empieza tu conversación con {name}': 'Hier beginnt deine Unterhaltung mit {name}',
-  'Aquí no hay servidor central: los mensajes van directamente entre los equipos de quienes hablan. Elige por dónde empezar.':
-    'Hier gibt es keinen zentralen Server: Nachrichten gehen direkt zwischen den Computern der Gesprächspartner hin und her. Wähle, womit du anfangen willst.',
   'Aquí solo ves las tuyas. La entrada pasa por tu equipo: tienes que tener la app abierta cuando alguien use el código.':
     'Hier siehst du nur deine eigenen. Der Beitritt läuft über deinen Computer: Die App muss geöffnet sein, wenn jemand den Code verwendet.',
   'Archivo': 'Datei',
@@ -92,8 +89,6 @@ const messages: Messages = {
   'Bajar': 'Nach unten',
   'Bajar {name}': '{name} nach unten',
   'base de datos': 'Datenbank',
-  'Basta con que uno de los dos añada al otro.':
-    'Es genügt, wenn einer von euch den anderen hinzufügt.',
   'Borrar': 'Löschen',
   'Borrar búsqueda': 'Suche löschen',
   'Buscando…': 'Suche läuft…',
@@ -151,7 +146,6 @@ const messages: Messages = {
     'Verschlüsselt. Es ist kein System-Schlüsselbund verfügbar, deshalb liegt der Schlüssel in einer Datei neben den Daten: Das schützt weniger, wenn jemand den ganzen Ordner kopiert.',
   'Clips y grabaciones': 'Clips und Aufnahmen',
   'Código de invitación': 'Einladungscode',
-  'Código de la otra persona': 'Code der anderen Person',
   'código no válido': 'ungültiger Code',
   'Color': 'Farbe',
   'Color {color}': 'Farbe {color}',
@@ -322,7 +316,6 @@ const messages: Messages = {
   'esto es una invitación a un servidor, no el código de una persona; úsala en «Añadir servidor»':
     'das ist eine Einladung zu einem Server, nicht der Code einer Person; verwende sie unter „Server hinzufügen“',
   'Expulsar': 'Entfernen',
-  'Expulsar a {name}': '{name} entfernen',
   'falta el canal': 'der Kanal fehlt',
   'falta la clave de la base de datos de este perfil':
     'der Datenbankschlüssel dieses Profils fehlt',
@@ -421,8 +414,6 @@ const messages: Messages = {
   'Listo': 'Fertig',
   'Llegará cuando haya alguien conectado que la tenga':
     'Es kommt an, sobald jemand verbunden ist, der es hat',
-  'Los administradores pueden crear, ordenar y eliminar canales, y decidir quién invita. Solo tú puedes expulsar y nombrar administradores.':
-    'Admins können Kanäle erstellen, sortieren und löschen und entscheiden, wer einlädt. Nur du kannst Mitglieder entfernen und Admins ernennen.',
   'Los del viernes': 'Die Freitagsrunde',
   'Los demás te ven desconectado, pero sigues recibiendo mensajes.':
     'Die anderen sehen dich als offline, aber du erhältst weiterhin Nachrichten.',
@@ -473,8 +464,6 @@ const messages: Messages = {
   'no puedes expulsarte': 'du kannst dich nicht selbst entfernen',
   'no se encontró en el llavero del sistema la clave de la base de datos':
     'der Datenbankschlüssel wurde im Schlüsselbund des Systems nicht gefunden',
-  'No se marca como pendiente en la barra de servidores cuando hay mensajes nuevos. Dentro del servidor sigues viendo qué canales tienen novedades.':
-    'Er wird in der Serverleiste nicht als ungelesen markiert, wenn es neue Nachrichten gibt. Im Server siehst du weiterhin, welche Kanäle Neues haben.',
   'No se pudieron cargar los emojis.': 'Die Emojis konnten nicht geladen werden.',
   'No se pudieron cargar los GIFs.': 'Die GIFs konnten nicht geladen werden.',
   'No se pudieron cargar los stickers.': 'Die Sticker konnten nicht geladen werden.',
@@ -605,7 +594,6 @@ const messages: Messages = {
   'Sí, salir': 'Ja, verlassen',
   'Siguiente': 'Weiter',
   'Siguiente (→)': 'Weiter (→)',
-  'Silenciar este servidor': 'Diesen Server stummschalten',
   'Silenciar micrófono': 'Mikrofon stummschalten',
   'Sin cifrar.': 'Unverschlüsselt.',
   'Sin descripción.': 'Keine Beschreibung.',
@@ -682,6 +670,255 @@ const messages: Messages = {
   'Ya está en tus stickers.': 'Es ist bereits in deinen Stickern.',
   'ya tienes la última versión': 'du hast bereits die neueste Version',
   'Zoom': 'Zoom',
+  'Tú: {text}': 'Du: {text}',
+  '{name}: {text}': '{name}: {text}',
+  'Estás al día: no tienes mensajes por leer.': 'Du bist auf dem neuesten Stand: keine ungelesenen Nachrichten.',
+  'Por leer': 'Ungelesen',
+  'Nuevo contacto': 'Neuer Kontakt',
+  'En voz ahora': 'Jetzt im Sprachchat',
+  'Estás aquí': 'Du bist hier',
+  'Entrar': 'Beitreten',
+  'Conectados ahora': 'Jetzt online',
+  'Ninguno de tus contactos está conectado.': 'Keiner deiner Kontakte ist online.',
+  'Conversaciones recientes': 'Letzte Unterhaltungen',
+  'Tienes {n} mensajes por leer.': { one: 'Du hast {n} ungelesene Nachricht.', other: 'Du hast {n} ungelesene Nachrichten.' },
+  'Inicio': 'Start',
+  'Encuesta': 'Umfrage',
+  'Una pregunta con opciones para votar': 'Eine Frage mit Optionen zum Abstimmen',
+  'Encuesta: {text}': 'Umfrage: {text}',
+  'Encuesta cerrada': 'Umfrage geschlossen',
+  'Puedes elegir varias': 'Du kannst mehrere wählen',
+  'Elige una opción': 'Wähle eine Option',
+  'Nadie ha votado todavía': 'Noch hat niemand abgestimmt',
+  '¿Cerrarla? Ya no se podrá votar.': 'Schließen? Danach kann nicht mehr abgestimmt werden.',
+  'Sí, cerrar': 'Ja, schließen',
+  'Cerrar encuesta': 'Umfrage schließen',
+  'Han votado {n} personas': { one: '{n} Person hat abgestimmt', other: '{n} Personen haben abgestimmt' },
+  'Crear encuesta': 'Umfrage erstellen',
+  'Pregunta': 'Frage',
+  '¿Qué quieres preguntar?': 'Was möchtest du fragen?',
+  'Opciones': 'Optionen',
+  'Opción {n}': 'Option {n}',
+  'Quitar opción': 'Option entfernen',
+  'Añadir opción': 'Option hinzufügen',
+  'Las opciones no pueden repetirse.': 'Optionen dürfen sich nicht wiederholen.',
+  'Permitir elegir varias': 'Mehrfachauswahl erlauben',
+  'Cada persona puede marcar más de una opción.': 'Jede Person kann mehr als eine Option ankreuzen.',
+  'Los votos se ven: cualquiera del chat sabe quién eligió qué.': 'Stimmen sind sichtbar: Alle im Chat sehen, wer was gewählt hat.',
+  'una encuesta necesita una pregunta y de dos a diez opciones distintas': 'eine Umfrage braucht eine Frage und zwei bis zehn verschiedene Optionen',
+  'la encuesta está cerrada': 'die Umfrage ist geschlossen',
+  'voto no válido': 'ungültige Stimme',
+  'Te han silenciado en este servidor. Puedes leer, pero no escribir.':
+    'Du wurdest auf diesem Server stummgeschaltet. Du kannst lesen, aber nicht schreiben.',
+  'Te han silenciado en este servidor hasta el {date}. Puedes leer, pero no escribir.':
+    'Du wurdest auf diesem Server bis {date} stummgeschaltet. Du kannst lesen, aber nicht schreiben.',
+  'Zona de peligro': 'Gefahrenzone',
+  'Hasta que lo quite': 'Bis ich es aufhebe',
+  '{name} ya puede escribir': '{name} kann wieder schreiben',
+  'Has silenciado a {name}': 'Du hast {name} stummgeschaltet',
+  'Has vetado a {name}': 'Du hast {name} gesperrt',
+  '{name} puede volver a entrar con una invitación':
+    '{name} kann mit einer Einladung wieder beitreten',
+  'Has eliminado «{name}»': 'Du hast „{name}“ gelöscht',
+  '¿Vetar a {name}? Sale del servidor, se borran sus mensajes y no podrá volver aunque tenga una invitación.':
+    '{name} sperren? Die Person verlässt den Server, ihre Nachrichten werden gelöscht und sie kann auch mit Einladung nicht zurückkommen.',
+  'Sí, vetar': 'Ja, sperren',
+  'Silenciado hasta el {date}': 'Stummgeschaltet bis {date}',
+  'Silenciado': 'Stumm',
+  'Moderar': 'Moderieren',
+  'Silenciado hasta que se lo quiten': 'Stummgeschaltet, bis es aufgehoben wird',
+  'Silenciar durante': 'Stummschalten für',
+  'Quitar silencio': 'Stummschaltung aufheben',
+  'Vetar': 'Sperren',
+  'Vetados': 'Gesperrt',
+  'Quitar veto': 'Sperre aufheben',
+  'Los administradores gestionan canales e invitaciones, eliminan mensajes y silencian a miembros. Solo tú puedes expulsar, vetar y nombrar administradores.':
+    'Admins verwalten Kanäle und Einladungen, löschen Nachrichten und schalten Mitglieder stumm. Nur du kannst Mitglieder entfernen, sperren und Admins ernennen.',
+  'Como administrador puedes silenciar a miembros y eliminar sus mensajes desde el chat. Expulsar y vetar es cosa del dueño.':
+    'Als Admin kannst du Mitglieder stummschalten und ihre Nachrichten im Chat löschen. Entfernen und Sperren ist Sache des Besitzers.',
+  'Eliminar servidor': 'Server löschen',
+  'Desaparece para todos sus miembros, con sus canales, mensajes y archivos. No se puede deshacer.':
+    'Er verschwindet für alle Mitglieder, samt Kanälen, Nachrichten und Dateien. Das lässt sich nicht rückgängig machen.',
+  'Escribe {name} para confirmar': 'Gib {name} ein, um zu bestätigen',
+  '«{name}» se ha eliminado': '„{name}“ wurde gelöscht',
+  'no puedes vetarte': 'du kannst dich nicht selbst sperren',
+  'ese servidor se eliminó': 'dieser Server wurde gelöscht',
+  'te han silenciado en este servidor': 'du wurdest auf diesem Server stummgeschaltet',
+  'todos': 'alle',
+  'Avisa a todo el canal': 'Benachrichtigt den ganzen Kanal',
+  'Mencionar': 'Erwähnen',
+  'Código o @ de la otra persona': 'Code oder @ der anderen Person',
+  'fzu_… o @nombre': 'fzu_… oder @name',
+  'No compartes ningún servidor con nadie que tenga ese @. Pídele su código de contacto.':
+    'Du teilst keinen Server mit jemandem, der dieses @ hat. Bitte die Person um ihren Kontaktcode.',
+  'Abrir chat': 'Chat öffnen',
+  'Añadir': 'Hinzufügen',
+  'Basta con que uno de los dos añada al otro. Por @ solo se encuentra a gente de tus servidores.':
+    'Es genügt, wenn einer den anderen hinzufügt. Per @ findest du nur Leute aus deinen Servern.',
+  'Avisos': 'Hinweise',
+  'Tu @ está repetido en {name}': 'Dein @ ist auf {name} schon vergeben',
+  'Otra persona lo tenía antes. Allí se te ve como @{handle} hasta que elijas otro o el dueño te ponga uno.':
+    'Jemand anderes hatte es zuerst. Dort erscheinst du als @{handle}, bis du ein anderes wählst oder der Besitzer dir eines gibt.',
+  'Cambiar mi @': 'Mein @ ändern',
+  'Te mencionan': 'Du wirst erwähnt',
+  '@ copiado': '@ kopiert',
+  'Copiar su @': '@ kopieren',
+  '{name} es ahora @{handle} en este servidor':
+    '{name} ist auf diesem Server jetzt @{handle}',
+  'Otro miembro tenía ese @ antes': 'Ein anderes Mitglied hatte dieses @ zuerst',
+  '@ repetido': '@ doppelt',
+  'Le pusiste este @ aquí. Cambiarlo por': 'Du hast hier dieses @ vergeben. Ändern in',
+  'Su @ está repetido. Ponerle aquí': 'Das @ ist doppelt. Hier vergeben',
+  '@nuevo': '@neu',
+  'Tu @': 'Dein @',
+  'Con él te mencionan y te encuentran en los servidores que compartís. De 3 a 20 letras minúsculas, números, puntos o guiones bajos.':
+    'Damit wirst du erwähnt und auf gemeinsamen Servern gefunden. 3 bis 20 Kleinbuchstaben, Ziffern, Punkte oder Unterstriche.',
+  'En «{name}» ya hay alguien con tu @. Allí se te ve como @{handle}.':
+    'Auf „{name}“ hat schon jemand dein @. Dort erscheinst du als @{handle}.',
+  '{name} te ha mencionado': '{name} hat dich erwähnt',
+  'En «{name}» ahora eres @{handle}': 'Auf „{name}“ bist du jetzt @{handle}',
+  'el @ debe tener entre 3 y 20 letras minúsculas, números, puntos o guiones bajos':
+    'das @ muss 3 bis 20 Kleinbuchstaben, Ziffern, Punkte oder Unterstriche haben',
+  'tu @ se cambia en tu perfil': 'dein eigenes @ änderst du in deinem Profil',
+  'ese miembro no tiene el @ repetido': 'das @ dieses Mitglieds ist nicht doppelt',
+  'ese @ ya lo usa otro miembro': 'ein anderes Mitglied nutzt dieses @ bereits',
+  'no puedes añadirte a ti mismo': 'du kannst dich nicht selbst hinzufügen',
+  'Enseñar a qué estoy jugando': 'Zeigen, was ich spiele',
+  'Tus contactos y la gente de tus servidores ven el nombre del juego que tienes abierto. Se detecta en tu equipo, sin cuentas ni tiendas de por medio, y no se guarda. En invisible no se enseña.':
+    'Deine Kontakte und die Leute auf deinen Servern sehen den Namen des Spiels, das du geöffnet hast. Es wird auf deinem Rechner erkannt, ganz ohne Konten oder Stores, und nicht gespeichert. Solange du unsichtbar bist, wird es nicht gezeigt.',
+  '{game} · oculto mientras estés invisible':
+    '{game} · verborgen, solange du unsichtbar bist',
+  'Ahora mismo no se detecta ningún juego abierto.':
+    'Gerade wird kein geöffnetes Spiel erkannt.',
+  'Se reconocen solos los juegos instalados con Steam, Epic o Heroic. Los demás se añaden a mano.':
+    'Mit Steam, Epic oder Heroic installierte Spiele werden automatisch erkannt. Alle anderen fügst du von Hand hinzu.',
+  'Mirando qué programas tienes abiertos…': 'Geöffnete Programme werden gesucht…',
+  'No se ve ningún programa abierto.': 'Kein geöffnetes Programm gefunden.',
+  'Programa abierto': 'Geöffnetes Programm',
+  'Elige el juego, que debe estar abierto': 'Wähle das Spiel; es muss geöffnet sein',
+  'Nombre que verán los demás': 'Name, den die anderen sehen',
+  'Añadir juego': 'Spiel hinzufügen',
+  'Añadir un juego que no se reconoce': 'Ein nicht erkanntes Spiel hinzufügen',
+  'Se reconocen solos {n} juegos instalados con Steam, Epic o Heroic. Los demás se añaden a mano.': {
+    one: '{n} mit Steam, Epic oder Heroic installiertes Spiel wird automatisch erkannt. Alle anderen fügst du von Hand hinzu.',
+    other: '{n} mit Steam, Epic oder Heroic installierte Spiele werden automatisch erkannt. Alle anderen fügst du von Hand hinzu.',
+  },
+  'Los demás ven a qué juegas': 'Die anderen sehen, was du spielst',
+  'Jugando a {game}': 'Spielt {game}',
+  'desde hace un momento': 'seit einem Moment',
+  'desde hace {n} minutos': {
+    one: 'seit {n} Minute',
+    other: 'seit {n} Minuten',
+  },
+  'desde hace {n} horas': {
+    one: 'seit {n} Stunde',
+    other: 'seit {n} Stunden',
+  },
+  'ponle un nombre al juego': 'gib dem Spiel einen Namen',
+  'elige un programa de la lista': 'wähle ein Programm aus der Liste',
+  'ya hay demasiados juegos añadidos': 'es wurden schon zu viele Spiele hinzugefügt',
+  'hecho': 'erledigt',
+  'Primeros pasos': 'Erste Schritte',
+  '{done} de {total}': '{done} von {total}',
+  'Ocultar': 'Ausblenden',
+  'Deja tu perfil a tu gusto': 'Richte dein Profil ein',
+  'Pon una foto y revisa tu @, que es como te mencionan y te encuentran.':
+    'Füge ein Foto hinzu und prüfe dein @, über das man dich erwähnt und findet.',
+  'Abrir mi perfil': 'Mein Profil öffnen',
+  'Añade a alguien': 'Füge jemanden hinzu',
+  'Pásale tu código, o pega el suyo. Basta con que lo haga uno de los dos.':
+    'Gib deinen Code weiter oder füge den der anderen Person ein. Es reicht, wenn es einer von euch tut.',
+  'Tengo el código de otra persona': 'Ich habe den Code einer anderen Person',
+  'Entra en un servidor': 'Tritt einem Server bei',
+  'Un servidor es un grupo con canales de texto y de voz. Crea el tuyo o entra en uno con una invitación.':
+    'Ein Server ist eine Gruppe mit Text- und Sprachkanälen. Erstelle deinen eigenen oder tritt einem mit einer Einladung bei.',
+  'Con el micrófono apagado': 'Mikrofon aus',
+  'Aquí no hay servidor central: los mensajes van directamente entre los equipos de quienes hablan.':
+    'Hier gibt es keinen zentralen Server: Nachrichten gehen direkt zwischen den Rechnern der Gesprächspartner hin und her.',
+  'Jugando ahora': 'Spielen gerade',
+  'de {name}': 'von {name}',
+  'Entrar en {name}': '{name} beitreten',
+  '{n} personas': { one: '{n} Person', other: '{n} Personen' },
+  'Todos los mensajes': 'Alle Nachrichten',
+  'Un aviso del sistema con cada mensaje de cualquier canal.':
+    'Eine Systembenachrichtigung bei jeder Nachricht in jedem Kanal.',
+  'Solo menciones': 'Nur Erwähnungen',
+  'Aviso solo cuando te mencionan. Lo demás se marca como pendiente, sin avisar.':
+    'Benachrichtigung nur, wenn du erwähnt wirst. Alles andere wird als ungelesen markiert, ohne Hinweis.',
+  'No se marca como pendiente en la barra de servidores. Solo te enteras si te mencionan.':
+    'Er wird in der Serverleiste nicht als ungelesen markiert. Du erfährst es nur, wenn du erwähnt wirst.',
+  'Avisos de este servidor': 'Benachrichtigungen dieses Servers',
+  'Notificaciones': 'Benachrichtigungen',
+  'Avisos del sistema': 'Systembenachrichtigungen',
+  'Un aviso de tu sistema cuando te escriben por mensaje directo o te mencionan y no tienes ese chat a la vista. Solo mientras friendzz está abierto.':
+    'Eine Benachrichtigung deines Systems, wenn dir jemand direkt schreibt oder dich erwähnt und du diesen Chat nicht vor dir hast. Nur solange friendzz geöffnet ist.',
+  'Tu sistema o tu navegador tienen bloqueados los avisos de friendzz. Permítelos en sus ajustes.':
+    'Dein System oder dein Browser blockiert die Benachrichtigungen von friendzz. Erlaube sie in dessen Einstellungen.',
+  'Enseñar el texto del mensaje': 'Nachrichtentext anzeigen',
+  'Apagado, el aviso solo dice quién te escribe. Tu sistema guarda un historial de avisos que queda fuera del cifrado de friendzz.':
+    'Ausgeschaltet nennt die Benachrichtigung nur, wer dir schreibt. Dein System führt einen Benachrichtigungsverlauf, der außerhalb der Verschlüsselung von friendzz liegt.',
+  'Sonidos': 'Töne',
+  'Un sonido corto con cada mensaje nuevo, y otro distinto cuando te mencionan.':
+    'Ein kurzer Ton bei jeder neuen Nachricht und ein anderer, wenn du erwähnt wirst.',
+  'Probar aviso': 'Benachrichtigung testen',
+  'En «No molestar» no hay avisos ni sonidos. De cada servidor eliges en sus ajustes si se avisa de todo, solo de las menciones o de nada.':
+    'Bei „Nicht stören“ gibt es weder Benachrichtigungen noch Töne. Für jeden Server legst du in dessen Einstellungen fest, ob du über alles, nur über Erwähnungen oder gar nicht benachrichtigt wirst.',
+  'Te ha mencionado': 'Hat dich erwähnt',
+  'Mensaje nuevo': 'Neue Nachricht',
+  'Así se ven los avisos de friendzz.':
+    'So sehen die Benachrichtigungen von friendzz aus.',
+  '{n} mensajes nuevos mientras no estabas': { one: '{n} neue Nachricht, während du weg warst', other: '{n} neue Nachrichten, während du weg warst' },
+  'y {n} mensajes más': { one: 'und {n} weitere Nachricht', other: 'und {n} weitere Nachrichten' },
+  '{name} en #{channel} · {server}': '{name} in #{channel} · {server}',
+  '{name} · {server}': '{name} · {server}',
+  'Escribe en la conversación': 'Im Thread schreiben',
+  'Conversación': 'Thread',
+  'Cerrar conversación': 'Thread schließen',
+  'Aún no hay respuestas. Escribe la primera.':
+    'Noch keine Antworten. Schreib die erste.',
+  'Iniciar conversación': 'Thread starten',
+  '{n} mensajes': { one: '{n} Nachricht', other: '{n} Nachrichten' },
+  'Conversación: {n} mensajes': { one: 'Thread: {n} Nachricht', other: 'Thread: {n} Nachrichten' },
+  'Conversación: {n} mensajes, con novedades': { one: 'Thread: {n} Nachricht, mit Neuem', other: 'Thread: {n} Nachrichten, mit Neuem' },
+  'Abrir conversación': 'Thread öffnen',
+  'dentro de una conversación no se abre otra':
+    'in einem Thread kann kein weiterer Thread gestartet werden',
+  'Conectado': 'Verbunden',
+  'Sin conexión ahora mismo': 'Gerade nicht verbunden',
+  'Alojar aquí': 'Hier hosten',
+  'Abrir friendzz': 'friendzz öffnen',
+  'Salir de friendzz': 'friendzz beenden',
+  'friendzz sigue en marcha: este equipo aloja un servidor':
+    'friendzz läuft weiter: Dieser Rechner hostet einen Server',
+  'Alojamiento': 'Hosting',
+  'Este equipo aloja el servidor': 'Dieser Rechner hostet jetzt den Server',
+  'Este equipo ya no aloja el servidor': 'Dieser Rechner hostet den Server nicht mehr',
+  'Aquí solo ves las tuyas. La entrada pasa por el equipo de {name}, que aloja el servidor: tiene que estar encendido cuando alguien use el código.':
+    'Hier siehst du nur deine eigenen. Der Beitritt läuft über den Rechner von {name}, der den Server hostet: Er muss an sein, wenn jemand den Code benutzt.',
+  'Alojar este servidor en este equipo': 'Diesen Server auf diesem Rechner hosten',
+  'Tu equipo lo guarda entero y se lo da a los demás, para que no dependa de quién esté conectado.':
+    'Dein Rechner speichert ihn vollständig und gibt ihn an die anderen weiter, damit es nicht davon abhängt, wer gerade online ist.',
+  '¿Alojar {name} en este equipo?': '{name} auf diesem Rechner hosten?',
+  'Guardará todos los mensajes y archivos del servidor, también los que no se descargan solos.':
+    'Er speichert alle Nachrichten und Dateien des Servers, auch die, die nicht von selbst heruntergeladen werden.',
+  'Los invitados de cualquier miembro entrarán por tu equipo, esté o no quien invitó.':
+    'Eingeladene aller Mitglieder treten über deinen Rechner bei, egal ob die einladende Person online ist.',
+  'Al cerrar la ventana, friendzz seguirá en marcha en la bandeja del sistema.':
+    'Wenn du das Fenster schließt, läuft friendzz im Infobereich weiter.',
+  'Solo funciona mientras tu equipo esté encendido y con conexión.':
+    'Das funktioniert nur, solange dein Rechner eingeschaltet und verbunden ist.',
+  '¿Dejar de alojarlo?': 'Hosting beenden?',
+  'No se borra nada. Los mensajes volverán a llegar solo cuando coincidáis conectados, y cada invitación dependerá de quien la hizo.':
+    'Es wird nichts gelöscht. Nachrichten kommen wieder nur an, wenn ihr gleichzeitig online seid, und jede Einladung hängt von der Person ab, die sie erstellt hat.',
+  'Sí, dejar de alojar': 'Ja, Hosting beenden',
+  'Deja friendzz abierto: al cerrar la ventana sigue en la bandeja del sistema. Si apagas el equipo, el servidor funciona como antes hasta que vuelvas.':
+    'Lass friendzz offen: Beim Schließen des Fensters bleibt es im Infobereich. Wenn du den Rechner ausschaltest, funktioniert der Server wie vorher, bis du zurück bist.',
+  'Alojado por {name}': 'Gehostet von {name}',
+  'su dueño': 'dem Besitzer',
+  'Su equipo guarda el servidor entero. Mientras esté encendido, recibes lo que te hayas perdido y entran los invitados aunque quien invitó no esté.':
+    'Dieser Rechner speichert den ganzen Server. Solange er an ist, bekommst du, was du verpasst hast, und Eingeladene können beitreten, auch wenn die einladende Person nicht da ist.',
+  'Este servidor no está alojado en ningún equipo: los mensajes llegan cuando coincides conectado con alguien que ya los tenga.':
+    'Dieser Server wird auf keinem Rechner gehostet: Nachrichten kommen an, wenn du gleichzeitig mit jemandem online bist, der sie schon hat.',
 };
 
 export default messages;

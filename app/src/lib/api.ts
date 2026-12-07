@@ -17,6 +17,67 @@ export interface Me {
   avatar: string | null;
   status: OwnStatus;
   statusText: string;
+  /** Mi @, sin la arroba. */
+  handle: string;
+  /** Lo elegí yo; si no, sale de mi nombre. */
+  handleSet: boolean;
+  /** A qué juego ahora, tal como lo ven los demás. */
+  activity: Activity | null;
+}
+/** Juego en marcha y desde cuándo. */
+export interface Activity {
+  name: string;
+  since: number;
+}
+/** Alguien que conozco y que está jugando ahora. */
+export interface Player {
+  id: string;
+  name: string;
+  avatar: string | null;
+  game: string;
+  since: number;
+  /** Mi conversación directa con esa persona, si es contacto. */
+  chat: string | null;
+  /** Servidores que comparto con esa persona. */
+  servers: string[];
+}
+/** Juego añadido a mano: cualquier programa con ese nombre de archivo. */
+export interface ManualGame {
+  name: string;
+  exe: string;
+}
+/** Lo que este equipo sabe de a qué se juega en él. */
+export interface Games {
+  /** Si se enseña a los demás. */
+  enabled: boolean;
+  /** Si este programa puede mirar los programas abiertos. */
+  available: boolean;
+  /** Lo detectado, se enseñe o no. */
+  playing: Activity | null;
+  /** Juegos de las tiendas que se reconocen solos. */
+  known: number;
+  manual: ManualGame[];
+}
+/** Alguien de mis servidores, al buscarlo por su @. */
+export interface Person {
+  id: string;
+  name: string;
+  avatar: string | null;
+  handle: string;
+  /** Su @ es justo el buscado, no solo empieza igual. */
+  exact: boolean;
+  /** Servidores que comparto con esa persona. */
+  servers: string[];
+  isContact: boolean;
+}
+/** Una mención dentro del texto de un mensaje, en unidades UTF-16. */
+export interface Mention {
+  start: number;
+  len: number;
+  /** A quién; `null` es a todos. */
+  id: string | null;
+  /** Soy yo, o es a todos. */
+  me: boolean;
 }
 export interface Security {
   /** Dónde está la clave que cifra la base; `none` si no está cifrada. */
@@ -38,12 +99,40 @@ export interface Contact {
   avatar: string | null;
   status: Status;
   statusText: string;
+  /** Me escribió sin que yo lo hubiera añadido y aún no he abierto su chat. */
+  isNew: boolean;
+  /** Su @; con `#` y unas letras de su clave si otro contacto lo repite. */
+  handle: string;
+  /** A qué juega ahora. */
+  activity: Activity | null;
+}
+/** Lo último de una conversación o de un canal, y cuánto queda por leer. */
+export interface InboxEntry {
+  /** La conversación directa o el servidor. */
+  chat: string;
+  /** El canal, si es de un servidor. */
+  channel: string | null;
+  channelName: string | null;
+  unread: number;
+  /** Cuántos de ellos me mencionan. */
+  mentions: number;
+  last: Preview | null;
+}
+/** Un mensaje resumido, para enseñarlo en una lista. */
+export interface Preview {
+  authorName: string;
+  mine: boolean;
+  ts: number;
+  text: string;
+  attachment: 'image' | 'video' | 'file' | 'gif' | 'sticker' | 'poll' | null;
 }
 export interface Server {
   id: string;
   name: string;
   owner: string;
   isOwner: boolean;
+  /** Aviso de cada mensaje de este servidor, no solo de las menciones. */
+  notifyAll: boolean;
   /** Soy administrador: gestiono canales e invitaciones. */
   isAdmin: boolean;
   icon: string | null;
@@ -53,6 +142,30 @@ export interface Server {
   /** Cualquier miembro puede invitar, no solo dueño y administradores. */
   invitesOpen: boolean;
   canInvite: boolean;
+  /** Me han silenciado: no puedo escribir aquí. */
+  silenced: boolean;
+  /** Hasta cuándo, si tiene fin. */
+  silencedUntil: number | null;
+  /** Mi @ en este servidor. */
+  handle: string;
+  /** Otro miembro lo tenía antes: aquí se me ve con la marca de mi clave. */
+  handleClash: boolean;
+  /** Quien lo aloja en su equipo, si su dueño lo ha puesto a alojar. */
+  host: ServerHost | null;
+}
+/** Quien aloja un servidor: su equipo lo guarda entero y lo da a los demás. */
+export interface ServerHost {
+  id: string;
+  name: string;
+  /** Es este equipo. */
+  mine: boolean;
+  online: boolean;
+}
+/** Alguien vetado en un servidor: no puede volver a entrar. */
+export interface Ban {
+  id: string;
+  name: string;
+  avatar: string | null;
 }
 /** Una invitación mía que sigue valiendo. */
 export interface Invite {
@@ -115,6 +228,17 @@ export interface Member {
   avatar: string | null;
   status: Status | OwnStatus;
   statusText: string;
+  /** Silenciado ahora mismo: no puede escribir. */
+  silenced: boolean;
+  silencedUntil: number | null;
+  /** A qué juega ahora. */
+  activity: Activity | null;
+  /** Su @ en este servidor. */
+  handle: string;
+  /** Otro miembro tenía ese @ antes: se le ve con la marca de su clave. */
+  handleClash: boolean;
+  /** Ese @ se lo puso el dueño. */
+  handleFixed: boolean;
 }
 export interface Message {
   id: string;
@@ -131,6 +255,43 @@ export interface Message {
   sticker: { pack: string; packName: string } | null;
   /** Vistas previas de sus enlaces, si quien lo envió las adjuntó. */
   links: LinkInfo[];
+  /** Si es una encuesta (la pregunta va en `text`), sus opciones y votos. */
+  poll: Poll | null;
+  /** A quién menciona y en qué tramos del texto. */
+  mentions: Mention[];
+  /** Me menciona a mí (o a todos) y no es mío. */
+  mentionsMe: boolean;
+  /** Si va dentro de una conversación, el mensaje del que cuelga. */
+  threadRoot: string | null;
+  /** La conversación que cuelga de este mensaje; en uno de dentro, la suya. */
+  thread: ThreadInfo | null;
+}
+/** Resumen de la conversación que cuelga de un mensaje. */
+export interface ThreadInfo {
+  count: number;
+  /** Cuándo se escribió lo último. */
+  last: number;
+  /** Cuántos mensajes de otros no he visto. */
+  unread: number;
+  /** Es cosa mía: el mensaje del que cuelga es mío o he escrito en ella. */
+  involved: boolean;
+}
+export interface Poll {
+  options: PollOption[];
+  /** Si se puede elegir más de una opción. */
+  multiple: boolean;
+  /** Cerrada por su autor: ya no se vota. */
+  closed: boolean;
+  /** Cuántas personas han votado. */
+  voters: number;
+}
+export interface PollOption {
+  text: string;
+  votes: number;
+  /** Si es una de las que elegí yo. */
+  mine: boolean;
+  /** Nombres de quienes la eligieron. */
+  voters: string[];
 }
 /** Un pack de stickers mío o guardado. */
 export interface StickerPack {
@@ -214,6 +375,9 @@ export type NodeEvent =
   | { type: 'stickers' }
   | { type: 'joinDenied'; server: string }
   | { type: 'expelled'; server: string; name: string }
+  | { type: 'serverDeleted'; server: string; name: string }
+  | { type: 'mentioned'; chat: string; channel: string; message: Message }
+  | { type: 'handleAssigned'; server: string; name: string; handle: string }
   | { type: 'outdated' }
   | { type: 'artifacts'; chat: string; channel: string }
   | { type: 'board'; chat: string; channel: string; items: BoardEntry[] }

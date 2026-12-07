@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { t } from '../lib/i18n.svelte';
+  import { dateFormat, t, tn } from '../lib/i18n.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { call, inTauri, openLink, type FileInfo, type Message } from '../lib/api';
-  import { pieces } from '../lib/links';
+  import { parts, plain, scan, suggest, typing, type Mentionable } from '../lib/mentions';
   import * as files from '../lib/files.svelte';
   import { app, message as errorText, SEARCH_PAGE, type Tab } from '../lib/state.svelte';
   import {
@@ -14,9 +14,12 @@
     formatTime,
     sameDay,
     statusLabel,
+    playingLabel,
   } from '../lib/format';
   import Attachment from './Attachment.svelte';
   import Sticker from './Sticker.svelte';
+  import Poll from './Poll.svelte';
+  import PollDialog from './PollDialog.svelte';
   import StickerCard from './StickerCard.svelte';
   import Avatar from './Avatar.svelte';
   import Board from './Board.svelte';
@@ -29,6 +32,14 @@
   import Picker from './Picker.svelte';
   import Modal from './Modal.svelte';
   import Rich from './Rich.svelte';
+  import Self from './Chat.svelte';
+
+  /** Es el panel de la conversación de un mensaje, no el chat entero. */
+  let { thread = false }: { thread?: boolean } = $props();
+  /** Los mensajes que se enseñan: los del chat o los de la conversación. */
+  const list = $derived(thread ? (app.thread?.messages ?? []) : app.messages);
+  /** El mensaje del que cuelga lo que se escribe aquí, si es una conversación. */
+  const root = $derived(thread ? app.thread?.root : undefined);
 
   /** Mensajes seguidos del mismo autor se agrupan si distan menos de esto. */
   const GROUP_MS = 5 * 60_000;
@@ -47,7 +58,13 @@
     { id: 'image', icon: 'image', label: t('Imagen'), hint: t('Fotos y capturas') },
     { id: 'video', icon: 'video', label: t('Vídeo'), hint: t('Clips y grabaciones') },
     { id: 'file', icon: 'file', label: t('Archivo'), hint: t('Cualquier archivo, hasta 100 MB') },
+    // Dentro de una conversación no hay encuestas.
+    ...(thread
+      ? []
+      : [{ id: 'poll', icon: 'poll', label: t('Encuesta'), hint: t('Una pregunta con opciones para votar') }]),
   ]);
+  /** Se está creando una encuesta. */
+  let polling = $state(false);
   const ACCEPT: Record<string, string> = {
     image: 'image/jpeg,image/png,image/webp,image/gif',
     video: 'video/mp4,video/webm,video/ogg',
@@ -67,7 +84,7 @@
   let viewing = $state<FileInfo | null>(null);
   /** Imágenes y vídeos del chat ya descargados, para pasar de uno a otro. */
   const media = $derived(
-    app.messages.flatMap((m) =>
+    list.flatMap((m) =>
       m.file && m.file.kind !== 'file' && (m.file.ready || files.transfers[m.file.id]?.state === 'ready')
         ? [m.file]
         : [],
@@ -202,7 +219,7 @@
   });
 
   function onWindowKey(e: KeyboardEvent) {
-    if (app.tab !== 'chat') return;
+    if (thread || app.tab !== 'chat') return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       void openSearch();
@@ -217,16 +234,92 @@
     app.isNotes ? t('Notas privadas') : (app.contact?.name ?? app.channel?.name ?? ''),
   );
   const placeholder = $derived(
-    app.isNotes
+    thread
+      ? t('Escribe en la conversación')
+      : app.isNotes
       ? t('Escribe una nota')
       : app.view.kind === 'dm'
         ? t('Escribe a {name}', { name: title })
         : t('Escribe en #{name}', { name: title }),
   );
 
+  /** A quién se puede mencionar en este chat. */
+  const people = $derived.by<Mentionable[]>(() => {
+    if (app.view.kind === 'server') {
+      return app.members.map((m) => ({ id: m.id, handle: m.handle, name: m.name }));
+    }
+    const other = app.contact;
+    const me = app.me;
+    if (app.isNotes || !other || !me) return [];
+    return [
+      { id: other.id, handle: other.handle, name: other.name },
+      { id: me.id, handle: me.handle, name: me.name },
+    ];
+  });
+  /** Mencionar a todos es cosa de quien modera el servidor. */
+  const pingsAll = $derived(!!app.server && (app.server.isOwner || app.server.isAdmin));
+
+  /** La mención que se está escribiendo, si el cursor está en una. */
+  let mentioning = $state<{ start: number; query: string } | null>(null);
+  let mentionIndex = $state(0);
+  const mentionOptions = $derived.by(() => {
+    if (!mentioning) return [];
+    const list = suggest(
+      people.filter((p) => p.id !== app.me?.id),
+      mentioning.query,
+    ).map((p) => ({ key: p.id, handle: p.handle, name: p.name, id: p.id as string | null }));
+    const all = t('todos');
+    if (pingsAll && all.startsWith(mentioning.query)) {
+      list.push({ key: 'all', handle: all, name: t('Avisa a todo el canal'), id: null });
+    }
+    return list;
+  });
+
+  function trackMention() {
+    const el = input;
+    const next =
+      el && el.selectionStart === el.selectionEnd ? typing(draft, el.selectionStart) : null;
+    if (next?.start !== mentioning?.start || next?.query !== mentioning?.query) mentionIndex = 0;
+    mentioning = next;
+  }
+
+  async function pickMention(handle: string) {
+    const m = mentioning;
+    if (!m || !input) return;
+    const rest = draft.slice(input.selectionStart);
+    mentioning = null;
+    await setDraft(`${draft.slice(0, m.start)}@${handle} ${rest.replace(/^ /, '')}`);
+    const caret = m.start + handle.length + 2;
+    input.focus();
+    input.setSelectionRange(caret, caret);
+  }
+
+  /** Puedo quitar ese mensaje de otro: modero el servidor y no es del dueño. */
+  function moderates(msg: Message): boolean {
+    const server = app.server;
+    if (!server || msg.mine) return false;
+    return server.isOwner || (server.isAdmin && msg.author !== server.owner);
+  }
+
+  /** Me han silenciado en este servidor: leo, pero no escribo. */
+  const silenced = $derived(app.server?.silenced ?? false);
+  const silencedNote = $derived.by(() => {
+    const until = app.server?.silencedUntil;
+    if (!until) return t('Te han silenciado en este servidor. Puedes leer, pero no escribir.');
+    const date = dateFormat({
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(until);
+    return t('Te han silenciado en este servidor hasta el {date}. Puedes leer, pero no escribir.', {
+      date,
+    });
+  });
+
   // Al cambiar de chat: ir al final y enfocar el cuadro de texto.
   $effect(() => {
-    void app.chatKey;
+    void (thread ? app.thread?.root.id : app.chatKey);
     pinned = true;
     draft = '';
     replyingTo = null;
@@ -246,13 +339,25 @@
 
   // Al llegar mensajes: seguir abajo solo si ya estábamos abajo.
   $effect(() => {
-    void app.arrivals;
+    void (thread ? app.threadArrivals : app.arrivals);
     if (pinned) void tick().then(toBottom);
   });
 
+  // Al cerrar la conversación se vuelve a escribir en el chat.
+  let hadThread = false;
+  $effect(() => {
+    const open = !!app.thread;
+    if (!thread && hadThread && !open) input?.focus();
+    hadThread = open;
+  });
+
+  function openThread(msg: Message) {
+    app.openThread(msg).catch((e) => app.notify(errorText(e), 'error'));
+  }
+
   // Si eliminan el mensaje al que respondía o que editaba, se cancela.
   $effect(() => {
-    const ids = new Set(app.messages.map((m) => m.id));
+    const ids = new Set(list.map((m) => m.id));
     if (replyingTo && !ids.has(replyingTo.id)) replyingTo = null;
     if (editing && !ids.has(editing.id)) cancelCompose();
   });
@@ -311,7 +416,7 @@
     picking = null;
     pinned = true;
     try {
-      await call(cmd, { ...target, ...what, replyTo: reply?.id });
+      await call(cmd, { ...target, ...what, replyTo: reply?.id, thread: root?.id });
     } catch (e) {
       replyingTo ??= reply;
       app.notify(errorText(e), 'error');
@@ -331,6 +436,10 @@
   // ── Adjuntos ────────────────────────────────────────────────────────
 
   function pickFile(kind: string) {
+    if (kind === 'poll') {
+      polling = true;
+      return;
+    }
     if (!picker) return;
     picker.accept = ACCEPT[kind] ?? '';
     picker.value = '';
@@ -412,7 +521,8 @@
 
   // En la app, quien ve los archivos arrastrados es la ventana, no la página.
   onMount(() => {
-    if (!inTauri) return;
+    // Lo que se suelta sobre la ventana va al chat, no a la conversación.
+    if (!inTauri || thread) return;
     let stop: (() => void) | undefined;
     let gone = false;
     void getCurrentWebview()
@@ -444,10 +554,18 @@
     if (outside) dragging = 0;
   }
 
+  /** Lo que se arrastra sobre la conversación no es cosa del chat de debajo. */
+  function own(e: DragEvent): boolean {
+    if (!hasFiles(e)) return false;
+    if (thread) e.stopPropagation();
+    return true;
+  }
+
   function onDrop(e: DragEvent) {
     const dropped = e.dataTransfer?.files;
     if (!dropped?.length && !hasFiles(e)) return;
     e.preventDefault();
+    if (thread) e.stopPropagation();
     dragging = 0;
     if (!dropped?.length) {
       app.notify(t('No se pudo leer lo que soltaste. Prueba con el botón de adjuntar.'), 'error');
@@ -474,6 +592,7 @@
           i === 0 ? reply?.id : undefined,
           (f) => upload && (upload.fraction = f),
           abort.signal,
+          root?.id,
         );
         pinned = true;
         staged = staged.filter((s) => s !== item);
@@ -500,11 +619,12 @@
     replyingTo = null;
     await setDraft('');
     try {
+      const mentions = scan(text, people, pingsAll);
       if (edit) {
-        if (text !== edit.text) await app.edit(edit.id, text);
+        if (text !== plain(edit, people)) await app.edit(edit.id, text, mentions);
       } else {
         pinned = true;
-        await app.send(text, reply?.id);
+        await app.send(text, reply?.id, mentions, root?.id);
       }
     } catch (e) {
       if (!draft) {
@@ -517,6 +637,24 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (mentioning && mentionOptions.length > 0 && !e.isComposing) {
+      const n = mentionOptions.length;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        mentionIndex = (mentionIndex + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+        e.preventDefault();
+        void pickMention(mentionOptions[Math.min(mentionIndex, n - 1)].handle);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        mentioning = null;
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       void send();
@@ -527,6 +665,9 @@
       // Esc quita el último archivo preparado.
       e.preventDefault();
       staged = staged.slice(0, -1);
+    } else if (e.key === 'Escape' && thread) {
+      e.preventDefault();
+      app.closeThread();
     }
   }
 
@@ -548,7 +689,7 @@
   function startEdit(msg: Message) {
     replyingTo = null;
     editing = msg;
-    void setDraft(msg.text);
+    void setDraft(plain(msg, people));
   }
 
   function cancelCompose() {
@@ -592,6 +733,8 @@
   async function jumpTo(id: string) {
     let target = document.getElementById(`msg-${id}`);
     if (!target) {
+      // Una conversación está entera a la vista: si no está, es que no existe.
+      if (thread) return;
       // Es anterior a lo cargado: se trae el historial desde ese mensaje.
       try {
         await app.showMessage(id);
@@ -624,19 +767,52 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section
   class="chat"
-  ondragenter={(e) => hasFiles(e) && dragging++}
-  ondragleave={(e) => hasFiles(e) && (dragging = Math.max(0, dragging - 1))}
-  ondragover={(e) => hasFiles(e) && e.preventDefault()}
+  class:inner={thread}
+  ondragenter={(e) => own(e) && dragging++}
+  ondragleave={(e) => own(e) && (dragging = Math.max(0, dragging - 1))}
+  ondragover={(e) => own(e) && e.preventDefault()}
   ondrop={onDrop}
 >
+  {#if thread && root}
+    <header class="thread-head">
+      <Icon name="thread" size={18} />
+      <h1>{t('Conversación')}</h1>
+      {#if list.length > 0}
+        <span class="hint">{tn(list.length, '{n} mensaje', '{n} mensajes')}</span>
+      {/if}
+      <span class="grow"></span>
+      <button
+        class="icon-btn"
+        onclick={() => app.closeThread()}
+        title={t('Cerrar (Esc)')}
+        aria-label={t('Cerrar conversación')}
+      >
+        <Icon name="x" size={18} />
+      </button>
+    </header>
+    <div class="root">
+      <Avatar id={root.author} name={root.authorName} size={28} />
+      <div class="root-body">
+        <span class="root-who">
+          <strong>{root.mine ? t('Tú') : root.authorName}</strong>
+          <time>{formatDay(root.ts)} · {formatTime(root.ts)}</time>
+        </span>
+        <p class="root-text">
+          {root.text || (root.sticker ? t('Sticker') : (root.file?.name ?? ''))}
+        </p>
+      </div>
+    </div>
+  {:else}
   <header>
     {#if app.view.kind === 'dm' && app.contact}
       <Avatar id={app.contact.id} name={app.contact.name} size={28} status={app.contact.status} />
       <h1>{app.contact.name}</h1>
       <span class="hint">
-        {statusLabel(app.contact.status)}{app.contact.statusText
-          ? ` · ${app.contact.statusText}`
-          : ''}
+        {statusLabel(app.contact.status)}{app.contact.activity
+          ? ` · ${playingLabel(app.contact.activity)}`
+          : app.contact.statusText
+            ? ` · ${app.contact.statusText}`
+            : ''}
       </span>
     {:else if app.isNotes}
       <span class="hash"><Icon name="notes" size={20} /></span>
@@ -730,13 +906,16 @@
       {/if}
     </div>
   </header>
+  {/if}
 
-  {#if app.tab === 'board'}
+  {#if thread}
+    <!-- La conversación no tiene pestañas. -->
+  {:else if app.tab === 'board'}
     {#key app.chatKey}
       <Board />
     {/key}
   {/if}
-  {#if app.tab === 'media'}
+  {#if !thread && app.tab === 'media'}
     {#key app.chatKey}
       <Media
         onjump={async (id) => {
@@ -749,13 +928,16 @@
   {/if}
   <!-- La conversación sigue montada bajo el artefacto para no perder el
        borrador ni por dónde se iba leyendo. -->
-  <div class="pane" class:gone={app.tab !== 'chat'}>
+  <div class="pane" class:gone={!thread && app.tab !== 'chat'}>
+  <div class="scroll-wrap">
   <div class="scroller" bind:this={scroller} onscroll={onScroll}>
-    {#if app.messagesLoading}
+    {#if thread ? app.thread?.loading : app.messagesLoading}
       <div class="state"><span class="spinner"></span></div>
-    {:else if app.messages.length === 0}
+    {:else if list.length === 0}
       <div class="state">
-        {#if app.isNotes}
+        {#if thread}
+          <p class="hint">{t('Aún no hay respuestas. Escribe la primera.')}</p>
+        {:else if app.isNotes}
           <h2>{t('Tus notas privadas')}</h2>
           <p class="hint">
             {t(
@@ -781,13 +963,13 @@
       </div>
     {:else}
       <div class="messages">
-        {#if app.hasOlder}
+        {#if !thread && app.hasOlder}
           <button class="btn quiet older" onclick={loadOlder} disabled={loadingOlder}>
             {loadingOlder ? t('Cargando…') : t('Cargar mensajes anteriores')}
           </button>
         {/if}
-        {#each app.messages as msg, i (msg.id)}
-          {@const prev = app.messages[i - 1]}
+        {#each list as msg, i (msg.id)}
+          {@const prev = list[i - 1]}
           {@const newDay = !prev || !sameDay(prev.ts, msg.ts)}
           {@const head = newDay || prev.author !== msg.author || msg.ts - prev.ts > GROUP_MS}
           {#if newDay}
@@ -798,6 +980,7 @@
             class="msg"
             class:head
             class:mine={msg.mine}
+            class:pinged={msg.mentionsMe}
             class:flash={flashed === msg.id}
             class:active={menu?.msg.id === msg.id || editing?.id === msg.id}
           >
@@ -841,14 +1024,17 @@
                 {:else if msg.file}
                   <Attachment file={msg.file} onview={(f) => (viewing = f)} />
                 {/if}
+                {#if msg.poll}<Poll {msg} poll={msg.poll} />{/if}
                 <div class="line">
                   <span class="text"
-                    >{#each pieces(msg.text) as piece, i (i)}{#if piece.url}<a
+                    >{#each msg.poll ? [] : parts(msg, people) as piece, i (i)}{#if piece.url}<a
                           href={piece.url}
                           onclick={(e) => {
                             e.preventDefault();
                             openLink(piece.url!);
                           }}>{piece.text}</a
+                        >{:else if piece.mention}<span class="mention" class:me={piece.mention.me}
+                          >{piece.text}</span
                         >{:else}{piece.text}{/if}{/each}</span
                   >
                   <span class="meta">
@@ -897,13 +1083,48 @@
                 <Icon name="more" size={16} />
               </button>
             </div>
+            {#if !thread}
+              {@const inside = msg.thread}
+              <button
+                class="thread-btn"
+                class:has={!!inside}
+                class:unread={!!inside?.unread}
+                class:open={app.thread?.root.id === msg.id}
+                onclick={() => openThread(msg)}
+                title={inside
+                  ? tn(inside.count, 'Conversación: {n} mensaje', 'Conversación: {n} mensajes')
+                  : t('Iniciar conversación')}
+                aria-label={inside
+                  ? inside.unread
+                    ? tn(
+                        inside.count,
+                        'Conversación: {n} mensaje, con novedades',
+                        'Conversación: {n} mensajes, con novedades',
+                      )
+                    : tn(inside.count, 'Conversación: {n} mensaje', 'Conversación: {n} mensajes')
+                  : t('Iniciar conversación')}
+              >
+                <Icon name="thread" size={16} />
+                {#if inside}<span class="count">{inside.count > 99 ? '99+' : inside.count}</span>{/if}
+              </button>
+            {/if}
           </article>
         {/each}
       </div>
     {/if}
   </div>
+  {#if !thread && app.thread}
+    <aside class="thread-panel" aria-label={t('Conversación')}>
+      <Self thread />
+    </aside>
+  {/if}
+  </div>
 
-  <div class="compose">
+  {#if silenced}
+    <p class="silenced" role="status"><Icon name="micOff" size={18} /> {silencedNote}</p>
+  {/if}
+  <div class="compose" hidden={silenced}>
+    {#if !thread}
     <button
       bind:this={artifactsBtn}
       class="extra"
@@ -917,6 +1138,7 @@
     >
       <Icon name="plus" size={20} />
     </button>
+    {/if}
     <button
       bind:this={attachBtn}
       class="extra"
@@ -931,6 +1153,31 @@
       <Icon name="paperclip" size={20} />
     </button>
     <div class="bar">
+    {#if mentionOptions.length > 0}
+      <ul class="mention-list" id="mention-list" role="listbox" aria-label={t('Mencionar')}>
+        {#each mentionOptions as option, i (option.key)}
+          <li
+            role="option"
+            aria-selected={i === mentionIndex}
+            class:on={i === mentionIndex}
+            onmousedown={(e) => {
+              // Sin esto el cuadro de texto pierde el foco y la lista se cierra.
+              e.preventDefault();
+              void pickMention(option.handle);
+            }}
+            onmouseenter={() => (mentionIndex = i)}
+          >
+            {#if option.id}
+              <Avatar id={option.id} name={option.name} size={24} />
+            {:else}
+              <span class="everyone"><Icon name="users" size={14} /></span>
+            {/if}
+            <span class="mention-name">{option.name}</span>
+            <span class="mention-handle">@{option.handle}</span>
+          </li>
+        {/each}
+      </ul>
+    {/if}
     {#if editing || replyingTo}
       <div class="banner">
         <Icon name={editing ? 'pencil' : 'reply'} size={16} />
@@ -1018,8 +1265,20 @@
       <textarea
         bind:this={input}
         bind:value={draft}
-        oninput={resize}
+        oninput={() => {
+          resize();
+          trackMention();
+        }}
         onkeydown={onKey}
+        onkeyup={(e) => {
+          if (!['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) trackMention();
+        }}
+        onclick={trackMention}
+        onblur={() => (mentioning = null)}
+        role="combobox"
+        aria-expanded={mentionOptions.length > 0}
+        aria-controls="mention-list"
+        aria-autocomplete="list"
         onpaste={onPaste}
         rows="1"
         maxlength="4000"
@@ -1083,9 +1342,11 @@
     x={menu.x}
     y={menu.y}
     emojiOnly={menu.emojiOnly}
+    moderated={moderates(target)}
     onreact={(emoji) => react(target, emoji)}
     onmore={() => (reacting = { msg: target, x: menu!.x, y: menu!.y })}
     onreply={() => startReply(target)}
+    onthread={thread ? undefined : () => openThread(target)}
     oncopy={() => copyText(target)}
     onedit={() => startEdit(target)}
     ondelete={() => (deleting = target)}
@@ -1137,6 +1398,10 @@
     onchange={(f) => (viewing = f)}
     onclose={() => (viewing = null)}
   />
+{/if}
+
+{#if polling}
+  <PollDialog onclose={() => (polling = false)} />
 {/if}
 
 {#if deleting}
@@ -1354,6 +1619,115 @@
   }
   header :global(.dot) {
     border-color: var(--n-2);
+  }
+  .scroll-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    container-type: inline-size;
+  }
+  /* La conversación de un mensaje: un panel sobre el chat, que sigue debajo. */
+  .thread-panel {
+    position: absolute;
+    right: var(--s-4);
+    bottom: var(--s-3);
+    z-index: 5;
+    width: min(420px, calc(100% - 2 * var(--s-4)));
+    height: min(560px, calc(100% - 2 * var(--s-3)));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--n-4);
+    border-radius: var(--r-lg);
+    background: var(--n-1);
+    box-shadow: var(--shadow-pop);
+    animation: thread-in 160ms ease-out;
+  }
+  @keyframes thread-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .thread-panel {
+      animation: none;
+    }
+  }
+  /* Sin sitio para flotar, ocupa toda la zona de mensajes. */
+  @container (max-width: 560px) {
+    .thread-panel {
+      inset: 0;
+      width: auto;
+      height: auto;
+      border: 0;
+      border-radius: 0;
+    }
+  }
+  .chat.inner {
+    min-height: 0;
+    background: none;
+  }
+  .thread-head {
+    height: 44px;
+    gap: var(--s-2);
+    padding: 0 var(--s-2) 0 var(--s-3);
+    border-bottom-color: var(--n-3);
+    color: var(--n-6);
+  }
+  .thread-head h1 {
+    font-size: var(--t-sm);
+    color: var(--n-8);
+  }
+  .root {
+    flex: none;
+    display: flex;
+    gap: var(--s-2);
+    padding: var(--s-3);
+    border-bottom: 1px solid var(--n-3);
+    background: var(--n-2);
+  }
+  .root-body {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .root-who {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s-2);
+    font-size: var(--t-sm);
+    color: var(--n-8);
+  }
+  .root-who time {
+    font-size: var(--t-xs);
+    color: var(--n-6);
+  }
+  .root-text {
+    margin: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    font-size: var(--t-sm);
+    line-height: 1.45;
+    color: var(--n-7);
+  }
+  .inner .messages {
+    padding: var(--s-3) var(--s-3) var(--s-2);
+  }
+  .inner .stack {
+    max-width: 82%;
+  }
+  .inner .compose {
+    width: calc(100% - 2 * var(--s-3));
+    margin-bottom: var(--s-3);
   }
   .scroller {
     flex: 1;
@@ -1638,8 +2012,153 @@
     background: var(--n-3);
     color: var(--n-8);
   }
+  /* El botón de la conversación va por fuera: a la izquierda en lo de
+     otros y a la derecha en lo mío. */
+  .thread-btn {
+    position: relative;
+    flex: none;
+    align-self: center;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-sm);
+    color: var(--n-6);
+    opacity: 0;
+    transition:
+      opacity var(--fast),
+      background var(--fast),
+      color var(--fast);
+  }
+  .msg:not(.mine) .thread-btn {
+    order: -1;
+  }
+  .msg:hover .thread-btn,
+  .msg:focus-within .thread-btn,
+  .msg.active .thread-btn,
+  .thread-btn.has,
+  .thread-btn.open {
+    opacity: 1;
+  }
+  .thread-btn:hover,
+  .thread-btn.open {
+    background: var(--n-3);
+    color: var(--n-8);
+  }
+  .thread-btn.has {
+    color: var(--n-7);
+  }
+  .thread-btn.unread {
+    color: var(--accent);
+  }
+  .count {
+    position: absolute;
+    top: -3px;
+    right: -5px;
+    min-width: 15px;
+    padding: 0 3px;
+    border-radius: var(--r-full);
+    background: var(--n-4);
+    color: var(--n-8);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 15px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .unread .count {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
 
   /* Zona de escritura */
+  .mention {
+    padding: 0 3px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .mention.me {
+    background: color-mix(in srgb, var(--accent) 34%, transparent);
+  }
+  .msg.mine .mention {
+    background: color-mix(in srgb, var(--n-8) 16%, transparent);
+    color: inherit;
+  }
+  .msg.pinged {
+    background: color-mix(in srgb, var(--accent) 9%, transparent);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .mention-list {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + var(--s-2));
+    z-index: 5;
+    margin: 0;
+    padding: var(--s-1);
+    list-style: none;
+    max-height: 280px;
+    overflow-y: auto;
+    background: var(--n-1);
+    border: 1px solid var(--n-4);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-pop);
+  }
+  .mention-list li {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    height: 36px;
+    padding: 0 var(--s-2);
+    border-radius: var(--r-sm);
+    cursor: pointer;
+  }
+  .mention-list li.on {
+    background: var(--n-3);
+  }
+  .mention-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .mention-handle {
+    flex: none;
+    margin-left: auto;
+    color: var(--n-6);
+    font-size: var(--t-xs);
+  }
+  .everyone {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--n-4);
+    color: var(--n-7);
+  }
+  .silenced {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    width: calc(100% - 2 * var(--s-4));
+    max-width: calc(920px - 2 * var(--s-4));
+    margin: 0 auto var(--s-4);
+    padding: var(--s-3) var(--s-4);
+    border: 1px solid var(--n-4);
+    border-radius: var(--r-md);
+    background: var(--n-1);
+    color: var(--n-6);
+    font-size: var(--t-sm);
+  }
+  .compose[hidden] {
+    display: none;
+  }
   .compose {
     flex: none;
     display: flex;
@@ -1789,6 +2308,7 @@
     gap: var(--s-2);
   }
   .bar {
+    position: relative;
     flex: 1;
     min-width: 0;
     display: flex;

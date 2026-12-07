@@ -10,7 +10,7 @@ use std::{
 use friendzz_core::voice::{
     AudioDevices, AudioHost, AudioIo, Capture, Paced, Playback, SAMPLE_RATE, SilentHost,
 };
-use friendzz_core::{Attachment, Config, DbKey, Error, KeyStore, Network, Node};
+use friendzz_core::{Attachment, Mention, Config, DbKey, Error, KeyStore, Network, Node};
 use tempfile::TempDir;
 
 async fn start(dir: &TempDir, name: &str) -> Node {
@@ -26,6 +26,7 @@ async fn start_with(dir: &TempDir, name: &str, audio: Arc<dyn AudioHost>) -> Nod
             store: KeyStore::File,
         }),
         audio: Some(audio),
+        games: false,
     })
     .await
     .expect("arrancar nodo");
@@ -76,6 +77,32 @@ async fn mensajes_directos_en_vivo_y_tras_reconectar() {
     .await;
     eventually("Ana ve el nombre de Beto", || async {
         a.contacts().unwrap()[0].name == "Beto" && a.contacts().unwrap()[0].online
+    })
+    .await;
+
+    // Para Ana es alguien nuevo con un mensaje por leer; para Beto, que lo
+    // escribió, no hay nada pendiente.
+    let unread = |node: &Node| {
+        let inbox = node.inbox().unwrap();
+        let entry = inbox.iter().find(|i| i.chat == chat).unwrap();
+        (entry.unread, entry.last.as_ref().map(|l| l.text.clone()))
+    };
+    assert_eq!(unread(&a), (1, Some("hola Ana".into())));
+    assert_eq!(unread(&b), (0, Some("hola Ana".into())));
+    assert!(a.contacts().unwrap()[0].is_new);
+    assert!(!b.contacts().unwrap()[0].is_new);
+    // Al abrir el chat queda leído; el siguiente mensaje vuelve a contar.
+    a.mark_read(&chat, None).unwrap();
+    assert_eq!(unread(&a).0, 0);
+    assert!(!a.contacts().unwrap()[0].is_new);
+    b.send_message(&chat, None, "¿estás?", None).unwrap();
+    eventually("Ana tiene otro por leer", || async { unread(&a).0 == 1 }).await;
+    a.mark_read(&chat, None).unwrap();
+    // (Se borra para que el resto de la prueba siga con un solo mensaje.)
+    b.delete_message(&chat, &b.messages(&chat, None, None, 10).unwrap()[1].id)
+        .unwrap();
+    eventually("se borra el segundo", || async {
+        texts(&a, &chat, None) == ["hola Ana"]
     })
     .await;
 
@@ -437,6 +464,19 @@ async fn ajustes_del_servidor() {
     assert!(!a.servers().unwrap()[0].muted);
     b.set_server_muted(&server, false).unwrap();
     assert!(!b.servers().unwrap()[0].muted);
+    // Y de qué se avisa: de todo, solo de las menciones o de nada.
+    let level = |n: &Node| {
+        let s = n.servers().unwrap().remove(0);
+        (s.notify_all, s.muted)
+    };
+    assert_eq!(level(&b), (false, false));
+    b.set_server_notify(&server, "all").unwrap();
+    assert_eq!(level(&b), (true, false));
+    b.set_server_notify(&server, "none").unwrap();
+    assert_eq!(level(&b), (false, true));
+    assert!(b.set_server_notify(&server, "a veces").is_err());
+    b.set_server_notify(&server, "mentions").unwrap();
+    assert_eq!((level(&b), level(&a)), ((false, false), (false, false)));
 
     // Beto sale: deja de verlo y los demás dejan de contarlo. La dueña no puede.
     assert!(a.leave_server(&server).is_err());
@@ -909,6 +949,7 @@ fn send_file(node: &Node, chat: &str, name: &str, mime: &str, data: &[u8], text:
         None,
         text,
         None,
+        None,
         Attachment {
             upload: &upload,
             name,
@@ -992,7 +1033,7 @@ async fn stickers_y_packs() {
     assert_eq!(a.sticker_packs().unwrap().len(), 1);
 
     // Envía uno: a Beto le llega como sticker, con su imagen y su pack.
-    a.send_sticker(&chat, None, None, &pack, &second).unwrap();
+    a.send_sticker(&chat, None, None, None, &pack, &second).unwrap();
     eventually("Beto recibe el sticker con su imagen", || async {
         b.messages(&chat, None, None, 10)
             .is_ok_and(|m| m.len() == 1 && m[0].file.as_ref().is_some_and(|f| f.ready))
@@ -1024,7 +1065,7 @@ async fn stickers_y_packs() {
     assert_eq!(read_all(&b, &saved.stickers[2].id), images[2]);
     // No es suyo: no puede cambiarlo, pero sí usarlo.
     assert!(b.sticker_pack_edit(&pack, Some("Mío"), vec![], &[]).is_err());
-    b.send_sticker(&chat, None, Some(&msg.id), &pack, &saved.stickers[0].id)
+    b.send_sticker(&chat, None, Some(&msg.id), None, &pack, &saved.stickers[0].id)
         .unwrap();
     eventually("Ana recibe el sticker de vuelta", || async {
         a.messages(&chat, None, None, 10).unwrap().len() == 2
@@ -1082,13 +1123,13 @@ async fn gifs_de_los_chats_y_favoritos() {
     assert!(!got.favorite && got.file.name == "baile.gif");
 
     // Lo reenvía a sus notas sin volver a entregarlo, y sigue saliendo una vez.
-    b.send_gif(&notes, None, None, &got.file.id).unwrap();
+    b.send_gif(&notes, None, None, None, &got.file.id).unwrap();
     let mine = b.messages(&notes, None, None, 10).unwrap();
     assert_eq!(mine[0].file.as_ref().unwrap().id, got.file.id);
     assert_eq!(b.gifs().unwrap().len(), 1);
     // Una foto no se puede enviar como GIF.
     let photo = b.messages(&chat, None, None, 10).unwrap()[1].file.clone().unwrap();
-    assert!(b.send_gif(&notes, None, None, &photo.id).is_err());
+    assert!(b.send_gif(&notes, None, None, None, &photo.id).is_err());
 
     // De favorito sobrevive a que se borren los mensajes.
     b.gif_favorite(&got.file.id, true).unwrap();
@@ -1414,4 +1455,788 @@ async fn canal_de_voz() {
         a.audio_devices().unwrap().input.as_deref(),
         Some("Micro de prueba")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn encuestas() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let a = start(&da, "Ana").await;
+    let b = start(&db, "Beto").await;
+    b.add_contact(&a.friend_code().await).unwrap();
+    let chat = b.contacts().unwrap()[0].chat.clone();
+    b.send_message(&chat, None, "hola", None).unwrap();
+    eventually("Ana recibe el saludo", || async {
+        a.contacts().unwrap().len() == 1 && texts(&a, &chat, None) == ["hola"]
+    })
+    .await;
+
+    // Una encuesta necesita pregunta y al menos dos opciones distintas.
+    let options = |list: &[&str]| list.iter().map(|o| o.to_string()).collect::<Vec<_>>();
+    assert!(a.send_poll(&chat, None, "¿Dónde?", &options(&["Bar"]), false).is_err());
+    assert!(a.send_poll(&chat, None, "¿Dónde?", &options(&["Bar", "Bar"]), false).is_err());
+    assert!(a.send_poll(&chat, None, " ", &options(&["Bar", "Casa"]), false).is_err());
+    a.send_poll(&chat, None, "¿Dónde quedamos?", &options(&["Bar", "Casa", "Parque"]), false)
+        .unwrap();
+
+    let poll = |node: &Node| {
+        node.messages(&chat, None, None, 10)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.poll.is_some())
+    };
+    // Votos de cada opción y cuáles son míos, visto desde un nodo.
+    let tally = |node: &Node| {
+        let p = poll(node).unwrap().poll.unwrap();
+        (
+            p.options.iter().map(|o| o.votes).collect::<Vec<_>>(),
+            p.options.iter().map(|o| o.mine).collect::<Vec<_>>(),
+            p.voters,
+            p.closed,
+        )
+    };
+    eventually("Beto recibe la encuesta", || async { poll(&b).is_some() }).await;
+    let msg = poll(&b).unwrap();
+    assert_eq!(msg.text, "¿Dónde quedamos?");
+    assert_eq!(msg.author_name, "Ana");
+    let id = msg.id.clone();
+    assert_eq!(tally(&b), (vec![0, 0, 0], vec![false; 3], 0, false));
+    // En la lista de conversaciones sale como encuesta.
+    let last = b.inbox().unwrap().into_iter().find(|i| i.chat == chat).unwrap();
+    assert_eq!(last.last.unwrap().attachment, Some("poll"));
+
+    // Solo se elige una, y tiene que existir.
+    assert!(b.vote_poll(&chat, &id, &[0, 1]).is_err());
+    assert!(b.vote_poll(&chat, &id, &[3]).is_err());
+    b.vote_poll(&chat, &id, &[1]).unwrap();
+    a.vote_poll(&chat, &id, &[1]).unwrap();
+    eventually("los dos ven dos votos a Casa", || async {
+        tally(&a) == (vec![0, 2, 0], vec![false, true, false], 2, false)
+            && tally(&b) == (vec![0, 2, 0], vec![false, true, false], 2, false)
+    })
+    .await;
+    let seen = poll(&a).unwrap().poll.unwrap();
+    assert_eq!(seen.options[1].voters.len(), 2);
+    assert!(seen.options[1].voters.contains(&"Beto".to_string()));
+
+    // Beto cambia de opinión y Ana retira su voto.
+    b.vote_poll(&chat, &id, &[2]).unwrap();
+    a.vote_poll(&chat, &id, &[]).unwrap();
+    eventually("queda un voto a Parque", || async {
+        tally(&a) == (vec![0, 0, 1], vec![false; 3], 1, false)
+            && tally(&b) == (vec![0, 0, 1], vec![false, false, true], 1, false)
+    })
+    .await;
+
+    // La pregunta no se edita, y solo quien la hizo la cierra.
+    a.edit_message(&chat, &id, "otra pregunta").ok();
+    assert!(b.close_poll(&chat, &id).is_err());
+    a.close_poll(&chat, &id).unwrap();
+    eventually("Beto la ve cerrada", || async { tally(&b).3 }).await;
+    assert_eq!(poll(&b).unwrap().text, "¿Dónde quedamos?");
+    assert!(b.vote_poll(&chat, &id, &[0]).is_err());
+    assert_eq!(tally(&a), (vec![0, 0, 1], vec![false; 3], 1, true));
+
+    // Con varias opciones se pueden marcar varias.
+    a.send_poll(&chat, None, "¿Qué llevo?", &options(&["Pan", "Vino"]), true)
+        .unwrap();
+    eventually("llega la segunda", || async {
+        b.messages(&chat, None, None, 10).unwrap().iter().filter(|m| m.poll.is_some()).count() == 2
+    })
+    .await;
+    let second = b.messages(&chat, None, None, 10).unwrap().pop().unwrap();
+    b.vote_poll(&chat, &second.id, &[0, 1]).unwrap();
+    eventually("Ana ve los dos votos de Beto", || async {
+        let p = a.messages(&chat, None, None, 10).unwrap().pop().unwrap().poll.unwrap();
+        p.options.iter().map(|o| o.votes).collect::<Vec<_>>() == [1, 1] && p.voters == 1
+    })
+    .await;
+
+    // Al borrarla desaparece para los dos.
+    a.delete_message(&chat, &id).unwrap();
+    eventually("Beto ya no ve la primera", || async {
+        b.messages(&chat, None, None, 10).unwrap().iter().all(|m| m.id != id)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moderacion_y_eliminar_el_servidor() {
+    let dirs = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let c = start(&dirs[2], "Caro").await;
+    let (a_id, b_id, c_id) = (a.me().unwrap().id, b.me().unwrap().id, c.me().unwrap().id);
+
+    let server = a.create_server("Amigos").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    c.join_server(&invite).await.unwrap();
+    eventually("son tres", || async {
+        [&a, &b, &c]
+            .iter()
+            .all(|n| n.members(&server).is_ok_and(|m| m.len() == 3))
+    })
+    .await;
+    a.set_admin(&server, &b_id, true).unwrap();
+    eventually("Beto es administrador para todos", || async {
+        [&a, &b, &c].iter().all(|n| {
+            n.members(&server)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == b_id && m.is_admin)
+        })
+    })
+    .await;
+
+    let all = |text: &'static [&'static str]| {
+        let (a, b, c, server, general) = (&a, &b, &c, &server, &general);
+        async move {
+            [a, b, c]
+                .iter()
+                .all(|n| texts(n, server, Some(general)) == text)
+        }
+    };
+    let id_of = |node: &Node, text: &str| {
+        node.messages(&server, Some(&general), None, 50)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.text == text)
+            .unwrap()
+            .id
+    };
+
+    // Un administrador quita el mensaje de otro; un miembro corriente no,
+    // y lo de la dueña solo lo quita ella.
+    a.send_message(&server, Some(&general), "normas", None).unwrap();
+    c.send_message(&server, Some(&general), "spam", None).unwrap();
+    eventually("llegan los dos", || all(&["normas", "spam"])).await;
+    assert!(c.delete_message(&server, &id_of(&c, "normas")).is_err());
+    assert!(b.delete_message(&server, &id_of(&b, "normas")).is_err());
+    b.delete_message(&server, &id_of(&b, "spam")).unwrap();
+    eventually("el spam desaparece para todos", || all(&["normas"])).await;
+    b.send_message(&server, Some(&general), "de Beto", None).unwrap();
+    eventually("llega lo de Beto", || all(&["normas", "de Beto"])).await;
+    a.delete_message(&server, &id_of(&a, "de Beto")).unwrap();
+    eventually("la dueña quita lo del administrador", || all(&["normas"])).await;
+
+    // Silenciar: lo hace quien modera, nunca a la dueña.
+    assert!(c.silence_member(&server, &b_id, Some(60)).is_err());
+    assert!(b.silence_member(&server, &a_id, Some(60)).is_err());
+    b.silence_member(&server, &c_id, Some(3600)).unwrap();
+    eventually("Caro se sabe silenciada", || async {
+        let mine = c.servers().unwrap()[0].clone();
+        mine.silenced
+            && mine.silenced_until.is_some()
+            && a.members(&server)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == c_id && m.silenced)
+    })
+    .await;
+    assert!(c.send_message(&server, Some(&general), "no debería", None).is_err());
+    let voice = a.create_channel(&server, "sala", true).unwrap();
+    eventually("Caro ve la sala", || async {
+        c.channels(&server).unwrap().len() == 2
+    })
+    .await;
+    assert!(c.voice_join(&server, &voice).is_err());
+    a.silence_member(&server, &c_id, Some(0)).unwrap();
+    eventually("Caro vuelve a poder escribir", || async {
+        !c.servers().unwrap()[0].silenced
+    })
+    .await;
+    c.send_message(&server, Some(&general), "ya puedo", None).unwrap();
+    eventually("y se lee", || all(&["normas", "ya puedo"])).await;
+    // Sin límite, hasta que se levante.
+    a.silence_member(&server, &c_id, None).unwrap();
+    eventually("silenciada sin fecha", || async {
+        let mine = c.servers().unwrap()[0].clone();
+        mine.silenced && mine.silenced_until.is_none()
+    })
+    .await;
+    a.silence_member(&server, &c_id, Some(0)).unwrap();
+
+    // Vetar: solo la dueña. Quien está vetado sale y no entra ni con
+    // invitación, hasta que se le levante el veto.
+    assert!(b.ban_member(&server, &c_id).is_err());
+    a.ban_member(&server, &c_id).unwrap();
+    eventually("Caro queda fuera", || async {
+        c.servers().unwrap().is_empty()
+            && [&a, &b]
+                .iter()
+                .all(|n| n.members(&server).unwrap().len() == 2)
+    })
+    .await;
+    assert_eq!(a.bans(&server).unwrap()[0].id, c_id);
+    assert_eq!(b.bans(&server).unwrap().len(), 1);
+    let again = b.create_invite(&server, None, None).await.unwrap();
+    assert!(matches!(
+        c.join_server(&again).await,
+        Err(Error::JoinDenied)
+    ));
+    assert!(c.servers().unwrap().is_empty());
+    assert_eq!(a.members(&server).unwrap().len(), 2);
+    a.unban_member(&server, &c_id).unwrap();
+    eventually("a Beto le llega que ya no está vetada", || async {
+        b.bans(&server).unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(a.members(&server).unwrap().len(), 2);
+    c.join_server(&again).await.unwrap();
+    eventually("Caro vuelve a entrar", || async {
+        [&a, &b, &c]
+            .iter()
+            .all(|n| n.members(&server).is_ok_and(|m| m.len() == 3))
+    })
+    .await;
+
+    // Eliminar el servidor: solo la dueña, y desaparece para todos,
+    // también para quien estaba desconectado.
+    assert!(b.delete_server(&server).is_err());
+    c.shutdown().await;
+    drop(c);
+    a.delete_server(&server).unwrap();
+    eventually("desaparece para Ana y Beto", || async {
+        a.servers().unwrap().is_empty() && b.servers().unwrap().is_empty()
+    })
+    .await;
+    assert!(a.messages(&server, Some(&general), None, 10).unwrap().is_empty());
+    let c = start(&dirs[2], "Caro").await;
+    eventually("Caro se entera al volver", || async {
+        c.servers().unwrap().is_empty()
+    })
+    .await;
+    assert!(b.join_server(&again).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn arrobas_y_menciones() {
+    let dirs = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Álvaro").await;
+    let c = start(&dirs[2], "Alvaro").await;
+    let (b_id, c_id) = (b.me().unwrap().id, c.me().unwrap().id);
+    // Sin elegirlo, el @ sale del nombre.
+    assert_eq!(b.me().unwrap().handle, "alvaro");
+    assert!(!b.me().unwrap().handle_set);
+
+    let server = a.create_server("Amigos").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    eventually("entra el primero", || async {
+        a.members(&server).is_ok_and(|m| m.len() == 2)
+    })
+    .await;
+    c.join_server(&invite).await.unwrap();
+    eventually("son tres", || async {
+        [&a, &b, &c]
+            .iter()
+            .all(|n| n.members(&server).is_ok_and(|m| m.len() == 3))
+    })
+    .await;
+
+    // Cómo ve `node` el @ de `id`: el texto, si está repetido y si lo puso
+    // la dueña.
+    let seen = |node: &Node, id: &str| {
+        let m = node
+            .members(&server)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == id)
+            .unwrap();
+        (m.handle, m.handle_clash, m.handle_fixed)
+    };
+    let everyone_sees = |id: &'static str, handle: String, clash: bool, fixed: bool| {
+        let (a, b, c, seen) = (&a, &b, &c, &seen);
+        async move {
+            [a, b, c]
+                .iter()
+                .all(|n| seen(n, id) == (handle.clone(), clash, fixed))
+        }
+    };
+    let (b_id, c_id): (&'static str, &'static str) = (b_id.leak(), c_id.leak());
+    let marked = |id: &str| format!("alvaro#{}", &id[..4]);
+
+    // Dos con el mismo @: lo conserva quien entró antes; al otro se le ve
+    // con la marca de su clave, y lo sabe.
+    eventually("el primero lo conserva", || {
+        everyone_sees(b_id, "alvaro".into(), false, false)
+    })
+    .await;
+    eventually("el segundo queda marcado", || {
+        everyone_sees(c_id, marked(c_id), true, false)
+    })
+    .await;
+    assert!(c.servers().unwrap()[0].handle_clash);
+    assert!(!b.servers().unwrap()[0].handle_clash);
+
+    // Elegir el que ya tenía no cambia nada: sigue siendo de quien llegó
+    // antes. Los reservados y los demasiado cortos no valen.
+    assert!(c.set_handle("Todos").is_err());
+    assert!(c.set_handle("al").is_err());
+    c.set_handle("@Alvaro").unwrap();
+    assert!(c.me().unwrap().handle_set);
+    assert!(seen(&a, b_id) == ("alvaro".into(), false, false));
+    assert!(seen(&a, c_id) == (marked(c_id), true, false));
+
+    // La dueña le pone otro al repetido, solo en su servidor.
+    assert!(b.set_member_handle(&server, c_id, "alvaro_c").is_err());
+    assert!(a.set_member_handle(&server, b_id, "otro").is_err());
+    assert!(a.set_member_handle(&server, c_id, "alvaro").is_err());
+    a.set_member_handle(&server, c_id, "alvaro_c").unwrap();
+    eventually("vale el que puso la dueña", || {
+        everyone_sees(c_id, "alvaro_c".into(), false, true)
+    })
+    .await;
+    assert_eq!(c.me().unwrap().handle, "alvaro");
+    assert!(!c.servers().unwrap()[0].handle_clash);
+    // Si él elige otro, vuelve a mandar el suyo.
+    c.set_handle("caro").unwrap();
+    eventually("vale el que eligió después", || {
+        everyone_sees(c_id, "caro".into(), false, false)
+    })
+    .await;
+    // Quien deja libre un @ y lo vuelve a pedir se pone a la cola.
+    b.set_handle("beto").unwrap();
+    eventually("Beto cambia el suyo", || {
+        everyone_sees(b_id, "beto".into(), false, false)
+    })
+    .await;
+
+    // Menciones: a alguien y a todos.
+    let mention = |start: u16, len: u16, who: Option<&str>| Mention {
+        start,
+        len,
+        who: who.map(|id| {
+            data_encoding::HEXLOWER
+                .decode(id.as_bytes())
+                .unwrap()
+                .try_into()
+                .unwrap()
+        }),
+    };
+    let last = |node: &Node| {
+        node.messages(&server, Some(&general), None, 10)
+            .unwrap()
+            .pop()
+    };
+    a.send_message_with(
+        &server,
+        Some(&general),
+        "hola @beto y @todos",
+        None,
+        None,
+        &[mention(5, 5, Some(b_id)), mention(13, 6, None)],
+    )
+    .unwrap();
+    eventually("a Beto le consta la mención", || async {
+        last(&b).is_some_and(|m| {
+            m.mentions_me
+                && m.mentions.len() == 2
+                && m.mentions[0].id.as_deref() == Some(b_id)
+                && m.mentions[1].id.is_none()
+        })
+    })
+    .await;
+    eventually("a Caro le llega por ser a todos", || async {
+        last(&c).is_some_and(|m| m.mentions_me && !m.mentions[0].me && m.mentions[1].me)
+    })
+    .await;
+    assert!(!last(&a).unwrap().mentions_me);
+    let pending = b
+        .inbox()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.chat == server)
+        .unwrap();
+    assert_eq!((pending.unread, pending.mentions), (1, 1));
+
+    // Al editar, las menciones del texto anterior dejan de valer.
+    let id = last(&a).unwrap().id;
+    a.edit_message(&server, &id, "hola a nadie").unwrap();
+    eventually("sin menciones tras editar", || async {
+        last(&b).is_some_and(|m| m.text == "hola a nadie" && m.mentions.is_empty() && !m.mentions_me)
+    })
+    .await;
+
+    // Mencionar a todos es cosa de quien modera; a alguien de fuera o un
+    // tramo que no cabe, tampoco vale.
+    c.send_message_with(
+        &server,
+        Some(&general),
+        "@todos mirad",
+        None,
+        None,
+        &[mention(0, 6, None), mention(7, 50, Some(b_id))],
+    )
+    .unwrap();
+    eventually("llega sin menciones", || async {
+        last(&a).is_some_and(|m| m.text == "@todos mirad" && m.mentions.is_empty())
+    })
+    .await;
+
+    // Buscar por @ entre la gente de mis servidores y añadirla sin código.
+    assert!(c.find_people("@nadie").unwrap().is_empty());
+    let found = c.find_people("@Beto").unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].exact && !found[0].is_contact);
+    assert_eq!(found[0].servers, ["Amigos"]);
+    assert_eq!(c.find_people(&format!("be#{}", &b_id[..4])).unwrap().len(), 1);
+    assert!(c.find_people("beto#zzzz").unwrap().is_empty());
+    assert!(c.add_person(c_id).is_err());
+    let chat = c.add_person(b_id).unwrap();
+    assert!(c.find_people("beto").unwrap()[0].is_contact);
+    c.send_message(&chat, None, "hola, soy el otro Álvaro", None)
+        .unwrap();
+    eventually("Beto recibe el mensaje directo", || async {
+        b.contacts()
+            .unwrap()
+            .iter()
+            .any(|p| p.id == c_id && p.handle == "caro")
+            && texts(&b, &chat, None) == ["hola, soy el otro Álvaro"]
+    })
+    .await;
+    assert_eq!(c.contacts().unwrap()[0].handle, "beto");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_que_juega_cada_uno() {
+    let (da, db, dc) = (TempDir::new().unwrap(), TempDir::new().unwrap(), TempDir::new().unwrap());
+    let a = start(&da, "Ana").await;
+    let b = start(&db, "Beto").await;
+    b.add_contact(&a.friend_code().await).unwrap();
+    let ana = || b.contacts().unwrap().remove(0);
+    eventually("Beto ve a Ana conectada", || async { ana().online }).await;
+    assert_eq!(ana().activity, None);
+
+    // Ana abre un juego: Beto lo ve en sus contactos y en el servidor.
+    let server = a.create_server("Los del viernes").unwrap();
+    b.join_server(&a.create_invite(&server, None, None).await.unwrap())
+        .await
+        .unwrap();
+    a.set_playing(Some("Hades  II\n")).unwrap();
+    let mine = a.me().unwrap().activity.expect("Ana ve su propio juego");
+    assert_eq!(mine.name, "Hades  II\n");
+    eventually("Beto ve a qué juega Ana", || async {
+        ana().activity.is_some_and(|g| g.name == "Hades II" && g.since == mine.since)
+    })
+    .await;
+    let playing = |node: &Node, name: &str| {
+        let members = node.members(&server).unwrap_or_default();
+        let member = members.into_iter().find(|m| m.name == name);
+        member.and_then(|m| m.activity).map(|g| g.name)
+    };
+    eventually("también entre los miembros", || async {
+        playing(&b, "Ana").as_deref() == Some("Hades II")
+    })
+    .await;
+    assert_eq!(playing(&a, "Ana").as_deref(), Some("Hades  II\n"));
+    assert_eq!(playing(&a, "Beto"), None);
+
+    // En Inicio sale quién juega, con dónde se le conoce.
+    let now = b.playing_now().unwrap();
+    assert_eq!(now.len(), 1);
+    assert_eq!((now[0].name.as_str(), now[0].game.as_str()), ("Ana", "Hades II"));
+    assert_eq!(now[0].servers, ["Los del viernes"]);
+    assert_eq!(now[0].chat.as_deref(), Some(ana().chat.as_str()));
+    assert!(a.playing_now().unwrap().is_empty(), "yo no salgo en mi lista");
+
+    // Mientras sigue el mismo juego, cuenta desde que se abrió.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    a.set_playing(Some("Hades  II\n")).unwrap();
+    assert_eq!(a.me().unwrap().activity.unwrap().since, mine.since);
+
+    // Quien llega después también se entera.
+    let c = start(&dc, "Carla").await;
+    c.add_contact(&a.friend_code().await).unwrap();
+    eventually("Carla ve el juego al conectar", || async {
+        c.contacts().unwrap()[0].activity.is_some()
+    })
+    .await;
+
+    // Invisible, nadie ve a qué juega; al volver, sí.
+    a.set_status("invisible", "").unwrap();
+    assert_eq!(a.me().unwrap().activity, None);
+    assert!(a.games().unwrap().playing.is_some(), "se sigue detectando");
+    a.set_status("online", "").unwrap();
+    eventually("Beto vuelve a ver el juego", || async {
+        ana().online && ana().activity.is_some()
+    })
+    .await;
+
+    // Con el ajuste apagado no se enseña nada.
+    assert!(a.games().unwrap().enabled);
+    a.set_game_activity(false).unwrap();
+    assert!(!a.games().unwrap().enabled);
+    eventually("Beto deja de ver el juego", || async { ana().activity.is_none() }).await;
+    a.set_playing(Some("Hades II")).unwrap();
+    assert_eq!(a.me().unwrap().activity, None);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(ana().activity, None);
+    a.set_game_activity(true).unwrap();
+    eventually("y lo vuelve a ver al encenderlo", || async { ana().activity.is_some() }).await;
+
+    // Al cerrar el juego desaparece, y al desconectarse no queda nada.
+    a.set_playing(None).unwrap();
+    eventually("Ana ya no juega", || async {
+        ana().activity.is_none() && c.contacts().unwrap()[0].activity.is_none()
+    })
+    .await;
+    b.set_playing(Some("Celeste")).unwrap();
+    eventually("Ana ve a qué juega Beto", || async {
+        playing(&a, "Beto").as_deref() == Some("Celeste")
+    })
+    .await;
+    b.shutdown().await;
+    eventually("Beto se fue y su juego con él", || async { playing(&a, "Beto").is_none() }).await;
+
+    // Juegos añadidos a mano.
+    assert!(a.add_game(" ", "juego.exe").is_err());
+    assert!(a.add_game("Juego", "/usr/bin/juego").is_err());
+    a.add_game("Mi  juego", "juego.exe").unwrap();
+    a.add_game("Mi juego 2", "JUEGO.EXE").unwrap();
+    a.add_game("Otro", "otro").unwrap();
+    let manual = a.games().unwrap().manual;
+    assert_eq!(manual.len(), 2, "el mismo programa no se repite");
+    assert_eq!((manual[0].name.as_str(), manual[0].exe.as_str()), ("Mi juego 2", "JUEGO.EXE"));
+    a.remove_game("JUEGO.EXE").unwrap();
+    assert_eq!(a.games().unwrap().manual.len(), 1);
+    assert!(!a.games().unwrap().available);
+
+    for n in [a, c] {
+        n.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conversaciones_dentro_de_un_mensaje() {
+    let dirs = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let c = start(&dirs[2], "Carla").await;
+
+    let server = a.create_server("Amigos").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let ch = Some(general.as_str());
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    c.join_server(&invite).await.unwrap();
+    for node in [&a, &b, &c] {
+        node.mark_read(&server, ch).unwrap();
+    }
+
+    a.send_message(&server, ch, "¿quedamos el viernes?", None)
+        .unwrap();
+    eventually("llega la pregunta", || async {
+        texts(&b, &server, ch).len() == 1 && texts(&c, &server, ch).len() == 1
+    })
+    .await;
+    let root = a.messages(&server, ch, None, 10).unwrap().remove(0);
+    assert!(root.thread.is_none() && root.thread_root.is_none());
+    let root_of = |node: &Node| {
+        node.messages(&server, ch, None, 10)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == root.id)
+    };
+    let thread = |node: &Node| -> Vec<String> {
+        node.thread(&server, &root.id)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.text)
+            .collect()
+    };
+    let unread = |node: &Node| {
+        node.inbox()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.chat == server)
+            .map_or(0, |i| i.unread)
+    };
+
+    // Beto contesta dentro del mensaje: no sale en el chat, sino colgado.
+    b.send_message_with(&server, ch, "yo puedo", None, Some(&root.id), &[])
+        .unwrap();
+    eventually("a Ana le llega la conversación", || async {
+        thread(&a) == ["yo puedo"] && thread(&c) == ["yo puedo"]
+    })
+    .await;
+    assert_eq!(texts(&a, &server, ch), ["¿quedamos el viernes?"]);
+    let inside = a.thread(&server, &root.id).unwrap().remove(0);
+    assert_eq!(inside.thread_root.as_deref(), Some(root.id.as_str()));
+
+    // A Ana, que escribió el mensaje, le cuenta como algo por leer; a
+    // Carla, que no ha dicho nada ahí, solo le sube el contador.
+    let (ana, beto, carla) = (
+        root_of(&a).unwrap().thread.unwrap(),
+        root_of(&b).unwrap().thread.unwrap(),
+        root_of(&c).unwrap().thread.unwrap(),
+    );
+    assert_eq!((ana.count, ana.unread, ana.involved), (1, 1, true));
+    assert_eq!((beto.count, beto.unread, beto.involved), (1, 0, true));
+    assert_eq!((carla.count, carla.unread, carla.involved), (1, 1, false));
+    assert_eq!(unread(&a), 1);
+    assert_eq!(unread(&c), 1, "a Carla solo le cuenta la pregunta");
+    a.mark_thread_read(&server, &root.id).unwrap();
+    assert_eq!(root_of(&a).unwrap().thread.unwrap().unread, 0);
+
+    // Dentro se cita, y lo que se escribe ahí hace partícipe.
+    c.send_message_with(&server, ch, "¿a qué hora?", Some(&inside.id), Some(&root.id), &[])
+        .unwrap();
+    eventually("llega la respuesta de Carla", || async {
+        thread(&a) == ["yo puedo", "¿a qué hora?"]
+    })
+    .await;
+    let quoted = a.thread(&server, &root.id).unwrap().remove(1);
+    assert_eq!(quoted.reply_to.unwrap().text, "yo puedo");
+    assert!(root_of(&c).unwrap().thread.unwrap().involved);
+
+    // Una conversación no abre otra, ni cuelga de un mensaje de otro canal.
+    assert!(
+        a.send_message_with(&server, ch, "no", None, Some(&inside.id), &[])
+            .is_err()
+    );
+    let other = a.create_channel(&server, "otro", false).unwrap();
+    assert!(
+        a.send_message_with(&server, Some(&other), "no", None, Some(&root.id), &[])
+            .is_err()
+    );
+
+    // Se busca también en las conversaciones, y de ahí se salta al mensaje
+    // del que cuelgan.
+    let found = b.search(&server, ch, "hora", None, 10).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].thread_root.as_deref(), Some(root.id.as_str()));
+    let around = b.messages_from(&server, ch, &found[0].id, 5).unwrap();
+    assert_eq!(around.len(), 1);
+    assert_eq!(around[0].id, root.id);
+
+    // Borrar un mensaje de dentro baja el contador; borrar el de arriba se
+    // lleva la conversación entera.
+    b.delete_message(&server, &inside.id).unwrap();
+    eventually("se va el mensaje de Beto", || async {
+        thread(&a) == ["¿a qué hora?"]
+    })
+    .await;
+    assert_eq!(root_of(&a).unwrap().thread.unwrap().count, 1);
+    a.delete_message(&server, &root.id).unwrap();
+    eventually("se va todo", || async {
+        texts(&c, &server, ch).is_empty() && thread(&c).is_empty()
+    })
+    .await;
+    assert!(b.search(&server, ch, "hora", None, 10).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn el_dueno_aloja_el_servidor_en_su_equipo() {
+    let dirs = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+
+    let server = a.create_server("Empresa").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    eventually("Beto entra", || async { b.servers().unwrap().len() == 1 }).await;
+    assert!(a.servers().unwrap()[0].host.is_none());
+
+    // Un archivo que no se descarga solo: Ana no lo tiene.
+    let zip: Vec<u8> = (0..300_000u32).map(|i| (i * 13 % 251) as u8).collect();
+    let send_zip = |text: &'static str| {
+        let upload = b.upload_begin().unwrap();
+        b.upload_append(&upload, &zip).unwrap();
+        b.send_file(
+            &server,
+            Some(&general),
+            text,
+            None,
+            None,
+            Attachment {
+                upload: &upload,
+                name: "cuentas.zip",
+                mime: "application/zip",
+                thumb: None,
+                width: 0,
+                height: 0,
+            },
+        )
+        .unwrap();
+    };
+    send_zip("antes");
+    eventually("Ana ve el archivo sin descargarlo", || async {
+        a.messages(&server, Some(&general), None, 10).unwrap().len() == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ready = |n: &Node, at: usize| {
+        n.messages(&server, Some(&general), None, 10)
+            .unwrap()
+            .get(at)
+            .and_then(|m| m.file.as_ref().map(|f| f.ready))
+            == Some(true)
+    };
+    assert!(!ready(&a, 0));
+
+    // Solo el dueño decide alojarlo. Al hacerlo, su equipo lo guarda todo:
+    // lo que ya había y lo que llegue.
+    assert!(b.set_server_hosted(&server, true).is_err());
+    a.set_server_hosted(&server, true).unwrap();
+    eventually("todos ven quién lo aloja y Ana baja el archivo", || async {
+        let mine = a.servers().unwrap()[0].host.as_ref().map(|h| (h.mine, h.online));
+        let theirs = b.servers().unwrap()[0]
+            .host
+            .as_ref()
+            .map(|h| (h.mine, h.online, h.name.clone()));
+        mine == Some((true, true))
+            && theirs == Some((false, true, "Ana".to_string()))
+            && ready(&a, 0)
+    })
+    .await;
+    send_zip("después");
+    eventually("Ana baja también el nuevo", || async { ready(&a, 1) }).await;
+
+    // Beto invita a Caro y se va: Caro entra por el equipo de Ana.
+    let invite = b.create_invite(&server, None, Some(1)).await.unwrap();
+    assert_eq!(b.invites(&server).await.unwrap()[0].code, invite);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    b.shutdown().await;
+    let c = start(&dirs[2], "Caro").await;
+    c.join_server(&invite).await.unwrap();
+    eventually("Caro entra y lee lo que había", || async {
+        texts(&c, &server, Some(&general)) == ["antes", "después"]
+    })
+    .await;
+    // Era de un solo uso: el equipo de Ana lleva la cuenta.
+    let d = TempDir::new().unwrap();
+    let dani = start(&d, "Dani").await;
+    assert!(dani.join_server(&invite).await.is_err());
+
+    // Ana deja de alojarlo: todo vuelve a ser como antes.
+    a.set_server_hosted(&server, false).unwrap();
+    eventually("ya nadie lo aloja", || async {
+        a.servers().unwrap()[0].host.is_none() && c.servers().unwrap()[0].host.is_none()
+    })
+    .await;
+
+    for n in [a, c, dani] {
+        n.shutdown().await;
+    }
 }

@@ -1,4 +1,5 @@
-import { dateFormat, i18n, t } from './i18n.svelte';
+import type { Activity } from './api';
+import { dateFormat, i18n, t, tn } from './i18n.svelte';
 
 // Los formatos de fecha se hacen una vez por idioma.
 let made: { locale: string; time: Intl.DateTimeFormat; day: Intl.DateTimeFormat; dayWithYear: Intl.DateTimeFormat } | null =
@@ -114,4 +115,17 @@ export function excerpt(text: string, query: string, length = 140): { text: stri
   }
   if (end < flat.length) parts.push({ text: '…', hit: false });
   return parts;
+}
+
+/** «Jugando a …», o nada si no juega. */
+export function playingLabel(activity: Activity | null | undefined): string {
+  return activity ? t('Jugando a {game}', { game: activity.name }) : '';
+}
+
+/** Cuánto lleva jugando, en palabras. */
+export function playingFor(activity: Activity, now = Date.now()): string {
+  const minutes = Math.floor((now - activity.since) / 60_000);
+  if (minutes < 1) return t('desde hace un momento');
+  if (minutes < 60) return tn(minutes, 'desde hace {n} minuto', 'desde hace {n} minutos');
+  return tn(Math.floor(minutes / 60), 'desde hace {n} hora', 'desde hace {n} horas');
 }

@@ -26,7 +26,8 @@ use crate::{
         ARTIFACT_BOARD, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS, MAX_BOARD_LIVE_BYTES, MAX_CHANNELS, Payload, SignedEvent, SignedProfile, blob_hash,
         dm_log_id, epoch_id, hex, image_mime, now_ms, parse_status, pq_pin, status_name, unhex,
-        valid_board_put, valid_description, valid_emoji, valid_name, valid_status, valid_text,
+        valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
+        valid_poll_vote, valid_status, valid_text, MAX_MENTIONS, Mention, valid_handle, STATUS_INVISIBLE,
     },
     files::{
         BLOCK, FileRef, FileStore, MAX_PACK_STICKERS, MAX_STICKER_BYTES, MAX_THUMB_BYTES, PackRef,
@@ -34,13 +35,17 @@ use crate::{
         valid_pack_name,
     },
     links,
-    proto::{ALPN, BATCH_BYTES, Msg, PROTO_VERSION, VIDEO_VERSION, handshake, read_msg, write_msg},
+    games::{self, ManualGame, Playing},
+    proto::{
+        ACTIVITY_VERSION, ALPN, BATCH_BYTES, Msg, PROTO_VERSION, VIDEO_VERSION, handshake, read_msg,
+        write_msg,
+    },
     store::{Applied, Ingest, OwnProfile, Store},
     video::{self, Camera, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
-        AudioView, BoardItemView, CamerasView, ChannelView, ContactView, GifView, InviteView, LinkItem, Me,
+        ActivityView, AudioView, BoardItemView, GameView, GamesView, CamerasView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
         MediaCounts,
-        MemberView, MessageView, NodeEvent, Security, ServerView, StickerPackView, VoiceCurrent,
+        MemberView, MessageView, NodeEvent, PersonView, PlayerView, Security, ServerView, StickerPackView, VoiceCurrent,
         VoiceParticipant,
         VoiceView,
     },
@@ -80,6 +85,8 @@ pub struct Config {
     pub db_key: Option<DbKey>,
     /// Micrófono y altavoces. Sin indicar, los del equipo.
     pub audio: Option<Arc<dyn AudioHost>>,
+    /// Mirar a qué se juega en este equipo para enseñárselo a los demás.
+    pub games: bool,
 }
 
 #[derive(Clone)]
@@ -117,6 +124,15 @@ impl DbKey {
 const RELAY_ONLY: &str = "relay_only";
 /// Ajuste de no sacar vistas previas de los enlaces que envío.
 const NO_LINK_PREVIEWS: &str = "no_link_previews";
+
+/// Ajuste de no enseñar a qué estoy jugando.
+const NO_GAME_ACTIVITY: &str = "no_game_activity";
+/// Juegos añadidos a mano, en JSON.
+const MANUAL_GAMES: &str = "manual_games";
+/// Cada cuánto se mira qué programas hay abiertos, y cada cuántas de esas
+/// veces se vuelve a leer qué juegos hay instalados.
+const GAMES_EVERY: Duration = Duration::from_secs(15);
+const GAMES_RELOAD: u32 = 20;
 
 type Outbox = mpsc::UnboundedSender<Msg>;
 
@@ -220,6 +236,18 @@ struct Inner {
     video_in: Mutex<HashMap<Id32, Reorder>>,
     /// Versión del protocolo que habla cada usuario conectado.
     versions: Mutex<HashMap<Id32, u32>>,
+    /// Si este nodo mira a qué se juega en el equipo.
+    games: bool,
+    /// Despierta a quien mira los programas abiertos.
+    games_kick: Notify,
+    /// Cuántos juegos de las tiendas se reconocen solos.
+    games_known: AtomicU64,
+    /// El juego detectado, se enseñe o no.
+    playing: Mutex<Option<Playing>>,
+    /// Lo último que conté a los demás sobre a qué juego.
+    shared: Mutex<Option<Playing>>,
+    /// A qué juega cada usuario conectado.
+    activity: Mutex<HashMap<Id32, Playing>>,
     /// Para lanzar tareas de red desde hilos que no son de la red.
     runtime: tokio::runtime::Handle,
     files: FileStore,
@@ -325,6 +353,12 @@ impl Node {
             video_tx: broadcast::channel(256).0,
             video_in: Mutex::new(HashMap::new()),
             versions: Mutex::new(HashMap::new()),
+            games: config.games,
+            games_kick: Notify::new(),
+            games_known: AtomicU64::new(0),
+            playing: Mutex::new(None),
+            shared: Mutex::new(None),
+            activity: Mutex::new(HashMap::new()),
             runtime: tokio::runtime::Handle::current(),
             files,
             uploads: Mutex::new(HashMap::new()),
@@ -334,9 +368,14 @@ impl Node {
         if stale_profile {
             inner.update_profile(|_, _| Ok(()))?;
         }
+        // Quien viene de una versión sin @ se queda con el de su nombre.
+        inner.claim_handle()?;
 
         tokio::spawn(accept_loop(inner.clone()));
         tokio::spawn(connect_loop(inner.clone()));
+        if config.games {
+            tokio::spawn(games_loop(inner.clone()));
+        }
         Ok(Node { inner })
     }
 
@@ -355,7 +394,11 @@ impl Node {
     pub fn me(&self) -> Result<Me> {
         let store = self.inner.store();
         let profile = store.own_profile(&self.inner.me)?;
+        let (handle, handle_set) = store.own_handle(&self.inner.me)?;
         Ok(Me {
+            activity: self.inner.shared.lock().unwrap().as_ref().map(activity_view),
+            handle,
+            handle_set,
             id: hex(&self.inner.me),
             name: profile.name,
             avatar: store.own_avatar_view(&self.inner.me)?,
@@ -406,7 +449,98 @@ impl Node {
         self.inner.update_profile(|_, profile| {
             profile.name = name;
             Ok(())
-        })
+        })?;
+        self.inner.claim_handle()
+    }
+
+    /// Elige mi @ y lo dice en todos los sitios en los que estoy.
+    pub fn set_handle(&self, handle: &str) -> Result<()> {
+        let handle = clean_handle(handle);
+        if !valid_handle(&handle) {
+            return Err(Error::Invalid(
+                "el @ debe tener entre 3 y 20 letras minúsculas, números, puntos o guiones bajos",
+            ));
+        }
+        let logs = {
+            let store = self.inner.store();
+            store.set_own_handle(&handle, false)?;
+            store.open_logs()?
+        };
+        for log in logs {
+            self.inner.bring_handle(log, false);
+        }
+        self.inner.emit(NodeEvent::Changed);
+        Ok(())
+    }
+
+    /// Pone el @ con el que se ve en mi servidor a un miembro que lo tenía
+    /// repetido. Solo el dueño.
+    pub fn set_member_handle(&self, server: &str, member: &str, handle: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let member = parse_id(member)?;
+        self.require_owner(&log)?;
+        let handle = clean_handle(handle);
+        if !valid_handle(&handle) {
+            return Err(Error::Invalid(
+                "el @ debe tener entre 3 y 20 letras minúsculas, números, puntos o guiones bajos",
+            ));
+        }
+        {
+            let store = self.inner.store();
+            let handles = store.server_handles(&log)?;
+            let info = handles.get(&member).ok_or(Error::NotFound)?;
+            if member == self.inner.me {
+                return Err(Error::Invalid("tu @ se cambia en tu perfil"));
+            }
+            if !info.clash && !info.fixed {
+                return Err(Error::Invalid("ese miembro no tiene el @ repetido"));
+            }
+            if handles.iter().any(|(id, i)| *id != member && i.handle == handle) {
+                return Err(Error::Invalid("ese @ ya lo usa otro miembro"));
+            }
+        }
+        self.inner.publish(log, Payload::MemberHandle { member, handle })
+    }
+
+    /// Gente de mis servidores con ese @ (`nombre` o `nombre#clave`).
+    pub fn find_people(&self, query: &str) -> Result<Vec<PersonView>> {
+        let query = clean_handle(query);
+        let (name, suffix) = match query.split_once('#') {
+            Some((name, suffix)) => (name, Some(suffix)),
+            None => (query.as_str(), None),
+        };
+        let plain = |s: &str, max: usize| {
+            !s.is_empty()
+                && s.len() <= max
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
+        };
+        if !plain(name, 20) || suffix.is_some_and(|s| !plain(s, 16)) {
+            return Ok(Vec::new());
+        }
+        self.inner.store().find_people(&self.inner.me, name, suffix)
+    }
+
+    /// Añade como contacto a alguien con quien comparto un servidor, sin
+    /// código: su clave ya la conozco de allí. Devuelve el chat con él.
+    pub fn add_person(&self, id: &str) -> Result<String> {
+        let peer = parse_id(id)?;
+        if peer == self.inner.me {
+            return Err(Error::Invalid("no puedes añadirte a ti mismo"));
+        }
+        let log = {
+            let mut store = self.inner.store();
+            if !store.shares_server(&peer)? {
+                return Err(Error::NotFound);
+            }
+            if let Some(key) = store.pq_key(&peer)? {
+                store.set_pq_pin(&peer, &pq_pin(&key))?;
+            }
+            store.ensure_dm(&self.inner.me, &peer, now_ms())?
+        };
+        self.inner.emit(NodeEvent::Changed);
+        self.inner.kick.notify_one();
+        Ok(hex(&log))
     }
 
     /// Pone mi foto de perfil, o la quita con `None`. La imagen debe llegar
@@ -436,7 +570,124 @@ impl Node {
             profile.status = status;
             profile.status_text = text;
             Ok(())
+        })?;
+        // Quien se hace invisible deja también de enseñar a qué juega.
+        self.inner.sync_activity()
+    }
+
+    // ── Juegos ──────────────────────────────────────────────────────────
+
+    /// Lo que este equipo sabe de a qué se juega en él.
+    pub fn games(&self) -> Result<GamesView> {
+        let inner = &self.inner;
+        let (off, manual) = {
+            let store = inner.store();
+            (store.flag(NO_GAME_ACTIVITY)?, manual_games(&store)?)
+        };
+        Ok(GamesView {
+            enabled: !off,
+            available: inner.games,
+            playing: inner.playing.lock().unwrap().as_ref().map(activity_view),
+            known: inner.games_known.load(Ordering::Relaxed) as usize,
+            manual: manual
+                .into_iter()
+                .map(|g| GameView {
+                    name: g.name,
+                    exe: g.exe,
+                })
+                .collect(),
         })
+    }
+
+    /// Contactos y gente de mis servidores que están jugando ahora.
+    pub fn playing_now(&self) -> Result<Vec<PlayerView>> {
+        let playing: Vec<(Id32, Playing)> = {
+            let activity = self.inner.activity.lock().unwrap();
+            activity.iter().map(|(id, p)| (*id, p.clone())).collect()
+        };
+        let store = self.inner.store();
+        let mut out = Vec::new();
+        for (id, game) in playing {
+            let (name, avatar, chat, servers) = store.person(&id)?;
+            // De quien ya no comparte nada conmigo no se enseña nada.
+            if chat.is_none() && servers.is_empty() {
+                continue;
+            }
+            out.push(PlayerView {
+                id: hex(&id),
+                name,
+                avatar: avatar.as_ref().map(|h| hex(h)),
+                game: game.name,
+                since: game.since,
+                chat: chat.as_ref().map(|c| hex(c)),
+                servers,
+            });
+        }
+        out.sort_by(|a, b| (&a.game, a.since, &a.id).cmp(&(&b.game, b.since, &b.id)));
+        Ok(out)
+    }
+
+    /// Enseña o deja de enseñar a los demás a qué juego.
+    pub fn set_game_activity(&self, on: bool) -> Result<()> {
+        self.inner.store().set_flag(NO_GAME_ACTIVITY, !on)?;
+        if !on {
+            *self.inner.playing.lock().unwrap() = None;
+        }
+        self.inner.games_kick.notify_one();
+        self.inner.sync_activity()
+    }
+
+    /// Programas abiertos ahora, para elegir cuál es un juego.
+    pub async fn running_apps(&self) -> Result<Vec<String>> {
+        tokio::task::spawn_blocking(|| games::apps(&games::Watcher::default().procs()))
+            .await
+            .map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// Cuenta como juego, con ese nombre, cualquier programa cuyo archivo se
+    /// llame `exe`.
+    pub fn add_game(&self, name: &str, exe: &str) -> Result<()> {
+        let name = games::clean_name(name).ok_or(Error::Invalid("ponle un nombre al juego"))?;
+        let exe = exe.trim();
+        if exe.is_empty() || exe.len() > 255 || exe.contains(['/', '\\']) {
+            return Err(Error::Invalid("elige un programa de la lista"));
+        }
+        {
+            let store = self.inner.store();
+            let mut list = manual_games(&store)?;
+            list.retain(|g| !g.exe.eq_ignore_ascii_case(exe));
+            if list.len() >= games::MAX_MANUAL_GAMES {
+                return Err(Error::Invalid("ya hay demasiados juegos añadidos"));
+            }
+            list.push(ManualGame {
+                name,
+                exe: exe.to_string(),
+            });
+            save_manual_games(&store, &list)?;
+        }
+        self.inner.games_kick.notify_one();
+        Ok(())
+    }
+
+    pub fn remove_game(&self, exe: &str) -> Result<()> {
+        {
+            let store = self.inner.store();
+            let mut list = manual_games(&store)?;
+            list.retain(|g| g.exe != exe);
+            save_manual_games(&store, &list)?;
+        }
+        self.inner.games_kick.notify_one();
+        Ok(())
+    }
+
+    /// Da por detectado un juego, o ninguno. Para pruebas: en uso normal lo
+    /// decide lo que haya abierto en el equipo.
+    #[doc(hidden)]
+    pub fn set_playing(&self, game: Option<&str>) -> Result<()> {
+        self.inner.found_game(game.map(|name| Playing {
+            name: name.to_string(),
+            since: now_ms(),
+        }))
     }
 
     /// Imagen guardada (foto de perfil o icono) y su tipo MIME.
@@ -480,7 +731,24 @@ impl Node {
 
     pub fn contacts(&self) -> Result<Vec<ContactView>> {
         let inner = &self.inner;
-        inner.store().contacts(&inner.me, |id| inner.is_online(id))
+        let mut list = inner.store().contacts(&inner.me, |id| inner.is_online(id))?;
+        let activity = inner.activity.lock().unwrap();
+        for contact in list.iter_mut().filter(|c| c.online) {
+            contact.activity = activity.get(&contact.raw).map(activity_view);
+        }
+        Ok(list)
+    }
+
+    /// Lo último de cada conversación y canal, y cuánto hay por leer.
+    pub fn inbox(&self) -> Result<Vec<InboxView>> {
+        self.inner.store().inbox(&self.inner.me)
+    }
+
+    /// Da por leído un chat (o un canal de un servidor) hasta ahora.
+    pub fn mark_read(&self, chat: &str, channel: Option<&str>) -> Result<()> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().mark_read(&log, &channel)
     }
 
     /// Mi chat de notas privadas: una conversación solo conmigo, que no sale
@@ -635,6 +903,26 @@ impl Node {
         Ok(())
     }
 
+    /// De qué aviso en un servidor: `all` (cada mensaje), `mentions` (solo
+    /// cuando me mencionan) o `none` (silenciado: tampoco se marca como
+    /// pendiente).
+    pub fn set_server_notify(&self, server: &str, level: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let (all, muted) = match level {
+            "all" => (true, false),
+            "mentions" => (false, false),
+            "none" => (false, true),
+            _ => return Err(Error::Invalid("argumentos no válidos")),
+        };
+        {
+            let store = self.inner.store();
+            store.set_server_notify_all(&log, all)?;
+            store.set_server_muted(&log, muted)?;
+        }
+        self.inner.emit(NodeEvent::Changed);
+        Ok(())
+    }
+
     /// Deja de avisar (o vuelve a avisar) de lo nuevo de un servidor.
     pub fn set_server_muted(&self, server: &str, on: bool) -> Result<()> {
         let log = parse_id(server)?;
@@ -697,6 +985,83 @@ impl Node {
         Ok(())
     }
 
+    /// Veta a alguien: sale del servidor y no puede volver, ni con otra
+    /// invitación, hasta que se le levante el veto. Solo el dueño.
+    pub fn ban_member(&self, server: &str, member: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let member = parse_id(member)?;
+        self.require_owner(&log)?;
+        if member == self.inner.me {
+            return Err(Error::Invalid("no puedes vetarte"));
+        }
+        let (inside, admin) = {
+            let store = self.inner.store();
+            (store.is_member(&log, &member)?, store.is_admin(&log, &member)?)
+        };
+        if inside && admin {
+            self.set_role(log, member, false)?;
+        }
+        self.inner.publish(log, Payload::MemberBan { member, on: true })
+    }
+
+    /// Levanta un veto. Para volver, esa persona necesita otra invitación.
+    pub fn unban_member(&self, server: &str, member: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        let member = parse_id(member)?;
+        self.require_owner(&log)?;
+        if !self.inner.store().is_banned(&log, &member)? {
+            return Ok(());
+        }
+        self.inner
+            .publish(log, Payload::MemberBan { member, on: false })
+    }
+
+    /// Los vetados de un servidor. Los ve quien lo modera.
+    pub fn bans(&self, server: &str) -> Result<Vec<BanView>> {
+        let log = parse_id(server)?;
+        self.require_manager(&log)?;
+        self.inner.store().bans(&log)
+    }
+
+    /// Silencia a un miembro durante `seconds` (sin límite si falta), o
+    /// deja de silenciarlo con 0. El dueño y los administradores; un
+    /// administrador no silencia a otro, y al dueño no lo silencia nadie.
+    pub fn silence_member(&self, server: &str, member: &str, seconds: Option<u64>) -> Result<()> {
+        let log = parse_id(server)?;
+        let member = parse_id(member)?;
+        self.require_manager(&log)?;
+        let now = now_ms();
+        {
+            let store = self.inner.store();
+            let info = store.log_info(&log)?.ok_or(Error::NotFound)?;
+            if member == self.inner.me || !store.is_member(&log, &member)? {
+                return Err(Error::NotFound);
+            }
+            let me_owner = info.owner == Some(self.inner.me);
+            if info.owner == Some(member) || (!me_owner && store.is_admin(&log, &member)?) {
+                return Err(Error::Forbidden);
+            }
+            // Nada que hacer si ya no está silenciado.
+            if seconds == Some(0) && !store.silence(&log, &member, now)?.0 {
+                return Ok(());
+            }
+        }
+        let until = match seconds {
+            Some(0) => 0,
+            Some(s) => now.saturating_add(s.saturating_mul(1000)),
+            None => u64::MAX,
+        };
+        self.inner.publish(log, Payload::MemberMute { member, until })
+    }
+
+    /// Elimina un servidor para todos sus miembros. Solo su dueño, y no se
+    /// puede deshacer.
+    pub fn delete_server(&self, server: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        self.require_owner(&log)?;
+        self.inner.publish(log, Payload::ServerDelete)
+    }
+
     /// Nombra o cesa a un administrador. Solo el dueño.
     pub fn set_admin(&self, server: &str, member: &str, on: bool) -> Result<()> {
         let log = parse_id(server)?;
@@ -729,7 +1094,49 @@ impl Node {
     }
 
     pub fn servers(&self) -> Result<Vec<ServerView>> {
-        self.inner.store().servers(&self.inner.me)
+        let mut servers = self.inner.store().servers(&self.inner.me, now_ms())?;
+        for server in &mut servers {
+            if let Some(host) = &mut server.host {
+                host.online = host.mine || self.inner.is_online(&host.raw);
+            }
+        }
+        Ok(servers)
+    }
+
+    /// Pone o quita un servidor mío de alojarse en este equipo. Alojándolo,
+    /// este equipo guarda todos sus archivos y deja entrar a los invitados
+    /// de cualquier miembro, mientras tenga la app abierta.
+    pub fn set_server_hosted(&self, server: &str, on: bool) -> Result<()> {
+        let log = parse_id(server)?;
+        let me = self.inner.me;
+        {
+            let store = self.inner.store();
+            let info = store.log_info(&log)?.ok_or(Error::NotFound)?;
+            if !info.is_server || info.owner != Some(me) {
+                return Err(Error::Forbidden);
+            }
+            let host = store.host_of(&log)?;
+            if (on && host == Some(me)) || (!on && host.is_none()) {
+                return Ok(());
+            }
+        }
+        self.inner.publish(
+            log,
+            Payload::ServerHost {
+                host: on.then_some(me),
+            },
+        )?;
+        if on {
+            // Lo que falte de sus archivos se pide a quien esté conectado.
+            let wanted = self.inner.store().wanted_files(&log, true)?;
+            for id in wanted {
+                self.inner.start_download(&id, None)?;
+            }
+        } else {
+            self.inner.store().drop_member_invites(&log)?;
+        }
+        self.inner.emit(NodeEvent::Changed);
+        Ok(())
     }
 
     pub fn create_channel(&self, server: &str, name: &str, voice: bool) -> Result<String> {
@@ -757,9 +1164,16 @@ impl Node {
 
     pub fn members(&self, server: &str) -> Result<Vec<MemberView>> {
         let inner = &self.inner;
-        inner
+        let mut list = inner
             .store()
-            .members(&parse_id(server)?, &inner.me, |id| inner.is_online(id))
+            .members(&parse_id(server)?, &inner.me, now_ms(), |id| inner.is_online(id))?;
+        let mine = inner.shared.lock().unwrap().clone();
+        let activity = inner.activity.lock().unwrap();
+        for member in list.iter_mut().filter(|m| m.online) {
+            let playing = if member.is_me { mine.as_ref() } else { activity.get(&member.raw) };
+            member.activity = playing.map(activity_view);
+        }
+        Ok(list)
     }
 
     /// Genera un código de invitación. Quien lo use entra a través de mí,
@@ -795,10 +1209,31 @@ impl Node {
                 max_uses,
             )?;
         }
+        self.inner.share_invites(&log)?;
         Ok(self.invite_code(log, token).await)
     }
 
     async fn invite_code(&self, server: Id32, token: [u8; 16]) -> String {
+        // Si el servidor se aloja en otro equipo, se entra por él: suele
+        // estar encendido cuando yo no.
+        let host = (|| {
+            let store = self.inner.store();
+            let host = store.host_of(&server).ok()??;
+            if host == self.inner.me {
+                return None;
+            }
+            let addr = postcard::from_bytes::<EndpointAddr>(&store.addr(&host).ok()??).ok()?;
+            Some((addr, pq_pin(&store.pq_key(&host).ok()??)))
+        })();
+        if let Some((inviter, inviter_pq)) = host {
+            return ServerInvite {
+                server,
+                token,
+                inviter,
+                inviter_pq,
+            }
+            .encode();
+        }
         ServerInvite {
             server,
             token,
@@ -833,7 +1268,7 @@ impl Node {
         if !self.inner.store().delete_invite(&log, &token)? {
             return Err(Error::NotFound);
         }
-        Ok(())
+        self.inner.share_invites(&log)
     }
 
     /// Entra en un servidor con un código de invitación.
@@ -850,6 +1285,9 @@ impl Node {
         let back;
         {
             let mut store = self.inner.store();
+            if store.server_deleted(&invite.server)? {
+                return Err(Error::Invalid("ese servidor se eliminó"));
+            }
             back = store.left_server(&invite.server)?;
             if !back && store.log_info(&invite.server)?.is_some() {
                 return Ok(server);
@@ -910,6 +1348,20 @@ impl Node {
         text: &str,
         reply_to: Option<&str>,
     ) -> Result<()> {
+        self.send_message_with(chat, channel, text, reply_to, None, &[])
+    }
+
+    /// Como `send_message`, diciendo a quién menciona el texto. Los tramos
+    /// se cuentan sobre el texto sin espacios al principio ni al final.
+    pub fn send_message_with(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        text: &str,
+        reply_to: Option<&str>,
+        thread: Option<&str>,
+        mentions: &[Mention],
+    ) -> Result<()> {
         let log = parse_id(chat)?;
         let text = text.trim().to_string();
         if !valid_text(&text) {
@@ -927,9 +1379,100 @@ impl Node {
                 text: text.clone(),
             },
         };
-        let id = self.inner.publish_id(log, payload)?;
+        let root = self.thread_of(&log, &channel, thread)?;
+        let id = self.inner.publish_id(log, threaded(root, payload))?;
+        self.mention(log, id, &text, mentions)?;
         self.preview_links(log, id, &text);
         Ok(())
+    }
+
+    /// El mensaje de cuya conversación se trata, si se indica uno: ha de
+    /// estar en el mismo canal y no ir él mismo dentro de otra.
+    fn thread_of(
+        &self,
+        log: &Id32,
+        channel: &ChannelId,
+        thread: Option<&str>,
+    ) -> Result<Option<Id32>> {
+        let Some(thread) = thread else {
+            return Ok(None);
+        };
+        let root = parse_id(thread)?;
+        let store = self.inner.store();
+        if store.message_channel(log, &root)? != Some(*channel) {
+            return Err(Error::NotFound);
+        }
+        if store.thread_root(log, &root)?.is_some() {
+            return Err(Error::Invalid(
+                "dentro de una conversación no se abre otra",
+            ));
+        }
+        Ok(Some(root))
+    }
+
+    /// Un mensaje concreto, si sigue ahí.
+    pub fn message(&self, chat: &str, id: &str) -> Result<Option<MessageView>> {
+        let (log, id) = (parse_id(chat)?, parse_id(id)?);
+        self.inner.store().message_view(&log, &id, &self.inner.me)
+    }
+
+    /// Los mensajes de la conversación que cuelga de un mensaje.
+    pub fn thread(&self, chat: &str, id: &str) -> Result<Vec<MessageView>> {
+        let (log, root) = (parse_id(chat)?, parse_id(id)?);
+        self.inner
+            .store()
+            .thread_messages(&log, &root, &self.inner.me)
+    }
+
+    /// Da por leída la conversación de un mensaje.
+    pub fn mark_thread_read(&self, chat: &str, id: &str) -> Result<()> {
+        let (log, root) = (parse_id(chat)?, parse_id(id)?);
+        let message = {
+            let store = self.inner.store();
+            store.mark_thread_read(&log, &root)?;
+            store.message_view(&log, &root, &self.inner.me)?
+        };
+        if let Some(message) = message {
+            self.inner.emit(NodeEvent::MessageUpdated {
+                chat: chat.to_string(),
+                message,
+            });
+        }
+        Ok(())
+    }
+
+    /// Adjunta a un mensaje mío las menciones que valen: las que caben en
+    /// su texto y son a alguien del chat (o a todos, si modero el servidor).
+    fn mention(&self, log: Id32, target: Id32, text: &str, mentions: &[Mention]) -> Result<()> {
+        if mentions.is_empty() {
+            return Ok(());
+        }
+        let units = text.encode_utf16().count() as u32;
+        let mut items: Vec<Mention> = Vec::new();
+        {
+            let store = self.inner.store();
+            let info = store.log_info(&log)?.ok_or(Error::NotFound)?;
+            let everyone = info.is_server && store.can_manage(&log, &self.inner.me)?;
+            let mut sorted: Vec<&Mention> = mentions.iter().collect();
+            sorted.sort_by_key(|m| m.start);
+            let mut end = 0u32;
+            for m in sorted {
+                let fits = m.len > 0 && m.start as u32 >= end && m.start as u32 + m.len as u32 <= units;
+                let known = match &m.who {
+                    None => everyone,
+                    Some(id) if info.is_server => store.is_member(&log, id)?,
+                    Some(id) => *id == self.inner.me || info.peer == Some(*id),
+                };
+                if fits && known && items.len() < MAX_MENTIONS {
+                    end = m.start as u32 + m.len as u32;
+                    items.push(m.clone());
+                }
+            }
+        }
+        if items.is_empty() {
+            return Ok(());
+        }
+        self.inner.publish(log, Payload::Mentions { target, items })
     }
 
     /// Busca la vista previa de los enlaces de un mensaje recién enviado y
@@ -1121,6 +1664,9 @@ impl Node {
             let store = self.inner.store();
             if !store.is_voice_channel(&log, &channel)? {
                 return Err(Error::NotFound);
+            }
+            if store.silence(&log, &self.inner.me, now_ms())?.0 {
+                return Err(Error::Invalid("te han silenciado en este servidor"));
             }
             (store.setting(AUDIO_INPUT)?, store.setting(AUDIO_OUTPUT)?)
         };
@@ -1410,6 +1956,7 @@ impl Node {
         channel: Option<&str>,
         text: &str,
         reply_to: Option<&str>,
+        thread: Option<&str>,
         attachment: Attachment,
     ) -> Result<()> {
         let log = parse_id(chat)?;
@@ -1419,15 +1966,19 @@ impl Node {
         }
         let channel = self.text_channel(&log, channel)?;
         let reply_to = reply_to.map(parse_id).transpose()?;
+        let root = self.thread_of(&log, &channel, thread)?;
         let file = self.take_upload(attachment)?;
         let sent = self.inner.publish_id(
             log,
-            Payload::File {
-                channel,
-                text: text.clone(),
-                reply_to,
-                file,
-            },
+            threaded(
+                root,
+                Payload::File {
+                    channel,
+                    text: text.clone(),
+                    reply_to,
+                    file,
+                },
+            ),
         );
         match sent {
             Ok(id) => {
@@ -1587,6 +2138,7 @@ impl Node {
         chat: &str,
         channel: Option<&str>,
         reply_to: Option<&str>,
+        thread: Option<&str>,
         pack: &str,
         sticker: &str,
     ) -> Result<()> {
@@ -1607,14 +2159,18 @@ impl Node {
         if !self.inner.files.has(&file_id) || !self.inner.files.has(&pack_id) {
             return Err(Error::Invalid("ese sticker aún no se ha descargado"));
         }
+        let root = self.thread_of(&log, &channel, thread)?;
         self.inner.publish(
             log,
-            Payload::Sticker {
-                channel,
-                reply_to,
-                file,
-                pack,
-            },
+            threaded(
+                root,
+                Payload::Sticker {
+                    channel,
+                    reply_to,
+                    file,
+                    pack,
+                },
+            ),
         )
     }
 
@@ -1650,6 +2206,7 @@ impl Node {
         chat: &str,
         channel: Option<&str>,
         reply_to: Option<&str>,
+        thread: Option<&str>,
         id: &str,
     ) -> Result<()> {
         let log = parse_id(chat)?;
@@ -1659,14 +2216,18 @@ impl Node {
         if !self.inner.files.has(&file.id) {
             return Err(Error::Invalid("ese GIF aún no se ha descargado"));
         }
+        let root = self.thread_of(&log, &channel, thread)?;
         self.inner.publish(
             log,
-            Payload::File {
-                channel,
-                text: String::new(),
-                reply_to,
-                file,
-            },
+            threaded(
+                root,
+                Payload::File {
+                    channel,
+                    text: String::new(),
+                    reply_to,
+                    file,
+                },
+            ),
         )
     }
 
@@ -1726,20 +2287,47 @@ impl Node {
 
     /// Cambia el texto de un mensaje propio.
     pub fn edit_message(&self, chat: &str, id: &str, text: &str) -> Result<()> {
+        self.edit_message_with(chat, id, text, &[])
+    }
+
+    /// Como `edit_message`, diciendo a quién menciona el texto nuevo.
+    pub fn edit_message_with(
+        &self,
+        chat: &str,
+        id: &str,
+        text: &str,
+        mentions: &[Mention],
+    ) -> Result<()> {
         let (log, target) = (parse_id(chat)?, parse_id(id)?);
         let text = text.trim().to_string();
         if !valid_text(&text) {
             return Err(Error::Invalid("el mensaje está vacío o es demasiado largo"));
         }
         self.require_own(&log, &target)?;
-        self.inner.publish(log, Payload::Edit { target, text })
+        self.inner.publish(log, Payload::Edit { target, text: text.clone() })?;
+        self.mention(log, target, &text, mentions)
     }
 
     /// Elimina un mensaje propio, también para los demás.
     pub fn delete_message(&self, chat: &str, id: &str) -> Result<()> {
         let (log, target) = (parse_id(chat)?, parse_id(id)?);
-        self.require_own(&log, &target)?;
-        self.inner.publish(log, Payload::Delete { target })
+        let (author, info, manager) = {
+            let store = self.inner.store();
+            (
+                store.message_author(&log, &target)?.ok_or(Error::NotFound)?,
+                store.log_info(&log)?.ok_or(Error::NotFound)?,
+                store.can_manage(&log, &self.inner.me)?,
+            )
+        };
+        if author == self.inner.me {
+            return self.inner.publish(log, Payload::Delete { target });
+        }
+        // Lo de otro solo lo quita quien modera el servidor, y lo del
+        // dueño, nadie más que él.
+        if !info.is_server || !manager || info.owner == Some(author) {
+            return Err(Error::Forbidden);
+        }
+        self.inner.publish(log, Payload::MessageRemove { target })
     }
 
     /// Pone o quita una reacción mía en un mensaje.
@@ -1766,6 +2354,80 @@ impl Node {
                 on,
             },
         )
+    }
+
+    // ── Encuestas ───────────────────────────────────────────────────────
+
+    /// Envía una encuesta: una pregunta con de dos a diez opciones.
+    pub fn send_poll(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        question: &str,
+        options: &[String],
+        multiple: bool,
+    ) -> Result<()> {
+        let log = parse_id(chat)?;
+        let question = question.trim().to_string();
+        let options: Vec<String> = options
+            .iter()
+            .map(|o| o.trim().to_string())
+            .filter(|o| !o.is_empty())
+            .collect();
+        if !valid_poll(&question, &options) {
+            return Err(Error::Invalid(
+                "una encuesta necesita una pregunta y de dos a diez opciones distintas",
+            ));
+        }
+        let channel = self.text_channel(&log, channel)?;
+        self.inner.publish(
+            log,
+            Payload::Poll {
+                channel,
+                question,
+                options,
+                multiple,
+            },
+        )
+    }
+
+    /// Vota en una encuesta las opciones dadas por su posición, en lugar
+    /// de lo que hubiera votado antes. Sin opciones, retira el voto.
+    pub fn vote_poll(&self, chat: &str, id: &str, options: &[u8]) -> Result<()> {
+        let (log, target) = (parse_id(chat)?, parse_id(id)?);
+        let (multiple, count, closed) = self
+            .inner
+            .store()
+            .poll_info(&log, &target)?
+            .ok_or(Error::NotFound)?;
+        if closed {
+            return Err(Error::Invalid("la encuesta está cerrada"));
+        }
+        if !valid_poll_vote(options)
+            || options.iter().any(|o| *o as usize >= count)
+            || (!multiple && options.len() > 1)
+        {
+            return Err(Error::Invalid("voto no válido"));
+        }
+        self.inner.publish(
+            log,
+            Payload::PollVote {
+                target,
+                options: options.to_vec(),
+            },
+        )
+    }
+
+    /// Cierra una encuesta mía: queda el resultado y ya no se vota.
+    pub fn close_poll(&self, chat: &str, id: &str) -> Result<()> {
+        let (log, target) = (parse_id(chat)?, parse_id(id)?);
+        self.require_own(&log, &target)?;
+        match self.inner.store().poll_info(&log, &target)? {
+            None => return Err(Error::NotFound),
+            Some((_, _, true)) => return Ok(()),
+            Some(_) => {}
+        }
+        self.inner.publish(log, Payload::PollClose { target })
     }
 
     fn require_own(&self, log: &Id32, target: &Id32) -> Result<()> {
@@ -1872,6 +2534,9 @@ impl Node {
         if store.channel_deleted(log, &channel)? {
             return Err(Error::Invalid("ese canal ya no existe"));
         }
+        if store.silence(log, &self.inner.me, now_ms())?.0 {
+            return Err(Error::Invalid("te han silenciado en este servidor"));
+        }
         Ok(channel)
     }
 
@@ -1914,6 +2579,51 @@ impl Inner {
             Some(link) => link.out.send(msg).is_ok(),
             None => false,
         }
+    }
+
+    /// Apunta el juego detectado y, si cambia lo que ven los demás, lo cuenta.
+    fn found_game(&self, found: Option<Playing>) -> Result<()> {
+        {
+            let mut playing = self.playing.lock().unwrap();
+            let same = playing.as_ref().map(|p| &p.name) == found.as_ref().map(|p| &p.name);
+            // Mientras siga el mismo juego, cuenta desde que se vio abrir.
+            if !same {
+                *playing = found;
+            }
+        }
+        self.sync_activity()
+    }
+
+    /// Lo que los demás pueden ver de a qué juego: nada si lo tengo apagado
+    /// o estoy invisible.
+    fn sync_activity(&self) -> Result<()> {
+        let hidden = {
+            let store = self.store();
+            store.flag(NO_GAME_ACTIVITY)?
+                || store.own_profile(&self.me)?.status == STATUS_INVISIBLE
+        };
+        let now = if hidden { None } else { self.playing.lock().unwrap().clone() };
+        {
+            let mut shared = self.shared.lock().unwrap();
+            if *shared == now {
+                return Ok(());
+            }
+            *shared = now.clone();
+        }
+        let msg = activity_msg(now.as_ref());
+        let peers: Vec<Id32> = self
+            .versions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, v)| **v >= ACTIVITY_VERSION)
+            .map(|(peer, _)| *peer)
+            .collect();
+        for peer in peers {
+            self.send_to(&peer, msg.clone());
+        }
+        self.emit(NodeEvent::Changed);
+        Ok(())
     }
 
     fn send_all(&self, msg: Msg) {
@@ -2611,7 +3321,8 @@ impl Inner {
             let store = self.store();
             let mut all = Vec::new();
             for log in store.shared_logs(peer)? {
-                all.extend(store.wanted_files(&log)?);
+                let all_files = store.host_of(&log)? == Some(self.me);
+                all.extend(store.wanted_files(&log, all_files)?);
             }
             all
         };
@@ -2628,11 +3339,67 @@ impl Inner {
     }
 
     fn publish_id(&self, log: Id32, payload: Payload) -> Result<Id32> {
+        // Mi @ va por delante de lo primero que escriba en cada sitio.
+        if !matches!(payload, Payload::Handle { .. }) {
+            self.bring_handle(log, true);
+        }
         let (event, applied) = self
             .store()
             .append(&self.sk, &self.pq, log, payload, now_ms())?;
         self.after_applied(&event, &applied, None)?;
         Ok(event.id)
+    }
+
+    /// Si este equipo aloja ese servidor.
+    fn hosts(&self, log: &Id32) -> bool {
+        self.store().host_of(log).ok().flatten() == Some(self.me)
+    }
+
+    /// Le dice al equipo que aloja un servidor qué invitaciones mías valen.
+    fn share_invites(&self, log: &Id32) -> Result<()> {
+        let (host, invites) = {
+            let store = self.store();
+            match store.host_of(log)? {
+                Some(host) if host != self.me => (host, store.invites_to_share(log, now_ms())?),
+                _ => return Ok(()),
+            }
+        };
+        self.send_to(
+            &host,
+            Msg::Invites {
+                server: *log,
+                invites,
+            },
+        );
+        Ok(())
+    }
+
+    /// Quien aún no tiene @ se queda con el que sale de su nombre y lo dice
+    /// donde ya esté.
+    fn claim_handle(&self) -> Result<()> {
+        let logs = {
+            let store = self.store();
+            if !store.claim_handle(&self.me)? {
+                return Ok(());
+            }
+            store.open_logs()?
+        };
+        for log in logs {
+            self.bring_handle(log, false);
+        }
+        Ok(())
+    }
+
+    /// Dice mi @ en `log` si lo elegí y allí aún no consta. Si no se
+    /// puede, no pasa nada: se volverá a intentar con lo siguiente que
+    /// escriba.
+    fn bring_handle(&self, log: Id32, sending: bool) {
+        let stale = self.store().stale_handle(&log, &self.me, sending);
+        if let Ok(Some(handle)) = stale
+            && let Err(e) = self.publish(log, Payload::Handle { handle })
+        {
+            debug!("no se pudo decir el @ en {}: {e}", hex(&log));
+        }
     }
 
     /// Todo lo que ocurre tras incorporar un evento nuevo: avisar a la
@@ -2694,7 +3461,43 @@ impl Inner {
             );
             self.voice_hello(member)?;
         }
-        if let Payload::MemberRemove { member } = &b.payload
+        if let Payload::MemberAdd { member } = &b.payload
+            && applied.effective
+            && *member == self.me
+        {
+            // Acabo de entrar: digo cuál es mi @.
+            self.bring_handle(b.log, false);
+        }
+        if let Payload::MemberHandle { member, handle } = &b.payload
+            && applied.effective
+            && *member == self.me
+            && b.author != self.me
+        {
+            let name = self.store().server_name(&b.log)?.unwrap_or_default();
+            self.emit(NodeEvent::HandleAssigned {
+                server: hex(&b.log),
+                name,
+                handle: handle.clone(),
+            });
+        }
+        if let Payload::ServerDelete = &b.payload
+            && applied.effective
+        {
+            if self.voice_place().is_some_and(|(s, _)| s == b.log) {
+                self.leave_voice()?;
+            }
+            // Sus adjuntos ya no los usa ningún mensaje.
+            self.gc_files()?;
+            if b.author != self.me {
+                let name = self.store().server_name(&b.log)?.unwrap_or_default();
+                self.emit(NodeEvent::ServerDeleted {
+                    server: hex(&b.log),
+                    name,
+                });
+            }
+        }
+        if let Payload::MemberRemove { member } | Payload::MemberBan { member, on: true } =
+            &b.payload
             && applied.effective
         {
             if *member == self.me {
@@ -2732,7 +3535,7 @@ impl Inner {
             self.kick.notify_one();
         }
         if applied.effective {
-            match applied.content.as_ref().unwrap_or(&b.payload) {
+            match applied.content.as_ref().unwrap_or(&b.payload).flat() {
                 // Al eliminar un mensaje desaparece también su archivo.
                 Payload::Delete { .. } => self.gc_files()?,
                 Payload::ChannelDelete { channel } => {
@@ -2742,7 +3545,9 @@ impl Inner {
                         self.leave_voice()?;
                     }
                 }
-                Payload::File { file, .. } if b.author != self.me && file.auto_download() => {
+                Payload::File { file, .. }
+                    if b.author != self.me && (file.auto_download() || self.hosts(&b.log)) =>
+                {
                     self.start_download(&file.id, source)?;
                 }
                 Payload::Sticker { file, .. } if b.author != self.me => {
@@ -2769,27 +3574,55 @@ impl Inner {
     /// Avisa a la interfaz de un evento que acaba de tener efecto.
     fn notify(&self, store: &Store, log: &Id32, id: &Id32, payload: &Payload) -> Result<()> {
         let chat = hex(log);
-        match payload {
+        // Lo de una conversación llega como un mensaje más, y además cambia
+        // el resumen del mensaje del que cuelga.
+        let root = match payload {
+            Payload::Thread { root, .. } => Some(root),
+            _ => None,
+        };
+        match payload.flat() {
             Payload::Message { channel, .. }
             | Payload::Reply { channel, .. }
             | Payload::File { channel, .. }
-            | Payload::Sticker { channel, .. } => {
+            | Payload::Sticker { channel, .. }
+            | Payload::Poll { channel, .. } => {
                 if let Some(message) = store.message_view(log, id, &self.me)? {
                     self.emit(NodeEvent::Message {
-                        chat,
+                        chat: chat.clone(),
                         channel: hex(channel),
                         message,
                     });
                 }
+                if let Some(root) = root
+                    && let Some(message) = store.message_view(log, root, &self.me)?
+                {
+                    self.emit(NodeEvent::MessageUpdated { chat, message });
+                }
             }
             Payload::Edit { target, .. }
             | Payload::React { target, .. }
-            | Payload::Links { target, .. } => {
+            | Payload::Links { target, .. }
+            | Payload::PollVote { target, .. }
+            | Payload::PollClose { target } => {
                 if let Some(message) = store.message_view(log, target, &self.me)? {
                     self.emit(NodeEvent::MessageUpdated { chat, message });
                 }
             }
-            Payload::Delete { target } => self.emit(NodeEvent::MessageDeleted {
+            Payload::Mentions { target, .. } => {
+                if let Some(message) = store.message_view(log, target, &self.me)? {
+                    if message.mentions_me
+                        && let Some(channel) = store.message_channel(log, target)?
+                    {
+                        self.emit(NodeEvent::Mentioned {
+                            chat: chat.clone(),
+                            channel: hex(&channel),
+                            message: message.clone(),
+                        });
+                    }
+                    self.emit(NodeEvent::MessageUpdated { chat, message });
+                }
+            }
+            Payload::Delete { target } | Payload::MessageRemove { target } => self.emit(NodeEvent::MessageDeleted {
                 chat,
                 id: hex(target),
             }),
@@ -2884,6 +3717,15 @@ impl Inner {
         for (server, token) in store.pending_joins_for(peer)? {
             let _ = out.send(Msg::Join { server, token });
         }
+        // A quien aloja un servidor, mis invitaciones: las atiende por mí.
+        for log in &shared {
+            if store.host_of(log)? == Some(*peer) {
+                let _ = out.send(Msg::Invites {
+                    server: *log,
+                    invites: store.invites_to_share(log, now_ms())?,
+                });
+            }
+        }
         let missing = store.missing_blobs()?;
         if !missing.is_empty() {
             let _ = out.send(Msg::BlobRequest(missing.into_iter().take(64).collect()));
@@ -2921,6 +3763,28 @@ impl Inner {
                 self.versions.lock().unwrap().insert(*peer, theirs);
                 if theirs > PROTO_VERSION {
                     self.set_outdated();
+                }
+                // Las versiones anteriores no sabrían qué hacer con esto.
+                if theirs >= ACTIVITY_VERSION {
+                    if let Some(playing) = self.shared.lock().unwrap().as_ref() {
+                        let _ = out.send(activity_msg(Some(playing)));
+                    }
+                }
+            }
+            Msg::Activity { game, since } => {
+                let playing = game.as_deref().and_then(games::clean_name).map(|name| Playing {
+                    name,
+                    since: since.min(now_ms()),
+                });
+                let mut activity = self.activity.lock().unwrap();
+                let changed = activity.get(peer) != playing.as_ref();
+                match playing {
+                    Some(playing) => activity.insert(*peer, playing),
+                    None => activity.remove(peer),
+                };
+                drop(activity);
+                if changed {
+                    self.emit(NodeEvent::Changed);
                 }
             }
             Msg::Unknown => self.set_outdated(),
@@ -3107,6 +3971,13 @@ impl Inner {
             }
             Msg::Push(raw) => self.ingest_remote(peer, raw, true, out)?,
             Msg::Join { server, token } => self.handle_join(peer, server, token, out)?,
+            Msg::Invites { server, invites } => {
+                let mut store = self.store();
+                if store.host_of(&server)? == Some(self.me) && store.is_member(&server, peer)? {
+                    let invites: Vec<_> = invites.into_iter().take(100).collect();
+                    store.set_member_invites(&server, peer, &invites, now_ms())?;
+                }
+            }
             Msg::JoinDenied { server } => {
                 let mut store = self.store();
                 let mine = store
@@ -3172,8 +4043,13 @@ impl Inner {
             (
                 store.invite_ok(&server, &token, now_ms())?
                     && store.is_member(&server, &self.me)?
-                    // Me pudieron quitar el permiso después de crearla.
-                    && (!store.invites_closed(&server)? || store.can_manage(&server, &self.me)?),
+                    && !store.is_banned(&server, peer)?
+                    // A quien la hizo le pudieron quitar el permiso después.
+                    && (!store.invites_closed(&server)?
+                        || store.can_manage(&server, &store.invite_by(&token)?.unwrap_or(self.me))?)
+                    && store
+                        .invite_by(&token)?
+                        .is_none_or(|by| store.is_member(&server, &by).unwrap_or(false)),
                 store.is_member(&server, peer)?,
             )
         };
@@ -3216,6 +4092,7 @@ impl Inner {
         if last {
             conns.remove(peer);
             self.versions.lock().unwrap().remove(peer);
+            self.activity.lock().unwrap().remove(peer);
             self.asked.lock().unwrap().retain(|(p, _)| p != peer);
             self.asked_keys.lock().unwrap().retain(|(p, _)| p != peer);
             self.asked_profiles
@@ -3274,6 +4151,75 @@ async fn accept_loop(inner: Arc<Inner>) {
 
 /// Mantiene conexión con todos los usuarios conocidos, reintentando cada
 /// cierto tiempo con los que no están.
+fn activity_view(playing: &Playing) -> ActivityView {
+    ActivityView {
+        name: playing.name.clone(),
+        since: playing.since,
+    }
+}
+
+fn activity_msg(playing: Option<&Playing>) -> Msg {
+    Msg::Activity {
+        game: playing.map(|p| p.name.clone()),
+        since: playing.map_or(0, |p| p.since),
+    }
+}
+
+fn manual_games(store: &Store) -> Result<Vec<ManualGame>> {
+    let saved = store.setting(MANUAL_GAMES)?;
+    Ok(saved
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default())
+}
+
+fn save_manual_games(store: &Store, list: &[ManualGame]) -> Result<()> {
+    let json = serde_json::to_string(list).map_err(|e| Error::Net(e.to_string()))?;
+    store.set_setting(MANUAL_GAMES, Some(&json))
+}
+
+/// Mira cada poco qué programas hay abiertos por si alguno es un juego.
+async fn games_loop(inner: Arc<Inner>) {
+    let mut watcher = games::Watcher::default();
+    let mut installed = Vec::new();
+    let mut round = 0;
+    while !inner.endpoint.is_closed() {
+        let state = {
+            let store = inner.store();
+            store
+                .flag(NO_GAME_ACTIVITY)
+                .and_then(|off| Ok((off, manual_games(&store)?)))
+        };
+        if let Ok((false, manual)) = state {
+            let reload = round % GAMES_RELOAD == 0;
+            round += 1;
+            // Leer el disco y la lista de programas no debe parar la red.
+            let scan = tokio::task::spawn_blocking(move || {
+                if reload {
+                    installed = games::installed();
+                }
+                let found = games::detect(&installed, &manual, &watcher.procs());
+                (watcher, installed, found)
+            });
+            let Ok((w, i, found)) = scan.await else {
+                break;
+            };
+            (watcher, installed) = (w, i);
+            inner.games_known.store(installed.len() as u64, Ordering::Relaxed);
+            let found = found.map(|p| Playing {
+                since: p.since.min(now_ms()),
+                ..p
+            });
+            if let Err(e) = inner.found_game(found) {
+                warn!("no se pudo apuntar el juego en marcha: {e}");
+            }
+        }
+        tokio::select! {
+            _ = inner.games_kick.notified() => {}
+            _ = tokio::time::sleep(GAMES_EVERY) => {}
+        }
+    }
+}
+
 async fn connect_loop(inner: Arc<Inner>) {
     while !inner.endpoint.is_closed() {
         let peers = inner.store().known_peers(&inner.me).unwrap_or_default();
@@ -3487,6 +4433,22 @@ fn parse_upload(s: &str) -> Result<u64> {
 
 fn board_id(s: &str) -> Result<BoardItemId> {
     unhex::<16>(s).ok_or(Error::Invalid("elemento no válido"))
+}
+
+/// Un @ tal como se escribe, sin la arroba ni mayúsculas.
+fn clean_handle(text: &str) -> String {
+    text.trim().trim_start_matches('@').to_lowercase()
+}
+
+/// Mete un mensaje en la conversación que cuelga de `root`, si hay una.
+fn threaded(root: Option<Id32>, payload: Payload) -> Payload {
+    match root {
+        Some(root) => Payload::Thread {
+            root,
+            inner: Box::new(payload),
+        },
+        None => payload,
+    }
 }
 
 fn parse_id(s: &str) -> Result<Id32> {

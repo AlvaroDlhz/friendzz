@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t, tError } from '../lib/i18n.svelte';
-  import { statusLabel } from '../lib/format';
+  import { playingLabel, statusLabel } from '../lib/format';
   import { app } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -179,7 +179,11 @@
               <Avatar id={contact.id} name={contact.name} size={32} status={contact.status} />
               <span class="who">
                 <span class="name">{contact.name}</span>
-                {#if contact.statusText}
+                {#if contact.activity}
+                  <span class="hint phrase" title={playingLabel(contact.activity)}>
+                    {playingLabel(contact.activity)}
+                  </span>
+                {:else if contact.statusText}
                   <span class="hint phrase" title={contact.statusText}>{contact.statusText}</span>
                 {/if}
               </span>
@@ -254,9 +258,15 @@
       <Avatar id={app.me?.id ?? ''} name={app.me?.name ?? ''} size={32} status={app.me?.status ?? 'online'} />
       <span class="who">
         <span class="name">{app.me?.name}</span>
-        <span class="hint phrase" title={app.me?.statusText || undefined}>
-          {app.me?.statusText || statusLabel(app.me?.status ?? 'online')}
-        </span>
+        {#if app.me?.activity}
+          <span class="hint phrase" title={t('Los demás ven a qué juegas')}>
+            {playingLabel(app.me.activity)}
+          </span>
+        {:else}
+          <span class="hint phrase" title={app.me?.statusText || undefined}>
+            {app.me?.statusText || statusLabel(app.me?.status ?? 'online')}
+          </span>
+        {/if}
       </span>
     </button>
   </footer>

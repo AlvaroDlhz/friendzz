@@ -28,6 +28,11 @@ pub const MAX_BOARD_BATCH_BYTES: usize = 160 * 1024;
 pub const MAX_BOARD_LIVE_BYTES: usize = 24 * 1024;
 
 pub const MAX_TEXT_CHARS: usize = 4000;
+/// Límites de una encuesta: opciones y largo de la pregunta y de cada opción.
+pub const MIN_POLL_OPTIONS: usize = 2;
+pub const MAX_POLL_OPTIONS: usize = 10;
+pub const MAX_POLL_QUESTION_CHARS: usize = 300;
+pub const MAX_POLL_OPTION_CHARS: usize = 100;
 pub const MAX_NAME_CHARS: usize = 64;
 
 const EVENT_DOMAIN: &[u8] = b"friendzz-event-v1";
@@ -177,6 +182,73 @@ pub enum Payload {
     InvitePolicy {
         open: bool,
     },
+    /// Una encuesta: un mensaje con una pregunta y varias opciones a elegir.
+    Poll {
+        channel: ChannelId,
+        question: String,
+        options: Vec<String>,
+        /// Si se puede elegir más de una opción.
+        multiple: bool,
+    },
+    /// Mi voto en una encuesta: las opciones que elijo, por su posición.
+    /// Sustituye al anterior; vacío lo retira.
+    PollVote {
+        target: Id32,
+        options: Vec<u8>,
+    },
+    /// Cierra una encuesta propia: los votos posteriores no cuentan.
+    PollClose {
+        target: Id32,
+    },
+    /// Elimina un mensaje de cualquiera; el dueño y los administradores.
+    /// Los mensajes del dueño solo los quita él.
+    MessageRemove {
+        target: Id32,
+    },
+    /// Veta (`on`) a alguien o le levanta el veto; solo el dueño. Quien
+    /// está vetado sale del servidor y no vuelve ni con invitación.
+    MemberBan {
+        member: Id32,
+        on: bool,
+    },
+    /// Silencia a un miembro hasta `until` (milisegundos Unix; 0 deja de
+    /// silenciarlo): lo que escriba mientras tanto no cuenta. El dueño y
+    /// los administradores; al dueño no se le silencia.
+    MemberMute {
+        member: Id32,
+        until: u64,
+    },
+    /// Elimina el servidor para todos; solo su dueño.
+    ServerDelete,
+    /// El @ de quien lo firma, tal como lo eligió. Lo publica en cada
+    /// registro en el que está; si dos miembros de un servidor coinciden,
+    /// lo conserva quien lo tenía antes.
+    Handle {
+        handle: String,
+    },
+    /// A quién menciona un mensaje propio y en qué tramos de su texto.
+    /// Sustituye a las menciones anteriores de ese mensaje.
+    Mentions {
+        target: Id32,
+        items: Vec<Mention>,
+    },
+    /// El dueño pone el @ con el que se ve en su servidor a un miembro cuyo
+    /// @ estaba repetido. Deja de valer cuando ese miembro elige otro.
+    MemberHandle {
+        member: Id32,
+        handle: String,
+    },
+    /// Un mensaje dentro de la conversación que cuelga de otro (`root`),
+    /// que no sale en el chat. Lo de dentro es un mensaje, una respuesta, un
+    /// archivo o un sticker del mismo canal.
+    Thread {
+        root: Id32,
+        inner: Box<Payload>,
+    },
+    /// El servidor se aloja en el equipo de `host`, o en ninguno. Lo decide
+    /// el dueño, y hoy solo puede ser el suyo: ese equipo lo guarda entero y
+    /// deja entrar a los invitados de cualquier miembro.
+    ServerHost { host: Option<Id32> },
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.
@@ -200,8 +272,32 @@ impl Payload {
                 | Payload::BoardDel { .. }
                 | Payload::Links { .. }
                 | Payload::Sticker { .. }
+                | Payload::Poll { .. }
+                | Payload::PollVote { .. }
+                | Payload::PollClose { .. }
+                | Payload::Handle { .. }
+                | Payload::Mentions { .. }
+                | Payload::Thread { .. }
         )
     }
+
+    /// El mensaje en sí, esté o no dentro de una conversación.
+    pub fn flat(&self) -> &Payload {
+        match self {
+            Payload::Thread { inner, .. } => inner,
+            other => other,
+        }
+    }
+}
+
+/// Una mención dentro del texto de un mensaje.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mention {
+    /// Dónde empieza y cuánto ocupa, en unidades UTF-16 del texto.
+    pub start: u16,
+    pub len: u16,
+    /// A quién; `None` es a todos los del canal.
+    pub who: Option<Id32>,
 }
 
 pub fn epoch_id(key: &Key) -> EpochId {
@@ -561,8 +657,80 @@ pub fn valid_description(text: &str) -> bool {
         && !text.chars().any(|c| c.is_control())
 }
 
+pub const MIN_HANDLE_CHARS: usize = 3;
+pub const MAX_HANDLE_CHARS: usize = 20;
+/// Lo más que se menciona en un mensaje.
+pub const MAX_MENTIONS: usize = 50;
+/// Nombres que no se pueden elegir: son los de mencionar a todos.
+const RESERVED_HANDLES: [&str; 7] = ["todos", "all", "everyone", "here", "tous", "alle", "tutti"];
+
+/// Un @: de 3 a 20 letras minúsculas sin acento, números, `_` o `.`.
+pub fn valid_handle(handle: &str) -> bool {
+    (MIN_HANDLE_CHARS..=MAX_HANDLE_CHARS).contains(&handle.len())
+        && handle
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
+        && !RESERVED_HANDLES.contains(&handle)
+}
+
+/// El @ de quien aún no ha elegido uno: sale de su nombre.
+pub fn handle_from_name(name: &str, id: &Id32) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let mut out: String = name
+        .nfd()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == ' ' || c == '-' { '_' } else { c })
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '.')
+        .take(MAX_HANDLE_CHARS)
+        .collect();
+    if !valid_handle(&out) {
+        out = format!("usuario_{}", &hex(id)[..4]);
+    }
+    out
+}
+
+/// Lo que distingue a dos personas con el mismo @: sale de su clave.
+pub fn handle_suffix(id: &Id32) -> String {
+    hex(&id[..2])
+}
+
+/// Tramos con algo dentro, en orden y sin pisarse. Que quepan en el texto
+/// se comprueba al enseñarlos.
+pub fn valid_mentions(items: &[Mention]) -> bool {
+    !items.is_empty()
+        && items.len() <= MAX_MENTIONS
+        && items.iter().all(|m| m.len > 0)
+        && items
+            .windows(2)
+            .all(|w| w[0].start as u32 + w[0].len as u32 <= w[1].start as u32)
+}
+
 pub fn valid_text(text: &str) -> bool {
     !text.trim().is_empty() && text.chars().count() <= MAX_TEXT_CHARS
+}
+
+/// Una pregunta y de dos a diez opciones distintas, cada una en una línea.
+pub fn valid_poll(question: &str, options: &[String]) -> bool {
+    let line = |s: &str, max: usize| {
+        !s.trim().is_empty() && s.chars().count() <= max && !s.contains(['\n', '\r'])
+    };
+    line(question, MAX_POLL_QUESTION_CHARS)
+        && (MIN_POLL_OPTIONS..=MAX_POLL_OPTIONS).contains(&options.len())
+        && options.iter().all(|o| line(o, MAX_POLL_OPTION_CHARS))
+        && options
+            .iter()
+            .enumerate()
+            .all(|(i, o)| !options[..i].contains(o))
+}
+
+/// Posiciones de opciones sin repetir; cuáles existen lo dice la encuesta.
+pub fn valid_poll_vote(options: &[u8]) -> bool {
+    options.len() <= MAX_POLL_OPTIONS
+        && options.iter().all(|o| (*o as usize) < MAX_POLL_OPTIONS)
+        && options
+            .iter()
+            .enumerate()
+            .all(|(i, o)| !options[..i].contains(o))
 }
 
 pub fn valid_artifact(kind: &str) -> bool {

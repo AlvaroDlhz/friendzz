@@ -21,6 +21,85 @@ struct AppState {
     video_watch: Arc<AtomicU64>,
 }
 
+/// Si al cerrar la ventana la app sigue en marcha, en la bandeja del
+/// sistema: lo pide la interfaz mientras este equipo aloje algún servidor,
+/// y trae los textos del menú en el idioma del usuario.
+#[derive(Default)]
+struct Background(Mutex<Option<TrayLabels>>);
+
+#[derive(Clone)]
+struct TrayLabels {
+    open: String,
+    quit: String,
+    tip: String,
+}
+
+const TRAY_ID: &str = "friendzz";
+
+/// La interfaz dice si hay que seguir en marcha con la ventana cerrada.
+#[tauri::command]
+fn keep_running(
+    app: tauri::AppHandle,
+    on: bool,
+    open: String,
+    quit: String,
+    tip: String,
+) {
+    let labels = on.then_some(TrayLabels { open, quit, tip });
+    *app.state::<Background>().0.lock().unwrap() = labels;
+    if !on {
+        // Con la ventana escondida y sin bandeja no habría forma de volver.
+        app.remove_tray_by_id(TRAY_ID);
+        if let Some(window) = app.get_webview_window("main")
+            && !window.is_visible().unwrap_or(true)
+        {
+            let _ = window.show();
+        }
+    }
+}
+
+/// Pone el icono en la bandeja, con su menú. Devuelve si se pudo: hay
+/// escritorios sin bandeja.
+fn show_tray(app: &tauri::AppHandle, labels: &TrayLabels) -> bool {
+    use tauri::{
+        menu::{Menu, MenuItem},
+        tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    };
+    app.remove_tray_by_id(TRAY_ID);
+    let app = app.clone();
+    let labels = labels.clone();
+    // En Linux, sin la biblioteca de la bandeja la creación aborta.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let open = MenuItem::with_id(&app, "open", &labels.open, true, None::<&str>)?;
+        let quit = MenuItem::with_id(&app, "quit", &labels.quit, true, None::<&str>)?;
+        let menu = Menu::with_items(&app, &[&open, &quit])?;
+        let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+            .tooltip(&labels.tip)
+            .menu(&menu)
+            .show_menu_on_left_click(false)
+            .on_menu_event(|app, event| match event.id().as_ref() {
+                "open" => focus_main(app),
+                "quit" => app.exit(0),
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, event| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    focus_main(tray.app_handle());
+                }
+            });
+        if let Some(icon) = app.default_window_icon() {
+            tray = tray.icon(icon.clone());
+        }
+        tray.build(&app).map(|_| ())
+    }))
+    .is_ok_and(|built: tauri::Result<()>| built.is_ok())
+}
+
 /// Archivos que el usuario acaba de soltar sobre la ventana: los únicos que
 /// la interfaz puede pedir que se lean del disco.
 #[derive(Default)]
@@ -57,6 +136,57 @@ async fn read_dropped(
 /// Única orden que usa la interfaz; el núcleo decide qué hacer con ella.
 /// Abre un enlace web en el navegador del equipo. Solo direcciones web: la
 /// dirección va como un único argumento, sin pasar por ningún intérprete.
+/// Trae la ventana al frente.
+fn focus_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Enseña un aviso del sistema. Los que llevan la misma `tag` se sustituyen
+/// entre sí donde el sistema lo permite, y `target` vuelve a la interfaz si
+/// se pulsa el aviso, para que abra ese chat.
+#[tauri::command]
+fn notify(app: tauri::AppHandle, title: String, body: String, tag: String, target: String) {
+    #[cfg(target_os = "linux")]
+    {
+        // Esperar a que lo pulsen o lo cierren ocupa un hilo.
+        std::thread::spawn(move || {
+            // Hay escritorios que leen el texto como HTML.
+            let plain = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let id = tag.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+            let shown = notify_rust::Notification::new()
+                .appname("friendzz")
+                .summary(&title)
+                .body(&plain)
+                .icon("friendzz")
+                .id(id.max(1))
+                .action("default", "friendzz")
+                .show();
+            if let Ok(handle) = shown {
+                handle.wait_for_action(|action| {
+                    if action == "default" {
+                        focus_main(&app);
+                        let _ = app.emit("notice-open", target.clone());
+                    }
+                });
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use tauri_plugin_notification::{NotificationExt, PermissionState};
+        let _ = (tag, target);
+        let notifications = app.notification();
+        if !matches!(notifications.permission_state(), Ok(PermissionState::Granted)) {
+            let _ = notifications.request_permission();
+        }
+        let _ = notifications.builder().title(title).body(body).show();
+    }
+}
+
 #[tauri::command]
 fn open_link(url: String) -> Result<(), String> {
     let parsed = tauri::Url::parse(&url).map_err(|_| "enlace no válido".to_string())?;
@@ -311,17 +441,35 @@ fn media_response(
 }
 
 fn main() {
-    let mut builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    let mut builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init());
     if updates_enabled() {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
     let app = builder
         .manage(Dropped::default())
+        .manage(Background::default())
         // Los archivos soltados sobre la ventana los recoge la app y avisa a
         // la interfaz con su ruta; aquí se apunta cuáles son.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 *window.state::<Dropped>().0.lock().unwrap() = paths.clone();
+            }
+            // Alojando un servidor, cerrar la ventana no apaga la app: se
+            // queda en la bandeja. Si no hay bandeja, se minimiza.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+            {
+                let labels = window.state::<Background>().0.lock().unwrap().clone();
+                if let Some(labels) = labels {
+                    api.prevent_close();
+                    if show_tray(window.app_handle(), &labels) {
+                        let _ = window.hide();
+                    } else {
+                        let _ = window.minimize();
+                    }
+                }
             }
         })
         // Los adjuntos se muestran pidiéndolos por esta dirección: la vista
@@ -342,6 +490,7 @@ fn main() {
                 network: Network::Public,
                 db_key,
                 audio: None,
+                games: true,
             }))?;
 
             // Reenvía los avisos del nodo a la interfaz.
@@ -381,6 +530,8 @@ fn main() {
             call,
             video_watch,
             open_link,
+            notify,
+            keep_running,
             save_file,
             read_dropped,
             app_version,

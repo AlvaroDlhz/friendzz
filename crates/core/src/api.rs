@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     error::{Error, Result},
+    event::{Mention, unhex},
     node::{Attachment, Node},
 };
 
@@ -79,6 +80,8 @@ struct Args {
     id: Option<String>,
     emoji: Option<String>,
     reply_to: Option<String>,
+    /// Mensaje en cuya conversación se escribe.
+    thread: Option<String>,
     /// Imagen en base64; ausente para quitarla.
     data: Option<String>,
     status: Option<String>,
@@ -104,6 +107,15 @@ struct Args {
     expires_in: Option<u64>,
     max_uses: Option<u32>,
     pack: Option<String>,
+    /// Cuánto dura un silencio; ausente, hasta que se levante.
+    seconds: Option<u64>,
+    /// Opciones de una encuesta nueva, y si se pueden elegir varias.
+    options: Option<Vec<String>>,
+    multiple: Option<bool>,
+    /// Posiciones de las opciones que se votan.
+    choices: Option<Vec<u8>>,
+    /// A quién menciona el texto de un mensaje.
+    mentions: Option<Vec<MentionArg>>,
     /// Imágenes ya entregadas que pasan a ser stickers.
     stickers: Option<Vec<StickerArg>>,
 }
@@ -130,6 +142,32 @@ fn stickers(args: &Option<Vec<StickerArg>>) -> Vec<Attachment<'_>> {
             thumb: None,
             width: s.width,
             height: s.height,
+        })
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct MentionArg {
+    start: u16,
+    len: u16,
+    /// Ausente para mencionar a todos.
+    #[serde(default)]
+    id: Option<String>,
+}
+
+fn mentions(args: &Option<Vec<MentionArg>>) -> Result<Vec<Mention>> {
+    args.iter()
+        .flatten()
+        .map(|m| {
+            let who = match &m.id {
+                Some(id) => Some(unhex::<32>(id).ok_or(Error::Invalid("identificador no válido"))?),
+                None => None,
+            };
+            Ok(Mention {
+                start: m.start,
+                len: m.len,
+                who,
+            })
         })
         .collect()
 }
@@ -180,6 +218,9 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             a.ids.as_deref().ok_or(Error::Invalid("faltan argumentos"))?,
         )?),
         "leaveServer" => json!(node.leave_server(&need(a.server)?)?),
+        "setServerNotify" => {
+            json!(node.set_server_notify(&need(a.server)?, &need(a.kind)?)?)
+        }
         "setServerMuted" => json!(node.set_server_muted(
             &need(a.server)?,
             a.on.ok_or(Error::Invalid("falta un argumento"))?,
@@ -187,6 +228,27 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         "friendCode" => json!(node.friend_code().await),
         "addContact" => json!(node.add_contact(&need(a.code)?)?),
         "contacts" => json!(node.contacts()?),
+        "banMember" => json!(node.ban_member(&need(a.server)?, &need(a.id)?)?),
+        "unbanMember" => json!(node.unban_member(&need(a.server)?, &need(a.id)?)?),
+        "bans" => json!(node.bans(&need(a.server)?)?),
+        "silenceMember" => json!(node.silence_member(&need(a.server)?, &need(a.id)?, a.seconds)?),
+        "deleteServer" => json!(node.delete_server(&need(a.server)?)?),
+        "setServerHosted" => json!(node.set_server_hosted(&need(a.server)?, a.on.unwrap_or(false))?),
+        "sendPoll" => json!(node.send_poll(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            &need(a.text)?,
+            &a.options.ok_or(Error::Invalid("faltan argumentos"))?,
+            a.multiple.unwrap_or(false),
+        )?),
+        "votePoll" => json!(node.vote_poll(
+            &need(a.chat)?,
+            &need(a.id)?,
+            &a.choices.ok_or(Error::Invalid("faltan argumentos"))?,
+        )?),
+        "closePoll" => json!(node.close_poll(&need(a.chat)?, &need(a.id)?)?),
+        "inbox" => json!(node.inbox()?),
+        "markRead" => json!(node.mark_read(&need(a.chat)?, a.channel.as_deref())?),
         "notes" => json!(node.notes()),
         "createServer" => json!(node.create_server(&need(a.name)?)?),
         "servers" => json!(node.servers()?),
@@ -214,12 +276,17 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             a.on.ok_or(Error::Invalid("falta un argumento"))?,
         )?),
         "joinServer" => json!(node.join_server(&need(a.code)?).await?),
-        "sendMessage" => json!(node.send_message(
+        "sendMessage" => json!(node.send_message_with(
             &need(a.chat)?,
             a.channel.as_deref(),
             &need(a.text)?,
             a.reply_to.as_deref(),
+            a.thread.as_deref(),
+            &mentions(&a.mentions)?,
         )?),
+        "message" => json!(node.message(&need(a.chat)?, &need(a.id)?)?),
+        "thread" => json!(node.thread(&need(a.chat)?, &need(a.id)?)?),
+        "markThreadRead" => json!(node.mark_thread_read(&need(a.chat)?, &need(a.id)?)?),
         "voice" => json!(node.voice()),
         "voiceJoin" => json!(node.voice_join(&need(a.server)?, &need(a.channel)?)?),
         "voiceLeave" => json!(node.voice_leave()?),
@@ -245,6 +312,7 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             a.channel.as_deref(),
             a.text.as_deref().unwrap_or(""),
             a.reply_to.as_deref(),
+            a.thread.as_deref(),
             Attachment {
                 upload: &need(a.upload)?,
                 name: &need(a.name)?,
@@ -270,6 +338,7 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             &need(a.chat)?,
             a.channel.as_deref(),
             a.reply_to.as_deref(),
+            a.thread.as_deref(),
             &need(a.pack)?,
             &need(a.id)?,
         )?),
@@ -279,11 +348,31 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             &need(a.chat)?,
             a.channel.as_deref(),
             a.reply_to.as_deref(),
+            a.thread.as_deref(),
             &need(a.id)?,
         )?),
         "download" => json!(node.download(&need(a.id)?)?),
         "readFile" => json!(BASE64.encode(&node.read_file(&need(a.id)?, a.part.unwrap_or(0))?)),
-        "editMessage" => json!(node.edit_message(&need(a.chat)?, &need(a.id)?, &need(a.text)?)?),
+        "editMessage" => json!(node.edit_message_with(
+            &need(a.chat)?,
+            &need(a.id)?,
+            &need(a.text)?,
+            &mentions(&a.mentions)?,
+        )?),
+        "setHandle" => json!(node.set_handle(&need(a.text)?)?),
+        "setMemberHandle" => {
+            json!(node.set_member_handle(&need(a.server)?, &need(a.id)?, &need(a.text)?)?)
+        }
+        "findPeople" => json!(node.find_people(&need(a.text)?)?),
+        "games" => json!(node.games()?),
+        "playingNow" => json!(node.playing_now()?),
+        "setGameActivity" => {
+            json!(node.set_game_activity(a.on.ok_or(Error::Invalid("falta un argumento"))?)?)
+        }
+        "runningApps" => json!(node.running_apps().await?),
+        "addGame" => json!(node.add_game(&need(a.name)?, &need(a.text)?)?),
+        "removeGame" => json!(node.remove_game(&need(a.text)?)?),
+        "addPerson" => json!(node.add_person(&need(a.id)?)?),
         "deleteMessage" => json!(node.delete_message(&need(a.chat)?, &need(a.id)?)?),
         "react" => json!(node.react(
             &need(a.chat)?,

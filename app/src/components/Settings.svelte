@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { LOCALES, i18n, t, type Locale } from '../lib/i18n.svelte';
+  import { LOCALES, i18n, t, tn, type Locale } from '../lib/i18n.svelte';
   // Ajustes del programa, por secciones: lo de uno mismo, los aparatos de
   // voz y vídeo, la privacidad, la seguridad y la versión.
   import { untrack } from 'svelte';
@@ -8,13 +8,16 @@
     openLink,
     type AudioDevices,
     type Cameras,
+    type Games,
     type OwnStatus,
     type Security,
   } from '../lib/api';
-  import { statusLabel } from '../lib/format';
+  import { playingLabel, statusLabel } from '../lib/format';
+  import { notices } from '../lib/notices.svelte';
   import { app, message as errorText, type SettingsSection } from '../lib/state.svelte';
   import { updates } from '../lib/update.svelte';
   import CodeBox from './CodeBox.svelte';
+  import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import PhotoPicker from './PhotoPicker.svelte';
   import VideoProbe from './VideoProbe.svelte';
@@ -27,6 +30,7 @@
     { id: 'profile', label: t('Perfil') },
     { id: 'language', label: t('Idioma') },
     { id: 'media', label: t('Voz y vídeo') },
+    { id: 'notices', label: t('Notificaciones') },
     { id: 'privacy', label: t('Privacidad') },
     { id: 'security', label: t('Seguridad') },
     { id: 'about', label: t('Acerca de') },
@@ -67,6 +71,13 @@
       (e) => (camerasError = errorText(e)),
     );
   }
+  let games = $state<Games | null>(null);
+  function loadGames() {
+    call<Games>('games').then(
+      (found) => (games = found),
+      () => (games = null),
+    );
+  }
   function loadSecurity() {
     securityError = '';
     call<Security>('security').then(
@@ -85,6 +96,7 @@
         loadCameras();
       }
       if ((current === 'privacy' || current === 'security') && security === null) loadSecurity();
+      if (current === 'privacy') loadGames();
     });
     // Al salir de «Voz y vídeo», o al cerrar, se suelta el micrófono.
     return () => {
@@ -101,9 +113,14 @@
 
   let name = $state(untrack(() => app.me?.name ?? ''));
   let phrase = $state(untrack(() => app.me?.statusText ?? ''));
+  let handle = $state(untrack(() => app.me?.handle ?? ''));
+  /** El @ tal como se guarda: sin arroba, espacios ni mayúsculas. */
+  const cleanHandle = $derived(handle.trim().replace(/^@+/, '').toLowerCase());
   let profileError = $state('');
   const profileChanged = $derived(
-    name.trim() !== app.me?.name || phrase.trim() !== app.me?.statusText,
+    name.trim() !== app.me?.name ||
+      phrase.trim() !== app.me?.statusText ||
+      cleanHandle !== app.me?.handle,
   );
 
   async function profile(action: () => Promise<void>) {
@@ -129,11 +146,14 @@
     e.preventDefault();
     void profile(async () => {
       if (!app.me) return;
+      // El @ primero: si no vale, no se cambia nada más.
+      if (cleanHandle !== app.me.handle) await call('setHandle', { text: cleanHandle });
       if (name.trim() !== app.me.name) await call('setName', { name: name.trim() });
       if (phrase.trim() !== app.me.statusText) await app.setStatus(app.me.status, phrase.trim());
       await app.refresh();
       name = name.trim();
       phrase = phrase.trim();
+      handle = app.me?.handle ?? cleanHandle;
       app.notify(t('Perfil actualizado'));
     });
   }
@@ -181,6 +201,81 @@
     try {
       await call(cmd, { on });
       security = await call<Security>('security');
+    } catch (e) {
+      app.notify(errorText(e), 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  // ── A qué juego ───────────────────────────────────────────────────────
+
+  let adding = $state(false);
+  let apps = $state<string[] | null>(null);
+  let gameExe = $state('');
+  let gameName = $state('');
+
+  // Lo detectado cambia solo al abrir o cerrar un juego.
+  $effect(() => {
+    void app.me?.activity;
+    if (untrack(() => section) === 'privacy') untrack(loadGames);
+  });
+
+  async function setGames(on: boolean) {
+    if (busy) return;
+    busy = true;
+    try {
+      await call('setGameActivity', { on });
+      games = await call<Games>('games');
+    } catch (e) {
+      app.notify(errorText(e), 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function openAdd() {
+    adding = true;
+    apps = null;
+    gameExe = '';
+    gameName = '';
+    try {
+      apps = await call<string[]>('runningApps');
+    } catch (e) {
+      adding = false;
+      app.notify(errorText(e), 'error');
+    }
+  }
+
+  function pickApp(exe: string) {
+    gameExe = exe;
+    // De «Juego.exe» sale «Juego», que casi siempre hay que retocar poco.
+    gameName = exe.replace(/\.(exe|x86_64|x86|sh|bin|AppImage)$/i, '');
+  }
+
+  async function addGame() {
+    if (busy || !gameExe || !gameName.trim()) return;
+    busy = true;
+    try {
+      await call('addGame', { name: gameName.trim(), text: gameExe });
+      adding = false;
+      games = await call<Games>('games');
+      // Lo que tarda en mirar otra vez los programas abiertos.
+      setTimeout(loadGames, 1500);
+    } catch (e) {
+      app.notify(errorText(e), 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function removeGame(exe: string) {
+    if (busy) return;
+    busy = true;
+    try {
+      await call('removeGame', { text: exe });
+      games = await call<Games>('games');
+      setTimeout(loadGames, 1500);
     } catch (e) {
       app.notify(errorText(e), 'error');
     } finally {
@@ -252,6 +347,25 @@
             <input id="my-name" class="input" bind:value={name} maxlength="64" autocomplete="off" />
           </div>
           <div class="field">
+            <label for="my-handle">{t('Tu @')}</label>
+            <div class="at">
+              <span aria-hidden="true">@</span>
+              <input
+                id="my-handle"
+                bind:value={handle}
+                maxlength="21"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+              />
+            </div>
+            <p class="hint">
+              {t(
+                'Con él te mencionan y te encuentran en los servidores que compartís. De 3 a 20 letras minúsculas, números, puntos o guiones bajos.',
+              )}
+            </p>
+          </div>
+          <div class="field">
             <label for="my-phrase">{t('Frase de estado')}</label>
             <input
               id="my-phrase"
@@ -263,7 +377,11 @@
             />
             {#if profileError}<p class="error">{profileError}</p>{/if}
           </div>
-          <button class="btn primary" type="submit" disabled={!name.trim() || busy || !profileChanged}>
+          <button
+            class="btn primary"
+            type="submit"
+            disabled={!name.trim() || cleanHandle.length < 3 || busy || !profileChanged}
+          >
             {t('Guardar cambios')}
           </button>
         </form>
@@ -396,6 +514,58 @@
           {/if}
         </div>
         <VideoProbe />
+      {:else if section === 'notices'}
+        {#snippet option(on: boolean, title: string, hint: string, set: (on: boolean) => void, off = false)}
+          <button class="switch-row" role="switch" aria-checked={on} disabled={off} onclick={() => set(!on)}>
+            <span class="switch-text">
+              <span class="switch-title">{title}</span>
+              <span class="switch-hint">{hint}</span>
+            </span>
+            <span class="switch" class:on aria-hidden="true"></span>
+          </button>
+        {/snippet}
+        {@render option(
+          notices.system,
+          t('Avisos del sistema'),
+          t(
+            'Un aviso de tu sistema cuando te escriben por mensaje directo o te mencionan y no tienes ese chat a la vista. Solo mientras friendzz está abierto.',
+          ),
+          (on) => notices.set({ system: on }),
+        )}
+        {#if notices.system && notices.blocked}
+          <p class="notice">
+            {t('Tu sistema o tu navegador tienen bloqueados los avisos de friendzz. Permítelos en sus ajustes.')}
+          </p>
+        {/if}
+        {@render option(
+          notices.text,
+          t('Enseñar el texto del mensaje'),
+          t(
+            'Apagado, el aviso solo dice quién te escribe. Tu sistema guarda un historial de avisos que queda fuera del cifrado de friendzz.',
+          ),
+          (on) => notices.set({ text: on }),
+          !notices.system,
+        )}
+        {@render option(
+          notices.sounds,
+          t('Sonidos'),
+          t('Un sonido corto con cada mensaje nuevo, y otro distinto cuando te mencionan.'),
+          (on) => notices.set({ sounds: on }),
+        )}
+        <div class="field">
+          <button
+            class="btn quiet try"
+            disabled={!notices.system && !notices.sounds}
+            onclick={() => notices.test()}
+          >
+            {t('Probar aviso')}
+          </button>
+          <p class="hint">
+            {t(
+              'En «No molestar» no hay avisos ni sonidos. De cada servidor eliges en sus ajustes si se avisa de todo, solo de las menciones o de nada.',
+            )}
+          </p>
+        </div>
       {:else if section === 'privacy'}
         {#if security}
           {@const sec = security}
@@ -441,6 +611,116 @@
           </button>
           {#if sec.relayOnly}
             <p class="hint">{t('Desactivada mientras ocultas tu dirección IP.')}</p>
+          {/if}
+          {#if games?.available}
+            {@const g = games}
+            <button
+              class="switch-row"
+              role="switch"
+              aria-checked={g.enabled}
+              disabled={busy}
+              onclick={() => setGames(!g.enabled)}
+            >
+              <span class="switch-text">
+                <span class="switch-title">{t('Enseñar a qué estoy jugando')}</span>
+                <span class="switch-hint">
+                  {t(
+                    'Tus contactos y la gente de tus servidores ven el nombre del juego que tienes abierto. Se detecta en tu equipo, sin cuentas ni tiendas de por medio, y no se guarda. En invisible no se enseña.',
+                  )}
+                </span>
+              </span>
+              <span class="switch" class:on={g.enabled} aria-hidden="true"></span>
+            </button>
+            {#if g.enabled}
+              <div class="games">
+                <p class="now" class:playing={g.playing}>
+                  <Icon name="gamepad" size={16} />
+                  {#if g.playing && app.me?.status === 'invisible'}
+                    {t('{game} · oculto mientras estés invisible', { game: g.playing.name })}
+                  {:else if g.playing}
+                    {playingLabel(g.playing)}
+                  {:else}
+                    {t('Ahora mismo no se detecta ningún juego abierto.')}
+                  {/if}
+                </p>
+                <p class="hint">
+                  {g.known > 0
+                    ? tn(
+                        g.known,
+                        'Se reconoce solo {n} juego instalado con Steam, Epic o Heroic. Los demás se añaden a mano.',
+                        'Se reconocen solos {n} juegos instalados con Steam, Epic o Heroic. Los demás se añaden a mano.',
+                      )
+                    : t(
+                        'Se reconocen solos los juegos instalados con Steam, Epic o Heroic. Los demás se añaden a mano.',
+                      )}
+                </p>
+                {#if g.manual.length > 0}
+                  <ul class="manual">
+                    {#each g.manual as game (game.exe)}
+                      <li>
+                        <span class="game-text">
+                          <span class="game-name">{game.name}</span>
+                          <span class="hint">{game.exe}</span>
+                        </span>
+                        <button
+                          class="icon-btn"
+                          title={t('Quitar {name}', { name: game.name })}
+                          aria-label={t('Quitar {name}', { name: game.name })}
+                          disabled={busy}
+                          onclick={() => removeGame(game.exe)}
+                        >
+                          <Icon name="trash" size={16} />
+                        </button>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+                {#if adding}
+                  <div class="add-game">
+                    {#if apps === null}
+                      <p class="hint">{t('Mirando qué programas tienes abiertos…')}</p>
+                    {:else if apps.length === 0}
+                      <p class="hint">{t('No se ve ningún programa abierto.')}</p>
+                    {:else}
+                      <label for="game-exe">{t('Programa abierto')}</label>
+                      <select
+                        id="game-exe"
+                        class="input"
+                        value={gameExe}
+                        onchange={(e) => pickApp(e.currentTarget.value)}
+                      >
+                        <option value="" disabled>{t('Elige el juego, que debe estar abierto')}</option>
+                        {#each apps as exe (exe)}<option value={exe}>{exe}</option>{/each}
+                      </select>
+                      <label for="game-name">{t('Nombre que verán los demás')}</label>
+                      <input
+                        id="game-name"
+                        class="input"
+                        bind:value={gameName}
+                        maxlength="80"
+                        autocomplete="off"
+                        disabled={!gameExe}
+                      />
+                    {/if}
+                    <div class="add-actions">
+                      <button class="btn quiet" onclick={() => (adding = false)}>{t('Cancelar')}</button>
+                      <button
+                        class="btn primary"
+                        disabled={busy || !gameExe || !gameName.trim()}
+                        onclick={addGame}
+                      >
+                        {t('Añadir juego')}
+                      </button>
+                    </div>
+                  </div>
+                {:else}
+                  <button class="btn quiet add" onclick={openAdd}>
+                    <Icon name="plus" size={14} />
+                    {t('Añadir un juego que no se reconoce')}
+                  </button>
+                {/if}
+              </div>
+            {/if}
           {/if}
         {:else}
           {@render pending(securityError, loadSecurity)}
@@ -773,6 +1053,104 @@
     transform: translateX(16px);
     background: var(--on-accent);
   }
+  .games {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+    padding: 0 var(--s-3);
+  }
+  .games p {
+    margin: 0;
+  }
+  .now {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    color: var(--n-6);
+    font-size: var(--t-sm);
+  }
+  .now.playing {
+    color: var(--n-8);
+    font-weight: 600;
+  }
+  .manual {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .manual li {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3);
+    border-radius: var(--r-sm);
+    background: var(--n-0);
+  }
+  .game-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.3;
+  }
+  .game-name,
+  .game-text .hint {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .game-name {
+    font-weight: 600;
+  }
+  .game-text .hint {
+    font-size: var(--t-xs);
+  }
+  .icon-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--r-sm);
+    color: var(--n-6);
+    transition:
+      background var(--fast),
+      color var(--fast);
+  }
+  .icon-btn:hover:not(:disabled) {
+    background: var(--n-2);
+    color: var(--danger);
+  }
+  .add-game {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    padding: var(--s-3);
+    border-radius: var(--r-md);
+    background: var(--n-0);
+  }
+  .add-game label {
+    font-size: var(--t-sm);
+    font-weight: 600;
+  }
+  .add-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--s-2);
+    margin-top: var(--s-1);
+  }
+  .add {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+  }
+  .try {
+    align-self: flex-start;
+  }
   .notice {
     margin: 0;
     color: var(--warning);
@@ -817,5 +1195,27 @@
   }
   .project {
     align-self: flex-start;
+  }
+  .at {
+    display: flex;
+    align-items: center;
+    height: 40px;
+    padding: 0 var(--s-3);
+    border: 1px solid var(--n-4);
+    border-radius: var(--r-sm);
+    background: var(--n-0);
+    color: var(--n-6);
+  }
+  .at:focus-within {
+    border-color: var(--accent);
+  }
+  .at input {
+    flex: 1;
+    min-width: 0;
+    background: none;
+    border: none;
+    outline: none;
+    color: var(--n-8);
+    font: inherit;
   }
 </style>

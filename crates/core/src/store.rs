@@ -14,18 +14,23 @@ use crate::{
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
-        BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32, MAX_BOARD_ITEMS,
+        BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
+        MAX_BOARD_ITEMS,
         Payload, STATUS_INVISIBLE, SignedEvent, SignedProfile, decode_body, dm_log_id, epoch_id,
         hex, open_payload, pq_sign_event, seal_payload, server_log_id, status_name, valid_artifact,
-        valid_board_put, valid_description, valid_emoji, valid_name, valid_text, MAX_CHANNELS,
+        valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
+        valid_poll_vote, valid_text, MAX_CHANNELS, handle_from_name, handle_suffix, valid_handle,
+        valid_mentions,
     },
     files::{FileRef, FileStore, PackRef, thumb_mime, valid_sticker},
     links::{self, LinkPreview},
     proto::LogClock,
     views::{
-        BoardItemView, ChannelView, ContactView, FileView, LinkItem, LinkView, MediaCounts,
-        GifView, MemberView, MessageView, ReactionView, ReplyView, ServerView, StickerPackView,
-        StickerRefView, StickerView,
+        BoardItemView, ChannelView, ContactView, FileView, InboxView, LinkItem, LinkView,
+        MediaCounts, PreviewView,
+        BanView, GifView, MemberView, MessageView, PollOptionView, PollView, ReactionView, ReplyView,
+        ServerView, StickerPackView,
+        StickerRefView, StickerView, MentionView, PersonView, ThreadView, HostView,
     },
 };
 
@@ -186,6 +191,76 @@ CREATE TABLE IF NOT EXISTS invites(
     max_uses INTEGER,
     uses INTEGER NOT NULL DEFAULT 0
 );
+-- Silencios que el dueño o un administrador ponen a un miembro: desde `at`
+-- hasta `until` lo que escriba no cuenta. Vale el más reciente anterior a
+-- cada mensaje; uno con `until` 0 levanta el silencio.
+CREATE TABLE IF NOT EXISTS mutes(
+    log BLOB NOT NULL,
+    member BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    until INTEGER NOT NULL,
+    PRIMARY KEY(log, member, at)
+) WITHOUT ROWID;
+-- Mensajes que quitó un moderador. Se recuerdan para no enseñarlos si
+-- llegan después que la orden de quitarlos.
+CREATE TABLE IF NOT EXISTS removed(
+    log BLOB NOT NULL,
+    message BLOB NOT NULL,
+    by_owner INTEGER NOT NULL,
+    PRIMARY KEY(log, message)
+) WITHOUT ROWID;
+-- Lo que vota cada persona en una encuesta: las posiciones de las opciones
+-- que elige. Se guarda aunque la encuesta aún no haya llegado.
+CREATE TABLE IF NOT EXISTS poll_votes(
+    log BLOB NOT NULL,
+    message BLOB NOT NULL,
+    author BLOB NOT NULL,
+    options BLOB NOT NULL,
+    ts INTEGER NOT NULL,
+    PRIMARY KEY(message, author)
+) WITHOUT ROWID;
+-- Hasta qué evento (`events.n`) he leído cada conversación o canal. Se
+-- cuenta por orden de llegada y no por fecha: lo que alguien escribió sin
+-- conexión llega tarde con fecha antigua, y sigue siendo nuevo para mí.
+-- El @ que cada uno dice tener en cada registro, y desde cuándo.
+CREATE TABLE IF NOT EXISTS handles(
+    log BLOB NOT NULL,
+    member BLOB NOT NULL,
+    handle TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    PRIMARY KEY(log, member)
+) WITHOUT ROWID;
+-- El @ que el dueño de un servidor le puso a un miembro que lo tenía
+-- repetido. Vale mientras sea posterior al que el miembro eligió.
+CREATE TABLE IF NOT EXISTS handle_fixes(
+    log BLOB NOT NULL,
+    member BLOB NOT NULL,
+    handle TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    PRIMARY KEY(log, member)
+) WITHOUT ROWID;
+-- Menciones de cada mensaje. `who` vacío es a todos.
+CREATE TABLE IF NOT EXISTS mentions(
+    message BLOB NOT NULL,
+    start INTEGER NOT NULL,
+    len INTEGER NOT NULL,
+    who BLOB NOT NULL,
+    log BLOB NOT NULL,
+    PRIMARY KEY(message, start)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS reads(
+    log BLOB NOT NULL,
+    channel BLOB NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY(log, channel)
+) WITHOUT ROWID;
+-- Hasta dónde he leído cada conversación de un mensaje.
+CREATE TABLE IF NOT EXISTS thread_reads(
+    log BLOB NOT NULL,
+    root BLOB NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY(log, root)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pending_joins(
     log BLOB PRIMARY KEY,
     token BLOB NOT NULL,
@@ -297,6 +372,38 @@ pub struct Applied {
     /// Clave de una época recién creada al escribir este evento; hay que
     /// dársela a los demás miembros.
     pub new_epoch: Option<Key>,
+}
+
+/// Desde cuándo cuenta un @ que nadie eligió: después de cualquier fecha.
+const DERIVED_SINCE: i64 = 1 << 52;
+
+/// Marca de que mi @ salió de mi nombre y no lo elegí yo.
+const HANDLE_AUTO: &str = "handle_auto";
+/// Ajuste donde se guarda el @ que elegí.
+const OWN_HANDLE: &str = "handle";
+
+/// Con qué @ se ve a alguien en un servidor.
+#[derive(Debug, Clone)]
+pub struct HandleInfo {
+    /// El que eligió, o el que sale de su nombre.
+    pub base: String,
+    /// El que vale en el servidor: el suyo o el que le puso el dueño.
+    pub handle: String,
+    /// Otro miembro lo tenía antes.
+    pub clash: bool,
+    /// Se lo puso el dueño.
+    pub fixed: bool,
+}
+
+impl HandleInfo {
+    /// Como se enseña: con la marca de su clave si está repetido.
+    pub fn shown(&self, id: &Id32) -> String {
+        if self.clash {
+            format!("{}#{}", self.handle, handle_suffix(id))
+        } else {
+            self.handle.clone()
+        }
+    }
 }
 
 /// Resultado de aplicar un evento de mensajería.
@@ -548,6 +655,11 @@ impl Store {
             ("member_times", "kick", "BLOB"),
             ("logs", "invites_closed", "INTEGER NOT NULL DEFAULT 0"),
             ("logs", "invites_ts", "INTEGER NOT NULL DEFAULT 0"),
+            // El dueño eliminó el servidor.
+            ("logs", "deleted", "INTEGER NOT NULL DEFAULT 0"),
+            // Cuándo se vetó a alguien y cuándo se le levantó el veto.
+            ("member_times", "ban", "INTEGER NOT NULL DEFAULT 0"),
+            ("member_times", "unban", "INTEGER NOT NULL DEFAULT 0"),
             ("invites", "created", "INTEGER NOT NULL DEFAULT 0"),
             ("invites", "expires", "INTEGER"),
             ("invites", "max_uses", "INTEGER"),
@@ -597,6 +709,49 @@ impl Store {
             }
             tx.commit()?;
         }
+        // Bases creadas antes de las encuestas.
+        let has_polls: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'poll'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_polls {
+            db.execute_batch(
+                "ALTER TABLE messages ADD COLUMN poll BLOB;
+                 ALTER TABLE messages ADD COLUMN poll_closed INTEGER;",
+            )?;
+        }
+        // Bases creadas antes de poder alojar un servidor en un equipo.
+        let has_host: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('logs') WHERE name = 'host'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_host {
+            db.execute_batch("ALTER TABLE logs ADD COLUMN host BLOB;")?;
+        }
+        // Invitaciones de otros miembros, que guarda el equipo que aloja.
+        let has_by: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('invites') WHERE name = 'by'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_by {
+            db.execute_batch("ALTER TABLE invites ADD COLUMN by BLOB;")?;
+        }
+        // Bases creadas antes de las conversaciones dentro de un mensaje.
+        let has_threads: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'thread'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_threads {
+            db.execute_batch("ALTER TABLE messages ADD COLUMN thread BLOB;")?;
+        }
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread, ts)
+                 WHERE thread IS NOT NULL;",
+        )?;
         // El segundo índice responde a la vista de multimedia sin tocar los
         // mensajes: contar por tipo y listar un tipo por fecha.
         db.execute_batch(
@@ -625,6 +780,17 @@ impl Store {
             }
             tx.commit()?;
             store.set_flag(LINKS_INDEXED, true)?;
+        }
+        // Bases de antes de que se guardara lo leído: lo que ya había se da
+        // por leído, en vez de avisar de todo el historial.
+        if !store.flag(READS_STARTED)? {
+            store.db.execute(
+                "INSERT OR IGNORE INTO reads(log, channel, n)
+                 SELECT DISTINCT log, channel, (SELECT COALESCE(MAX(n), 0) FROM events)
+                 FROM messages",
+                [],
+            )?;
+            store.set_flag(READS_STARTED, true)?;
         }
         Ok(store)
     }
@@ -934,19 +1100,23 @@ impl Store {
 
     /// Adjuntos recientes de un registro que deberían descargarse solos y
     /// aún no están.
-    pub fn wanted_files(&self, log: &Id32) -> Result<Vec<Id32>> {
+    ///
+    /// Con `all`, todos los que faltan, sean lo que sean: es lo que guarda
+    /// el equipo que aloja el servidor.
+    pub fn wanted_files(&self, log: &Id32, all: bool) -> Result<Vec<Id32>> {
         let Some(files) = &self.files else {
             return Ok(Vec::new());
         };
         let mut q = self.db.prepare(
             "SELECT file FROM messages WHERE log = ?1 AND file IS NOT NULL
-             ORDER BY ts DESC LIMIT 200",
+             ORDER BY ts DESC LIMIT ?2",
         )?;
-        let rows = q.query_map([log], |r| r.get::<_, Vec<u8>>(0))?;
+        let limit: i64 = if all { -1 } else { 200 };
+        let rows = q.query_map(params![log, limit], |r| r.get::<_, Vec<u8>>(0))?;
         let mut out = Vec::new();
         for row in rows {
             if let Ok(file) = postcard::from_bytes::<FileRef>(&row?)
-                && file.auto_download()
+                && (all || file.auto_download())
                 && !files.has(&file.id)
             {
                 out.push(file.id);
@@ -1514,6 +1684,13 @@ impl Store {
                     blocked = true;
                 } else if let Some(content) = content {
                     let ts = b.ts.min(now);
+                    if info.is_server
+                        && !matches!(content, Payload::Delete { .. })
+                        && silenced_until(&tx, &b.log, &b.author, ts)?.is_some()
+                    {
+                        tx.execute("DELETE FROM pending WHERE n = ?1", params![n])?;
+                        continue;
+                    }
                     match apply_content(&tx, &b.log, &b.author, &id, &content, info.is_server, ts)?
                     {
                         Outcome::Applied => {
@@ -1635,6 +1812,97 @@ impl Store {
 
     /// Si esa invitación mía sigue valiendo: existe, no ha caducado y le
     /// quedan usos.
+    /// Quién de los miembros hizo esa invitación, si no es mía y la guardo
+    /// porque alojo el servidor.
+    pub fn invite_by(&self, token: &[u8; 16]) -> Result<Option<Id32>> {
+        Ok(self
+            .db
+            .query_row("SELECT by FROM invites WHERE token = ?1", params![token], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
+    /// Mis invitaciones a un servidor que siguen valiendo, para dárselas al
+    /// equipo que lo aloja: contraseña, cuándo caduca y cuántas veces sirve.
+    pub fn invites_to_share(
+        &self,
+        log: &Id32,
+        now: u64,
+    ) -> Result<Vec<([u8; 16], Option<u64>, Option<u32>)>> {
+        let mut q = self.db.prepare(
+            "SELECT token, expires, max_uses FROM invites
+             WHERE log = ?1 AND by IS NULL
+             AND (expires IS NULL OR expires > ?2)
+             AND (max_uses IS NULL OR uses < max_uses)
+             ORDER BY created DESC LIMIT 100",
+        )?;
+        let rows = q.query_map(params![log, now as i64], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, Option<i64>>(1)?.map(|e| e as u64),
+                r.get(2)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Alojo el servidor: estas son las invitaciones de `by` que valen. Las
+    /// suyas que ya no estén dejan de servir; de las que siguen se conserva
+    /// cuántas veces se usaron.
+    pub fn set_member_invites(
+        &mut self,
+        log: &Id32,
+        by: &Id32,
+        invites: &[([u8; 16], Option<u64>, Option<u32>)],
+        now: u64,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let old: Vec<[u8; 16]> = {
+            let mut q = tx.prepare("SELECT token FROM invites WHERE log = ?1 AND by = ?2")?;
+            q.query_map(params![log, by], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for token in old {
+            if !invites.iter().any(|(t, ..)| *t == token) {
+                tx.execute("DELETE FROM invites WHERE token = ?1", params![token])?;
+            }
+        }
+        for (token, expires, max_uses) in invites {
+            tx.execute(
+                "INSERT OR IGNORE INTO invites(token, log, created, expires, max_uses, by)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![token, log, now as i64, expires.map(|e| e as i64), max_uses, by],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Dejo de alojar el servidor: las invitaciones de los demás ya no
+    /// pasan por aquí.
+    pub fn drop_member_invites(&self, log: &Id32) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM invites WHERE log = ?1 AND by IS NOT NULL",
+            params![log],
+        )?;
+        Ok(())
+    }
+
+    /// Quién aloja un servidor en su equipo, si alguien.
+    pub fn host_of(&self, log: &Id32) -> Result<Option<Id32>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT host FROM logs WHERE id = ?1 AND kind = 1",
+                params![log],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     pub fn invite_ok(&self, log: &Id32, token: &[u8; 16], now: u64) -> Result<bool> {
         Ok(self
             .db
@@ -1662,14 +1930,14 @@ impl Store {
     /// reciente a la más antigua. Las caducadas o agotadas se borran.
     pub fn invites(&mut self, log: &Id32, now: u64) -> Result<Vec<InviteRow>> {
         self.db.execute(
-            "DELETE FROM invites WHERE log = ?1
+            "DELETE FROM invites WHERE log = ?1 AND by IS NULL
              AND ((expires IS NOT NULL AND expires <= ?2)
                   OR (max_uses IS NOT NULL AND uses >= max_uses))",
             params![log, now as i64],
         )?;
         let mut q = self.db.prepare(
             "SELECT token, created, expires, max_uses, uses FROM invites
-             WHERE log = ?1 ORDER BY created DESC, rowid DESC",
+             WHERE log = ?1 AND by IS NULL ORDER BY created DESC, rowid DESC",
         )?;
         let rows = q.query_map(params![log], |r| {
             Ok(InviteRow {
@@ -1686,7 +1954,7 @@ impl Store {
     /// Anula una invitación mía. Devuelve si existía.
     pub fn delete_invite(&mut self, log: &Id32, token: &[u8; 16]) -> Result<bool> {
         Ok(self.db.execute(
-            "DELETE FROM invites WHERE log = ?1 AND token = ?2",
+            "DELETE FROM invites WHERE log = ?1 AND token = ?2 AND by IS NULL",
             params![log, token],
         )? > 0)
     }
@@ -1812,7 +2080,8 @@ impl Store {
         let mut q = self.db.prepare(&format!(
             "SELECT l.peer, l.id, p.name,
                     COALESCE((SELECT MAX(ts) FROM messages m WHERE m.log = l.id), l.created),
-                    {avatar}, COALESCE(p.status, 0), COALESCE(p.status_text, '')
+                    {avatar}, COALESCE(p.status, 0), COALESCE(p.status_text, ''),
+                    EXISTS(SELECT 1 FROM meta WHERE key = 'new:' || hex(l.id))
              FROM logs l LEFT JOIN peers p ON p.id = l.peer
              WHERE l.kind = 0 AND l.peer != ?1
              ORDER BY 4 DESC",
@@ -1833,16 +2102,459 @@ impl Store {
                 status_text,
                 last_ts: r.get::<_, i64>(3)? as u64,
                 avatar: avatar.as_ref().map(|h| hex(h)),
+                is_new: r.get(7)?,
+                handle: String::new(),
+                activity: None,
+                raw: peer,
             })
         })?;
+        let mut out: Vec<ContactView> = rows.collect::<rusqlite::Result<_>>()?;
+        for contact in &mut out {
+            contact.handle = self.peer_handle(&contact.raw)?;
+        }
+        // Si dos contactos coinciden, se distinguen por su clave.
+        let mut seen: HashMap<String, u32> = HashMap::new();
+        for contact in &out {
+            *seen.entry(contact.handle.clone()).or_default() += 1;
+        }
+        for contact in &mut out {
+            if seen[&contact.handle] > 1 {
+                contact.handle = format!("{}#{}", contact.handle, handle_suffix(&contact.raw));
+            }
+        }
+        Ok(out)
+    }
+
+    // ── Los @ ───────────────────────────────────────────────────────────
+
+    /// El @ que eligió alguien (lo último que dijo en cualquier registro)
+    /// o, si no ha elegido, el que sale de su nombre.
+    pub fn peer_handle(&self, id: &Id32) -> Result<String> {
+        let claimed: Option<String> = self
+            .db
+            .query_row(
+                "SELECT handle FROM handles WHERE member = ?1 ORDER BY ts DESC LIMIT 1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(handle) = claimed.filter(|h| valid_handle(h)) {
+            return Ok(handle);
+        }
+        let name: Option<String> = self
+            .db
+            .query_row("SELECT name FROM peers WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(handle_from_name(&name.unwrap_or_default(), id))
+    }
+
+    /// Mi @: el que elegí o el que sale de mi nombre, y si lo elegí.
+    pub fn own_handle(&self, me: &Id32) -> Result<(String, bool)> {
+        match self.setting(OWN_HANDLE)?.filter(|h| valid_handle(h)) {
+            Some(handle) => Ok((handle, !self.flag(HANDLE_AUTO)?)),
+            None => Ok((handle_from_name(&self.own_profile(me)?.name, me), false)),
+        }
+    }
+
+    /// Guarda mi @; `auto` si no lo elegí yo sino que salió de mi nombre.
+    pub fn set_own_handle(&self, handle: &str, auto: bool) -> Result<()> {
+        self.set_setting(OWN_HANDLE, Some(handle))?;
+        self.set_flag(HANDLE_AUTO, auto)
+    }
+
+    /// El @ que me corresponde por mi nombre, si aún no tengo ninguno y ya
+    /// tengo nombre: se toma como mío para que conste desde cuándo lo uso.
+    pub fn claim_handle(&self, me: &Id32) -> Result<bool> {
+        let name = self.own_profile(me)?.name;
+        if self.setting(OWN_HANDLE)?.is_some() || !valid_name(&name) {
+            return Ok(false);
+        }
+        self.set_own_handle(&handle_from_name(&name, me), true)?;
+        Ok(true)
+    }
+
+    /// Mi @, si lo elegí y en `log` aún no consta: hay que decirlo allí.
+    /// En una conversación directa solo cuando ya hay algo escrito o voy a
+    /// escribir (`sending`): no se abre un chat solo para decir el @.
+    pub fn stale_handle(&self, log: &Id32, me: &Id32, sending: bool) -> Result<Option<String>> {
+        let Some(own) = self.setting(OWN_HANDLE)?.filter(|h| valid_handle(h)) else {
+            return Ok(None);
+        };
+        let Some(info) = self.log_info(log)? else {
+            return Ok(None);
+        };
+        let open = if info.is_server {
+            !log_gone(&self.db, log)? && is_member(&self.db, log, me)?
+        } else {
+            info.peer.is_some_and(|p| &p != me)
+                && (sending
+                    || self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM events WHERE log = ?1)",
+                    params![log],
+                    |r| r.get(0),
+                )?)
+        };
+        if !open {
+            return Ok(None);
+        }
+        let said: Option<String> = self
+            .db
+            .query_row(
+                "SELECT handle FROM handles WHERE log = ?1 AND member = ?2",
+                params![log, me],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok((said.as_ref() != Some(&own)).then_some(own))
+    }
+
+    /// Todos los registros en los que estoy.
+    pub fn open_logs(&self) -> Result<Vec<Id32>> {
+        let mut q = self.db.prepare("SELECT id FROM logs WHERE gone = 0")?;
+        let rows = q.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn servers(&self, me: &Id32) -> Result<Vec<ServerView>> {
+    /// Con qué @ se ve a cada miembro de un servidor. Si dos coinciden, lo
+    /// conserva quien lo tenía antes y el otro queda marcado.
+    pub fn server_handles(&self, log: &Id32) -> Result<HashMap<Id32, HandleInfo>> {
+        struct Row {
+            id: Id32,
+            base: String,
+            handle: String,
+            since: i64,
+            fixed: bool,
+        }
+        let mut q = self.db.prepare(
+            "SELECT m.member, p.name, h.handle, COALESCE(h.ts, 0), f.handle, COALESCE(f.ts, 0),
+                    COALESCE(t.added, 0)
+             FROM members m
+             LEFT JOIN peers p ON p.id = m.member
+             LEFT JOIN handles h ON h.log = m.log AND h.member = m.member
+             LEFT JOIN handle_fixes f ON f.log = m.log AND f.member = m.member
+             LEFT JOIN member_times t ON t.log = m.log AND t.member = m.member
+             WHERE m.log = ?1",
+        )?;
+        let rows = q.query_map(params![log], |r| {
+            let id: Id32 = r.get(0)?;
+            let name: Option<String> = r.get(1)?;
+            let own: Option<String> = r.get(2)?;
+            let own_ts: i64 = r.get(3)?;
+            let fix: Option<String> = r.get(4)?;
+            let fix_ts: i64 = r.get(5)?;
+            let added: i64 = r.get(6)?;
+            let base = own
+                .filter(|h| valid_handle(h))
+                .unwrap_or_else(|| handle_from_name(&name.unwrap_or_default(), &id));
+            Ok(match fix.filter(|f| fix_ts > own_ts && valid_handle(f)) {
+                Some(handle) => Row { id, base, handle, since: fix_ts, fixed: true },
+                // Quien lo eligió va por delante de quien solo lo tiene
+                // porque sale de su nombre.
+                None if own_ts > 0 => Row { id, handle: base.clone(), base, since: own_ts.max(added), fixed: false },
+                None => Row { id, handle: base.clone(), base, since: DERIVED_SINCE.saturating_add(added), fixed: false },
+            })
+        })?;
+        let mut rows: Vec<Row> = rows.collect::<rusqlite::Result<_>>()?;
+        rows.sort_by(|a, b| (&a.handle, a.since, &a.id).cmp(&(&b.handle, b.since, &b.id)));
+        let mut out = HashMap::with_capacity(rows.len());
+        let mut last: Option<String> = None;
+        for row in rows {
+            let clash = last.as_ref() == Some(&row.handle);
+            last = Some(row.handle.clone());
+            out.insert(
+                row.id,
+                HandleInfo {
+                    base: row.base,
+                    handle: row.handle,
+                    clash,
+                    fixed: row.fixed,
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    /// Gente de mis servidores cuyo @ empieza por `name`; con `suffix`,
+    /// solo aquellos cuya clave empieza así.
+    pub fn find_people(&self, me: &Id32, name: &str, suffix: Option<&str>) -> Result<Vec<PersonView>> {
+        let servers: Vec<(Id32, String)> = {
+            let mut q = self
+                .db
+                .prepare("SELECT id, name FROM logs WHERE kind = 1 AND gone = 0 ORDER BY created")?;
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut found: Vec<(Id32, PersonView)> = Vec::new();
+        for (log, server) in servers {
+            for (id, info) in self.server_handles(&log)? {
+                let hit = info.handle.starts_with(name) || info.base.starts_with(name);
+                if &id == me || !hit || suffix.is_some_and(|s| !hex(&id).starts_with(s)) {
+                    continue;
+                }
+                if let Some((_, person)) = found.iter_mut().find(|(i, _)| *i == id) {
+                    person.servers.push(server.clone());
+                    continue;
+                }
+                let (peer_name, avatar): (Option<String>, Option<Id32>) = self.db.query_row(
+                    &format!(
+                        "SELECT p.name, {avatar} FROM peers p WHERE p.id = ?1",
+                        avatar = if_present("p.avatar")
+                    ),
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let is_contact: bool = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM logs WHERE kind = 0 AND peer = ?1)",
+                    params![id],
+                    |r| r.get(0),
+                )?;
+                found.push((
+                    id,
+                    PersonView {
+                        id: hex(&id),
+                        name: peer_name.unwrap_or_else(|| fallback_name(&id)),
+                        avatar: avatar.as_ref().map(|h| hex(h)),
+                        exact: info.handle == name || info.base == name,
+                        handle: info.shown(&id),
+                        servers: vec![server.clone()],
+                        is_contact,
+                    },
+                ));
+            }
+        }
+        let mut out: Vec<PersonView> = found.into_iter().map(|(_, p)| p).collect();
+        out.sort_by(|a, b| (!a.exact, a.name.to_lowercase(), &a.id).cmp(&(!b.exact, b.name.to_lowercase(), &b.id)));
+        out.truncate(20);
+        Ok(out)
+    }
+
+    /// Si comparto algún servidor con `peer`.
+    /// Lo que sé de alguien para enseñarlo fuera de un chat: nombre, foto,
+    /// mi conversación directa con él y los servidores que compartimos.
+    #[allow(clippy::type_complexity)]
+    pub fn person(&self, peer: &Id32) -> Result<(String, Option<Id32>, Option<Id32>, Vec<String>)> {
+        let found: Option<(Option<String>, Option<Id32>)> = self
+            .db
+            .query_row(
+                &format!(
+                    "SELECT p.name, {avatar} FROM peers p WHERE p.id = ?1",
+                    avatar = if_present("p.avatar")
+                ),
+                params![peer],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (name, avatar) = found.unwrap_or((None, None));
+        let chat: Option<Id32> = self
+            .db
+            .query_row(
+                "SELECT id FROM logs WHERE kind = 0 AND peer = ?1",
+                params![peer],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut q = self.db.prepare(
+            "SELECT l.name FROM members m JOIN logs l ON l.id = m.log
+             WHERE m.member = ?1 AND l.kind = 1 AND l.gone = 0 ORDER BY l.created",
+        )?;
+        let servers = q
+            .query_map(params![peer], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok((name.unwrap_or_else(|| fallback_name(peer)), avatar, chat, servers))
+    }
+
+    pub fn shares_server(&self, peer: &Id32) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM members m JOIN logs l ON l.id = m.log
+                           WHERE m.member = ?1 AND l.kind = 1 AND l.gone = 0)",
+            params![peer],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Canal de un mensaje.
+    pub fn message_channel(&self, log: &Id32, id: &Id32) -> Result<Option<ChannelId>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT channel FROM messages WHERE log = ?1 AND id = ?2",
+                params![log, id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Da por leído todo lo que ha llegado hasta ahora a un chat o canal.
+    pub fn mark_read(&self, log: &Id32, channel: &ChannelId) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO reads(log, channel, n)
+             VALUES(?1, ?2, (SELECT COALESCE(MAX(n), 0) FROM events))
+             ON CONFLICT(log, channel) DO UPDATE SET n = excluded.n",
+            params![log, channel],
+        )?;
+        // Quien me escribió por primera vez deja de ser una novedad.
+        self.db.execute(
+            "DELETE FROM meta WHERE key = 'new:' || hex(?1)",
+            params![log],
+        )?;
+        Ok(())
+    }
+
+    /// Lo último de cada conversación directa y de cada canal con mensajes
+    /// por leer, con cuántos son.
+    pub fn inbox(&self, me: &Id32) -> Result<Vec<InboxView>> {
+        let mut out: Vec<(Id32, ChannelId, bool, u32, u32)> = Vec::new();
+        {
+            // Lo de un servidor anterior a mi entrada no cuenta: es historial.
+            let mut q = self.db.prepare(
+                "SELECT m.log, m.channel, l.kind, COUNT(*),
+                        COALESCE(SUM(EXISTS(SELECT 1 FROM mentions x WHERE x.message = m.id
+                                            AND (x.who = ?1 OR x.who = X''))), 0)
+                 FROM messages m
+                 JOIN events e ON e.id = m.id
+                 JOIN logs l ON l.id = m.log
+                 LEFT JOIN reads r ON r.log = m.log AND r.channel = m.channel
+                 WHERE m.author != ?1 AND e.n > COALESCE(r.n, 0) AND l.gone = 0
+                   AND (m.thread IS NULL
+                        OR EXISTS(SELECT 1 FROM messages t WHERE t.author = ?1
+                                  AND (t.id = m.thread OR t.thread = m.thread))
+                        OR EXISTS(SELECT 1 FROM mentions x WHERE x.message = m.id
+                                  AND (x.who = ?1 OR x.who = X'')))
+                   AND (l.kind = ?2 OR (m.ts > l.created AND EXISTS(
+                        SELECT 1 FROM channels c
+                        WHERE c.log = m.log AND c.id = m.channel AND c.deleted = 0)))
+                 GROUP BY m.log, m.channel",
+            )?;
+            let mut rows = q.query(params![me, KIND_DM])?;
+            while let Some(r) = rows.next()? {
+                let dm = r.get::<_, i64>(2)? == KIND_DM;
+                out.push((r.get(0)?, r.get(1)?, dm, r.get(3)?, r.get(4)?));
+            }
+        }
+        {
+            // Las conversaciones directas van todas, tengan o no algo nuevo.
+            let mut q = self.db.prepare("SELECT id FROM logs WHERE kind = ?1")?;
+            let mut rows = q.query(params![KIND_DM])?;
+            while let Some(r) = rows.next()? {
+                let log: Id32 = r.get(0)?;
+                if !out.iter().any(|(l, _, dm, _, _)| *dm && *l == log) {
+                    out.push((log, DM_CHANNEL, true, 0, 0));
+                }
+            }
+        }
+        let mut last = self.db.prepare(
+            "SELECT m.author, p.name, m.ts, m.text, m.file_kind, m.gif, m.poll IS NOT NULL
+             FROM messages m LEFT JOIN peers p ON p.id = m.author
+             WHERE m.log = ?1 AND m.channel = ?2 AND m.thread IS NULL
+             ORDER BY m.ts DESC, m.id DESC LIMIT 1",
+        )?;
+        let mut name = self
+            .db
+            .prepare("SELECT name FROM channels WHERE log = ?1 AND id = ?2")?;
+        let mut views = Vec::with_capacity(out.len());
+        for (log, channel, dm, unread, mentions) in out {
+            let channel_name: Option<String> = if dm {
+                None
+            } else {
+                name.query_row(params![log, channel], |r| r.get(0)).optional()?
+            };
+            let preview = last
+                .query_row(params![log, channel], |r| {
+                    let author: Id32 = r.get(0)?;
+                    let name: Option<String> = r.get(1)?;
+                    let gif = r.get::<_, Option<i64>>(5)? == Some(1);
+                    let attachment = match r.get::<_, Option<i64>>(4)? {
+                        Some(FILE_STICKER) => Some("sticker"),
+                        Some(FILE_IMAGE) if gif => Some("gif"),
+                        Some(FILE_IMAGE) => Some("image"),
+                        Some(FILE_VIDEO) => Some("video"),
+                        Some(_) => Some("file"),
+                        None if r.get(6)? => Some("poll"),
+                        None => None,
+                    };
+                    Ok(PreviewView {
+                        mine: &author == me,
+                        author_name: name.unwrap_or_else(|| fallback_name(&author)),
+                        ts: r.get::<_, i64>(2)? as u64,
+                        text: r.get(3)?,
+                        attachment,
+                    })
+                })
+                .optional()?;
+            views.push(InboxView {
+                chat: hex(&log),
+                channel: (!dm).then(|| hex(&channel)),
+                channel_name,
+                unread,
+                mentions,
+                last: preview,
+            });
+        }
+        Ok(views)
+    }
+
+    /// Si alguien está silenciado ahora en un servidor y, si tiene fin,
+    /// hasta cuándo.
+    pub fn silence(&self, log: &Id32, member: &Id32, now: u64) -> Result<(bool, Option<u64>)> {
+        let until = silenced_until(&self.db, log, member, now)?;
+        Ok((until.is_some(), until.filter(|u| *u < i64::MAX as u64)))
+    }
+
+    /// Si a alguien se le ha vetado en un servidor.
+    pub fn is_banned(&self, log: &Id32, member: &Id32) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT ban > 0 AND ban >= unban FROM member_times WHERE log = ?1 AND member = ?2",
+                params![log, member],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Los vetados de un servidor, por nombre.
+    pub fn bans(&self, log: &Id32) -> Result<Vec<BanView>> {
+        let mut q = self.db.prepare(&format!(
+            "SELECT t.member, p.name, {avatar} FROM member_times t
+             LEFT JOIN peers p ON p.id = t.member
+             WHERE t.log = ?1 AND t.ban > 0 AND t.ban >= t.unban",
+            avatar = if_present("p.avatar")
+        ))?;
+        let rows = q.query_map(params![log], |r| {
+            let id: Id32 = r.get(0)?;
+            let name: Option<String> = r.get(1)?;
+            let avatar: Option<Id32> = r.get(2)?;
+            Ok(BanView {
+                name: name.unwrap_or_else(|| fallback_name(&id)),
+                avatar: avatar.as_ref().map(|h| hex(h)),
+                id: hex(&id),
+            })
+        })?;
+        let mut out: Vec<BanView> = rows.collect::<rusqlite::Result<_>>()?;
+        out.sort_by_key(|b| b.name.to_lowercase());
+        Ok(out)
+    }
+
+    /// Si el dueño eliminó ese servidor.
+    pub fn server_deleted(&self, log: &Id32) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT deleted FROM logs WHERE id = ?1", params![log], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .is_some_and(|d| d != 0))
+    }
+
+    pub fn servers(&self, me: &Id32, now: u64) -> Result<Vec<ServerView>> {
         let mut q = self.db.prepare(&format!(
             "SELECT id, name, owner, {icon}, description,
                     EXISTS(SELECT 1 FROM meta WHERE key = 'muted:' || hex(logs.id)),
-                    invites_closed
+                    invites_closed,
+                    EXISTS(SELECT 1 FROM meta WHERE key = 'notify_all:' || hex(logs.id)),
+                    host, (SELECT name FROM peers WHERE id = logs.host)
              FROM logs WHERE kind = 1 AND gone = 0 ORDER BY created",
             icon = if_present("logs.icon")
         ))?;
@@ -1853,6 +2565,8 @@ impl Store {
             let is_owner = &owner == me;
             let is_admin = !is_owner && is_admin(&self.db, &id, me).unwrap_or(false);
             let invites_open = r.get::<_, i64>(6)? == 0;
+            let host: Option<Id32> = r.get(8)?;
+            let host_name: Option<String> = r.get(9)?;
             Ok(ServerView {
                 id: hex(&id),
                 name: r.get(1)?,
@@ -1862,16 +2576,43 @@ impl Store {
                 icon: icon.as_ref().map(|h| hex(h)),
                 description: r.get(4)?,
                 muted: r.get(5)?,
+                notify_all: r.get(7)?,
                 invites_open,
                 can_invite: invites_open || is_owner || is_admin,
+                silenced: false,
+                silenced_until: None,
+                handle: String::new(),
+                handle_clash: false,
+                host: host.map(|host| HostView {
+                    id: hex(&host),
+                    name: host_name.unwrap_or_default(),
+                    mine: &host == me,
+                    online: false,
+                    raw: host,
+                }),
+                raw: id,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut out: Vec<ServerView> = rows.collect::<rusqlite::Result<_>>()?;
+        for server in &mut out {
+            (server.silenced, server.silenced_until) = self.silence(&server.raw, me, now)?;
+            if let Some(info) = self.server_handles(&server.raw)?.get(me) {
+                server.handle = info.shown(me);
+                server.handle_clash = info.clash;
+            }
+        }
+        Ok(out)
     }
 
     /// No avisar de lo nuevo de un servidor: un ajuste solo mío.
     pub fn set_server_muted(&self, log: &Id32, on: bool) -> Result<()> {
         let key = format!("muted:{}", hex(log).to_uppercase());
+        self.set_setting(&key, on.then_some("1"))
+    }
+
+    /// Avisar de cada mensaje de un servidor, no solo de las menciones.
+    pub fn set_server_notify_all(&self, log: &Id32, on: bool) -> Result<()> {
+        let key = format!("notify_all:{}", hex(log).to_uppercase());
         self.set_setting(&key, on.then_some("1"))
     }
 
@@ -2006,6 +2747,7 @@ impl Store {
         &self,
         log: &Id32,
         me: &Id32,
+        now: u64,
         online: impl Fn(&Id32) -> bool,
     ) -> Result<Vec<MemberView>> {
         let owner = self.log_info(log)?.and_then(|i| i.owner);
@@ -2037,10 +2779,26 @@ impl Store {
                 is_admin: owner.as_ref() != Some(&id)
                     && is_admin(&self.db, log, &id).unwrap_or(false),
                 is_me: &id == me,
+                silenced: false,
+                silenced_until: None,
+                handle: String::new(),
+                handle_clash: false,
+                handle_fixed: false,
+                activity: None,
                 id: hex(&id),
+                raw: id,
             })
         })?;
         let mut out: Vec<MemberView> = rows.collect::<rusqlite::Result<_>>()?;
+        let handles = self.server_handles(log)?;
+        for member in &mut out {
+            (member.silenced, member.silenced_until) = self.silence(log, &member.raw, now)?;
+            if let Some(info) = handles.get(&member.raw) {
+                member.handle = info.shown(&member.raw);
+                member.handle_clash = info.clash;
+                member.handle_fixed = info.fixed;
+            }
+        }
         out.sort_by(|a, b| {
             (b.online, a.name.to_lowercase(), &a.id).cmp(&(a.online, b.name.to_lowercase(), &b.id))
         });
@@ -2139,7 +2897,7 @@ impl Store {
     ) -> Result<Vec<MessageView>> {
         let mut q = self.db.prepare(&format!(
             "{MESSAGE_SELECT} WHERE m.log = ?1 AND m.channel = ?2 AND m.ts < ?3
-             ORDER BY m.ts DESC, m.id DESC LIMIT ?4"
+             AND m.thread IS NULL ORDER BY m.ts DESC, m.id DESC LIMIT ?4"
         ))?;
         let before = before.map(|b| b as i64).unwrap_or(i64::MAX);
         let rows = q.query_map(params![log, channel, before, limit], message_row)?;
@@ -2289,10 +3047,12 @@ impl Store {
         id: &Id32,
         context: u32,
     ) -> Result<Vec<MessageView>> {
+        // De un mensaje de dentro de una conversación se va al que la abre.
         let ts: i64 = self
             .db
             .query_row(
-                "SELECT ts FROM messages WHERE log = ?1 AND channel = ?2 AND id = ?3",
+                "SELECT ts FROM messages WHERE log = ?1 AND channel = ?2
+                 AND id = COALESCE((SELECT thread FROM messages WHERE id = ?3), ?3)",
                 params![log, channel, id],
                 |r| r.get(0),
             )
@@ -2301,7 +3061,7 @@ impl Store {
         let mut out = self.messages(log, channel, me, Some(ts as u64), context)?;
         let mut q = self.db.prepare(&format!(
             "{MESSAGE_SELECT} WHERE m.log = ?1 AND m.channel = ?2 AND m.ts >= ?3
-             ORDER BY m.ts, m.id"
+             AND m.thread IS NULL ORDER BY m.ts, m.id"
         ))?;
         let rows = q.query_map(params![log, channel, ts], message_row)?;
         for row in rows {
@@ -2360,6 +3120,73 @@ impl Store {
         Ok(out)
     }
 
+    /// Resumen de la conversación que cuelga de `root`, si tiene mensajes.
+    fn thread_view(
+        &self,
+        log: &Id32,
+        channel: &ChannelId,
+        root: &Id32,
+        me: &Id32,
+    ) -> Result<Option<ThreadView>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT COUNT(*), COALESCE(MAX(m.ts), 0),
+                    COALESCE(SUM(m.author != ?4 AND e.n > COALESCE(
+                        (SELECT n FROM thread_reads r WHERE r.log = ?1 AND r.root = ?3), 0)), 0),
+                    COALESCE(SUM(m.author = ?4), 0)
+                        + EXISTS(SELECT 1 FROM messages o WHERE o.id = ?3 AND o.author = ?4)
+             FROM messages m JOIN events e ON e.id = m.id
+             WHERE m.thread = ?3 AND m.log = ?1 AND m.channel = ?2",
+        )?;
+        let view = q.query_row(params![log, channel, root, me], |r| {
+            Ok(ThreadView {
+                count: r.get(0)?,
+                last: r.get::<_, i64>(1)? as u64,
+                unread: r.get(2)?,
+                involved: r.get::<_, i64>(3)? > 0,
+            })
+        })?;
+        Ok((view.count > 0).then_some(view))
+    }
+
+    /// Los mensajes de la conversación que cuelga de `root`, por orden.
+    pub fn thread_messages(&self, log: &Id32, root: &Id32, me: &Id32) -> Result<Vec<MessageView>> {
+        let mut q = self.db.prepare(&format!(
+            "{MESSAGE_SELECT} WHERE m.log = ?1 AND m.thread = ?2
+             AND m.channel = (SELECT channel FROM messages WHERE id = ?2 AND thread IS NULL)
+             ORDER BY m.ts, m.id"
+        ))?;
+        let rows = q.query_map(params![log, root], message_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(self.finish_view(row?, me)?);
+        }
+        Ok(out)
+    }
+
+    /// Da por leída la conversación de un mensaje hasta ahora.
+    pub fn mark_thread_read(&self, log: &Id32, root: &Id32) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO thread_reads(log, root, n)
+             VALUES(?1, ?2, (SELECT COALESCE(MAX(n), 0) FROM events))
+             ON CONFLICT(log, root) DO UPDATE SET n = excluded.n",
+            params![log, root],
+        )?;
+        Ok(())
+    }
+
+    /// De qué mensaje cuelga otro, si va dentro de una conversación.
+    pub fn thread_root(&self, log: &Id32, id: &Id32) -> Result<Option<Id32>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT thread FROM messages WHERE log = ?1 AND id = ?2",
+                params![log, id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// Un mensaje concreto de un registro, si existe.
     pub fn message_view(&self, log: &Id32, id: &Id32, me: &Id32) -> Result<Option<MessageView>> {
         let row = self
@@ -2397,6 +3224,85 @@ impl Store {
     }
 
     /// Completa un mensaje con la cita y las reacciones.
+    /// Una encuesta con el recuento de sus votos. De cada persona vale su
+    /// último voto; si la encuesta está cerrada, solo los anteriores al
+    /// cierre, para que todos cuenten lo mismo llegue en el orden que llegue.
+    fn poll_view(
+        &self,
+        log: &Id32,
+        message: &Id32,
+        def: PollDef,
+        closed: Option<u64>,
+        me: &Id32,
+    ) -> Result<PollView> {
+        let mut options: Vec<PollOptionView> = def
+            .options
+            .into_iter()
+            .map(|text| PollOptionView {
+                text,
+                votes: 0,
+                mine: false,
+                voters: Vec::new(),
+            })
+            .collect();
+        let mut q = self.db.prepare(
+            "SELECT v.author, p.name, v.options FROM poll_votes v
+             LEFT JOIN peers p ON p.id = v.author
+             WHERE v.message = ?1 AND v.log = ?2 AND v.ts <= ?3
+             ORDER BY v.ts, v.author",
+        )?;
+        let limit = closed.map(|t| t as i64).unwrap_or(i64::MAX);
+        let mut rows = q.query(params![message, log, limit])?;
+        let mut voters = 0;
+        while let Some(r) = rows.next()? {
+            let author: Id32 = r.get(0)?;
+            let name: Option<String> = r.get(1)?;
+            let chosen: Vec<u8> = r.get(2)?;
+            let mut chosen: Vec<usize> = chosen
+                .into_iter()
+                .map(usize::from)
+                .filter(|i| *i < options.len())
+                .collect();
+            chosen.dedup();
+            if !def.multiple {
+                chosen.truncate(1);
+            }
+            if chosen.is_empty() {
+                continue;
+            }
+            voters += 1;
+            let name = name.unwrap_or_else(|| fallback_name(&author));
+            for i in chosen {
+                options[i].votes += 1;
+                options[i].mine |= &author == me;
+                options[i].voters.push(name.clone());
+            }
+        }
+        Ok(PollView {
+            options,
+            multiple: def.multiple,
+            closed: closed.is_some(),
+            voters,
+        })
+    }
+
+    /// Si un mensaje es una encuesta: si admite varias opciones, cuántas
+    /// tiene y si está cerrada.
+    pub fn poll_info(&self, log: &Id32, id: &Id32) -> Result<Option<(bool, usize, bool)>> {
+        let row: Option<(Option<Vec<u8>>, Option<i64>)> = self
+            .db
+            .query_row(
+                "SELECT poll, poll_closed FROM messages WHERE id = ?1 AND log = ?2",
+                params![id, log],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(raw, closed)| {
+            let def = postcard::from_bytes::<PollDef>(&raw?).ok()?;
+            Some((def.multiple, def.options.len(), closed.is_some()))
+        }))
+    }
+
     fn finish_view(&self, row: MessageRow, me: &Id32) -> Result<MessageView> {
         let reply_to = match &row.reply_to {
             None => None,
@@ -2456,7 +3362,48 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let poll = match row
+            .poll
+            .as_deref()
+            .and_then(|raw| postcard::from_bytes::<PollDef>(raw).ok())
+        {
+            Some(def) => Some(self.poll_view(&row.log, &row.id, def, row.poll_closed, me)?),
+            None => None,
+        };
+        let units = row.text.encode_utf16().count() as u32;
+        let mentions: Vec<MentionView> = {
+            let mut q = self.db.prepare_cached(
+                "SELECT start, len, who FROM mentions WHERE message = ?1 ORDER BY start",
+            )?;
+            q.query_map(params![row.id], |r| {
+                let who: Vec<u8> = r.get(2)?;
+                Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?, who))
+            })?
+            .filter_map(|m| match m {
+                // Un tramo que no cabe en el texto no se enseña.
+                Ok((start, len, _)) if start + len > units => None,
+                Ok((start, len, who)) => Some(Ok(MentionView {
+                    start,
+                    len,
+                    me: who.is_empty() || who == me,
+                    id: (!who.is_empty()).then(|| hex(&who)),
+                })),
+                Err(e) => Some(Err(e)),
+            })
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let thread = self.thread_view(
+            &row.log,
+            &row.channel,
+            row.thread.as_ref().unwrap_or(&row.id),
+            me,
+        )?;
         Ok(MessageView {
+            thread,
+            thread_root: row.thread.as_ref().map(|id| hex(id)),
+            poll,
+            mentions_me: &row.author != me && mentions.iter().any(|m| m.me),
+            mentions,
             links: self.previews(&row.id)?,
             sticker: row
                 .pack
@@ -2487,11 +3434,21 @@ const QUOTE_CHARS: usize = 140;
 
 const MESSAGE_SELECT: &str =
     "SELECT m.id, m.log, m.author, p.name, m.ts, m.text, m.edited, m.reply_to, m.file,
-            m.pack
+            m.pack, m.poll, m.poll_closed, m.thread, m.channel
      FROM messages m LEFT JOIN peers p ON p.id = m.author";
+
+/// Lo que se guarda de una encuesta junto a su mensaje; la pregunta es el
+/// texto del mensaje.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PollDef {
+    options: Vec<String>,
+    multiple: bool,
+}
 
 /// Marca de que los enlaces de los mensajes ya guardados están recogidos.
 const LINKS_INDEXED: &str = "links_indexed_2";
+/// Marca de que lo que había antes de guardar lo leído ya se dio por leído.
+const READS_STARTED: &str = "reads_started";
 
 fn link_view(
     url: String,
@@ -2589,6 +3546,10 @@ struct MessageRow {
     reply_to: Option<Id32>,
     file: Option<Vec<u8>>,
     pack: Option<Vec<u8>>,
+    poll: Option<Vec<u8>>,
+    poll_closed: Option<u64>,
+    thread: Option<Id32>,
+    channel: ChannelId,
 }
 
 fn message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
@@ -2603,6 +3564,10 @@ fn message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageRow> {
         reply_to: r.get(7)?,
         file: r.get(8)?,
         pack: r.get(9)?,
+        poll: r.get(10)?,
+        poll_closed: r.get::<_, Option<i64>>(11)?.map(|t| t as u64),
+        thread: r.get(12)?,
+        channel: r.get(13)?,
     })
 }
 
@@ -2705,6 +3670,11 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest
                 if &b.author != me && dm_log_id(me, &b.author) == b.log =>
             {
                 create_dm(tx, &b.log, &b.author, now)?;
+                // Hasta que abra su chat, es alguien nuevo que me ha escrito.
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES('new:' || hex(?1), X'31')",
+                    params![b.log],
+                )?;
                 new_log = true;
                 LogInfo {
                     is_server: false,
@@ -2829,6 +3799,8 @@ fn apply_event(
                 | Payload::ChannelOrder { .. }
                 | Payload::ChannelDelete { .. }
                 | Payload::InvitePolicy { .. }
+                | Payload::MessageRemove { .. }
+                | Payload::MemberMute { .. }
         );
         let manager = match manages.then(|| may_manage(tx, info, b)).transpose()? {
             // Aún no me consta su nombramiento: espero a que llegue.
@@ -2949,13 +3921,124 @@ fn apply_event(
                     )? > 0;
                 }
             }
-            _ => step = Some(content_step(tx, ev, true, ts)?),
+            Payload::ServerHost { host } => {
+                // Solo el dueño, y solo en su propio equipo.
+                if owner && host.is_none_or(|host| host == b.author) {
+                    tx.execute(
+                        "UPDATE logs SET host = ?1 WHERE id = ?2",
+                        params![host, b.log],
+                    )?;
+                    effective = true;
+                }
+            }
+            Payload::MessageRemove { target } => {
+                if manager {
+                    // Si ya lo quitó el dueño, eso es lo que queda apuntado.
+                    tx.execute(
+                        "INSERT INTO removed(log, message, by_owner) VALUES(?1, ?2, ?3)
+                         ON CONFLICT(log, message) DO UPDATE
+                         SET by_owner = MAX(by_owner, excluded.by_owner)",
+                        params![b.log, target, owner],
+                    )?;
+                    let author: Option<Id32> = tx
+                        .query_row(
+                            "SELECT author FROM messages WHERE id = ?1 AND log = ?2",
+                            params![target, b.log],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    // Lo del dueño solo lo quita él.
+                    if let Some(author) = author
+                        && (owner || info.owner != Some(author))
+                    {
+                        drop_message(tx, target)?;
+                        effective = true;
+                    }
+                }
+            }
+            Payload::MemberBan { member, on } => {
+                if owner && info.owner != Some(*member) {
+                    ensure_peer(tx, member)?;
+                    let column = if *on { "ban" } else { "unban" };
+                    tx.execute(
+                        &format!(
+                            "INSERT INTO member_times(log, member, {column}) VALUES(?1, ?2, ?3)
+                             ON CONFLICT(log, member) DO UPDATE
+                             SET {column} = MAX({column}, excluded.{column})"
+                        ),
+                        params![b.log, member, (ts as i64).max(1)],
+                    )?;
+                    if *on {
+                        // Vetar es también echar, y se le cuenta igual.
+                        let left = member_change(tx, &b.log, member, false, ts)?;
+                        tx.execute(
+                            "UPDATE member_times SET kick = ?1
+                             WHERE log = ?2 AND member = ?3 AND gone = ?4",
+                            params![ev.id, b.log, member, (ts as i64).max(1)],
+                        )?;
+                        if left && member == me {
+                            tx.execute("UPDATE logs SET gone = 1 WHERE id = ?1", params![b.log])?;
+                        }
+                    } else {
+                        refresh_member(tx, &b.log, member)?;
+                    }
+                    effective = true;
+                }
+            }
+            Payload::MemberMute { member, until } => {
+                if manager && info.owner != Some(*member) {
+                    effective = tx.execute(
+                        "INSERT OR IGNORE INTO mutes(log, member, at, until)
+                         VALUES(?1, ?2, ?3, ?4)",
+                        params![b.log, member, ts as i64, (*until).min(i64::MAX as u64) as i64],
+                    )? > 0;
+                    if effective {
+                        // Lo que hubiera llegado ya de dentro del silencio
+                        // se quita: así todos acaban viendo lo mismo.
+                        let ids: Vec<Id32> = {
+                            let mut q = tx.prepare(
+                                "SELECT id FROM messages m
+                                 WHERE m.log = ?1 AND m.author = ?2 AND m.ts >= ?3
+                                 AND (SELECT until FROM mutes u
+                                      WHERE u.log = m.log AND u.member = m.author AND u.at <= m.ts
+                                      ORDER BY u.at DESC LIMIT 1) > m.ts",
+                            )?;
+                            q.query_map(params![b.log, member, ts as i64], |r| r.get(0))?
+                                .collect::<rusqlite::Result<_>>()?
+                        };
+                        for id in ids {
+                            drop_message(tx, &id)?;
+                        }
+                    }
+                }
+            }
+            Payload::ServerDelete => {
+                if owner {
+                    delete_server(tx, &b.log)?;
+                    effective = true;
+                }
+            }
+            Payload::MemberHandle { member, handle } => {
+                if owner && valid_handle(handle) {
+                    effective = tx.execute(
+                        "INSERT INTO handle_fixes(log, member, handle, ts) VALUES(?1, ?2, ?3, ?4)
+                         ON CONFLICT(log, member) DO UPDATE
+                         SET handle = excluded.handle, ts = excluded.ts
+                         WHERE excluded.ts >= ts",
+                        params![b.log, member, handle, ts as i64],
+                    )? > 0;
+                }
+            }
+            _ => {
+                let silenced = silenced_until(tx, &b.log, &b.author, ts)?.is_some();
+                step = Some(content_step(tx, ev, true, silenced, ts)?);
+            }
         }
     } else {
         if &b.author != me && info.peer != Some(b.author) {
             return Ok(Effect::Stop(Ingest::Rejected));
         }
-        step = Some(content_step(tx, ev, false, ts)?);
+        step = Some(content_step(tx, ev, false, false, ts)?);
     }
 
     Ok(Effect::Go { effective, step })
@@ -2989,6 +4072,16 @@ fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<b
     )?;
     tx.execute(
         "DELETE FROM reactions WHERE message IN
+             (SELECT id FROM messages WHERE log = ?1 AND channel = ?2)",
+        params![log, channel],
+    )?;
+    tx.execute(
+        "DELETE FROM mentions WHERE message IN
+             (SELECT id FROM messages WHERE log = ?1 AND channel = ?2)",
+        params![log, channel],
+    )?;
+    tx.execute(
+        "DELETE FROM poll_votes WHERE message IN
              (SELECT id FROM messages WHERE log = ?1 AND channel = ?2)",
         params![log, channel],
     )?;
@@ -3060,8 +4153,16 @@ fn member_change(tx: &Transaction, log: &Id32, member: &Id32, added: bool, ts: u
         // Un alta en el mismo instante que una salida gana: cuenta desde 1.
         params![log, member, (ts as i64).max(1)],
     )?;
+    refresh_member(tx, log, member)
+}
+
+/// Deja la lista de miembros como dicen las altas, salidas y vetos de
+/// alguien. Está dentro si su última alta no es anterior a su última
+/// salida y, de haber estado vetado, es posterior a que se le levantara.
+fn refresh_member(tx: &Transaction, log: &Id32, member: &Id32) -> Result<bool> {
     let inside: bool = tx.query_row(
-        "SELECT added >= gone AND added > 0 FROM member_times WHERE log = ?1 AND member = ?2",
+        "SELECT added >= gone AND added > 0 AND (ban = 0 OR (unban > ban AND added > unban))
+         FROM member_times WHERE log = ?1 AND member = ?2",
         params![log, member],
         |r| r.get(0),
     )?;
@@ -3086,6 +4187,77 @@ fn member_change(tx: &Transaction, log: &Id32, member: &Id32, added: bool, ts: u
         n
     };
     Ok(n > 0)
+}
+
+/// Quita un mensaje y lo que cuelga de él.
+fn drop_message(tx: &Transaction, id: &Id32) -> Result<()> {
+    // Con el mensaje se va la conversación que colgaba de él.
+    let inside: Vec<Id32> = {
+        let mut q = tx.prepare_cached("SELECT id FROM messages WHERE thread = ?1")?;
+        q.query_map(params![id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for message in &inside {
+        drop_message(tx, message)?;
+    }
+    tx.execute("DELETE FROM thread_reads WHERE root = ?1", params![id])?;
+    for (table, column) in [
+        ("messages", "id"),
+        ("reactions", "message"),
+        ("links", "message"),
+        ("poll_votes", "message"),
+        ("mentions", "message"),
+    ] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE {column} = ?1"),
+            params![id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Si `member` está silenciado en el instante `ts`, hasta cuándo.
+fn silenced_until(db: &Connection, log: &Id32, member: &Id32, ts: u64) -> Result<Option<u64>> {
+    let until: Option<i64> = db
+        .query_row(
+            "SELECT until FROM mutes WHERE log = ?1 AND member = ?2 AND at <= ?3
+             ORDER BY at DESC LIMIT 1",
+            params![log, member, ts as i64],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(until.filter(|u| *u > ts as i64).map(|u| u as u64))
+}
+
+/// Elimina un servidor de este equipo: lo esconde y borra su contenido y
+/// las claves con que se leía. Los eventos firmados se conservan, ya
+/// ilegibles, para poder contárselo a los miembros que aún no lo saben.
+fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
+    tx.execute(
+        "UPDATE logs SET gone = 1, deleted = 1 WHERE id = ?1 AND kind = ?2",
+        params![log, KIND_SERVER],
+    )?;
+    for table in [
+        "reactions",
+        "poll_votes",
+        "links",
+        "messages",
+        "artifacts",
+        "board",
+        "epochs",
+        "invites",
+        "reads",
+        "thread_reads",
+        "pending",
+        "pending_joins",
+        "removed",
+        "mentions",
+        "handles",
+        "handle_fixes",
+    ] {
+        tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), params![log])?;
+    }
+    Ok(())
 }
 
 fn has_pending_join(db: &Connection, log: &Id32) -> Result<bool> {
@@ -3132,7 +4304,13 @@ fn has_pending(db: &Connection, log: &Id32) -> Result<bool> {
 }
 
 /// Descifra (si hace falta) y aplica el contenido de un evento.
-fn content_step(tx: &Transaction, ev: &Event, is_server: bool, ts: u64) -> Result<Step> {
+fn content_step(
+    tx: &Transaction,
+    ev: &Event,
+    is_server: bool,
+    silenced: bool,
+    ts: u64,
+) -> Result<Step> {
     let b = &ev.body;
     let ignored = Step::Done {
         effective: false,
@@ -3151,6 +4329,10 @@ fn content_step(tx: &Transaction, ev: &Event, is_server: bool, ts: u64) -> Resul
         p if p.is_content() => (p.clone(), false),
         _ => return Ok(ignored),
     };
+    // A quien está silenciado solo se le deja borrar lo suyo y decir su @.
+    if silenced && !matches!(payload, Payload::Delete { .. } | Payload::Handle { .. }) {
+        return Ok(ignored);
+    }
     Ok(
         match apply_content(tx, &b.log, &b.author, &ev.id, &payload, is_server, ts)? {
             Outcome::Applied => Step::Done {
@@ -3247,8 +4429,76 @@ fn apply_content(
     };
     static NO_TEXT: String = String::new();
     let mut sticker = None;
+    let mut poll = None;
+    // Dentro de una conversación solo van mensajes, y ninguno abre otra.
+    let (payload, thread) = match payload {
+        Payload::Thread { root, inner } => {
+            let plain = matches!(
+                **inner,
+                Payload::Message { .. }
+                    | Payload::Reply { .. }
+                    | Payload::File { .. }
+                    | Payload::Sticker { .. }
+            );
+            let nested: Option<bool> = tx
+                .query_row(
+                    "SELECT thread IS NOT NULL FROM messages WHERE id = ?1 AND log = ?2",
+                    params![root, log],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if !plain || root == id || nested == Some(true) {
+                return Ok(Outcome::Ignored);
+            }
+            (&**inner, Some(root))
+        }
+        other => (other, None),
+    };
     let (channel, text, reply_to, file) = match payload {
         Payload::Message { channel, text } => (channel, text, None, None),
+        Payload::Poll {
+            channel,
+            question,
+            options,
+            multiple,
+        } => {
+            if !valid_poll(question, options) {
+                return Ok(Outcome::Ignored);
+            }
+            let def = PollDef {
+                options: options.clone(),
+                multiple: *multiple,
+            };
+            poll = Some(postcard::to_stdvec(&def).expect("serializar encuesta"));
+            (channel, question, None, None)
+        }
+        Payload::PollVote { target, options } => {
+            if !valid_poll_vote(options) {
+                return Ok(Outcome::Ignored);
+            }
+            // Como las reacciones: se guarda aunque la encuesta aún no esté.
+            tx.execute(
+                "INSERT INTO poll_votes(log, message, author, options, ts)
+                 VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(message, author) DO UPDATE
+                 SET options = excluded.options, ts = excluded.ts",
+                params![log, target, author, options, ts as i64],
+            )?;
+            return Ok(Outcome::Applied);
+        }
+        Payload::PollClose { target } => {
+            let n = tx.execute(
+                "UPDATE messages SET poll_closed = ?1
+                 WHERE id = ?2 AND log = ?3 AND author = ?4
+                   AND poll IS NOT NULL AND poll_closed IS NULL",
+                params![ts as i64, target, log, author],
+            )?;
+            return Ok(if n > 0 {
+                Outcome::Applied
+            } else {
+                Outcome::NoTarget
+            });
+        }
         Payload::Sticker {
             channel,
             reply_to,
@@ -3278,10 +4528,13 @@ fn apply_content(
             }
             let n = tx.execute(
                 "UPDATE messages SET text = ?1, edited = 1
-                 WHERE id = ?2 AND log = ?3 AND author = ?4",
+                 WHERE id = ?2 AND log = ?3 AND author = ?4 AND poll IS NULL",
                 params![text, target, log, author],
             )?;
             if n > 0 {
+                // Las menciones eran del texto anterior; las del nuevo
+                // llegan después, si las tiene.
+                tx.execute("DELETE FROM mentions WHERE message = ?1", params![target])?;
                 let (channel, at): (ChannelId, i64) = tx.query_row(
                     "SELECT channel, ts FROM messages WHERE id = ?1",
                     params![target],
@@ -3301,8 +4554,7 @@ fn apply_content(
                 params![target, log, author],
             )?;
             if n > 0 {
-                tx.execute("DELETE FROM reactions WHERE message = ?1", params![target])?;
-                tx.execute("DELETE FROM links WHERE message = ?1", params![target])?;
+                drop_message(tx, target)?;
             }
             return Ok(if n > 0 {
                 Outcome::Applied
@@ -3382,6 +4634,61 @@ fn apply_content(
             }
             return Ok(done(n));
         }
+        Payload::Handle { handle } => {
+            if !valid_handle(handle) {
+                return Ok(Outcome::Ignored);
+            }
+            let n = tx.execute(
+                "INSERT INTO handles(log, member, handle, ts) VALUES(?1, ?2, ?3, ?4)
+                 ON CONFLICT(log, member) DO UPDATE
+                 SET handle = excluded.handle, ts = excluded.ts
+                 WHERE excluded.ts >= ts",
+                params![log, author, handle, ts as i64],
+            )?;
+            return Ok(done(n));
+        }
+        Payload::Mentions { target, items } => {
+            if !valid_mentions(items) {
+                return Ok(Outcome::Ignored);
+            }
+            // Solo quien escribió el mensaje dice a quién menciona.
+            let own = tx
+                .query_row(
+                    "SELECT 1 FROM messages WHERE id = ?1 AND log = ?2 AND author = ?3",
+                    params![target, log, author],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !own {
+                return Ok(Outcome::NoTarget);
+            }
+            // Mencionar a todos es cosa del dueño y los administradores.
+            let everyone = is_server && {
+                let owner: Option<Id32> = tx
+                    .query_row("SELECT owner FROM logs WHERE id = ?1", params![log], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .flatten();
+                owner.as_ref() == Some(author) || is_admin(tx, log, author)?
+            };
+            tx.execute("DELETE FROM mentions WHERE message = ?1", params![target])?;
+            let mut n = 0;
+            for m in items {
+                let who: &[u8] = match &m.who {
+                    Some(id) => id,
+                    None if everyone => &[],
+                    None => continue,
+                };
+                n += tx.execute(
+                    "INSERT OR IGNORE INTO mentions(message, start, len, who, log)
+                     VALUES(?1, ?2, ?3, ?4, ?5)",
+                    params![target, m.start, m.len, who, log],
+                )?;
+            }
+            return Ok(done(n));
+        }
         Payload::Links { target, previews } => {
             if previews.is_empty()
                 || previews.len() > links::MAX_PREVIEWS
@@ -3439,6 +4746,20 @@ fn apply_content(
     } else if *channel != DM_CHANNEL {
         return Ok(Outcome::Ignored);
     }
+    // Un moderador ya lo había quitado antes de que llegara.
+    if is_server {
+        let removed: Option<bool> = tx
+            .query_row(
+                "SELECT by_owner OR NOT EXISTS(SELECT 1 FROM logs WHERE id = ?1 AND owner = ?3)
+                 FROM removed WHERE log = ?1 AND message = ?2",
+                params![log, id, author],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if removed == Some(true) {
+            return Ok(Outcome::Ignored);
+        }
+    }
     // Con un adjunto, el texto puede faltar.
     let text_ok = match file {
         Some(file) => file.is_valid() && (text.is_empty() || valid_text(text)),
@@ -3449,8 +4770,8 @@ fn apply_content(
     }
     let raw = file.map(|f| postcard::to_stdvec(f).expect("serializar adjunto"));
     tx.execute(
-        "INSERT OR IGNORE INTO messages(id, log, channel, author, ts, text, reply_to, file, file_id, file_kind, pack, pack_id, gif)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        "INSERT OR IGNORE INTO messages(id, log, channel, author, ts, text, reply_to, file, file_id, file_kind, pack, pack_id, gif, poll, thread)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             id,
             log,
@@ -3468,7 +4789,9 @@ fn apply_content(
             }),
             sticker.map(|p| postcard::to_stdvec(p).expect("serializar pack")),
             sticker.map(|p| p.id),
-            file.and_then(|f| (sticker.is_none() && f.is_gif()).then_some(1))
+            file.and_then(|f| (sticker.is_none() && f.is_gif()).then_some(1)),
+            poll,
+            thread
         ],
     )?;
     if tx.changes() > 0 {
@@ -3704,7 +5027,7 @@ mod tests {
         let mut a = peer();
         let other = peer();
         let log = a.store.ensure_dm(&a.id, &other.id, 1).unwrap();
-        let mut send = |a: &mut Peer, payload: Payload, ts: u64| {
+        let send = |a: &mut Peer, payload: Payload, ts: u64| {
             a.store.append(&a.sk, &a.pq, log, payload, ts).unwrap().0.id
         };
         send(&mut a, message("sin nada"), 10);

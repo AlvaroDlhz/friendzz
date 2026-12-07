@@ -13,9 +13,11 @@
     x,
     y,
     emojiOnly = false,
+    moderated = false,
     onreact,
     onmore,
     onreply,
+    onthread,
     oncopy,
     onedit,
     ondelete,
@@ -26,10 +28,14 @@
     y: number;
     /** Solo la fila de reacciones (botón de reaccionar). */
     emojiOnly?: boolean;
+    /** Modero este servidor y puedo quitar este mensaje, que no es mío. */
+    moderated?: boolean;
     onreact: (emoji: string) => void;
     /** Abrir la lista entera de emojis. */
     onmore: () => void;
     onreply: () => void;
+    /** Abrir la conversación del mensaje; ausente donde no las hay. */
+    onthread?: () => void;
     oncopy: () => void;
     onedit: () => void;
     ondelete: () => void;
@@ -129,17 +135,27 @@
   {#if !emojiOnly}
     <div class="items">
       <button role="menuitem" onclick={pick(onreply)}><Icon name="reply" size={16} /> {t('Responder')}</button>
+      {#if onthread}
+        <button role="menuitem" onclick={pick(onthread)}>
+          <Icon name="thread" size={16} />
+          {msg.thread ? t('Abrir conversación') : t('Iniciar conversación')}
+        </button>
+      {/if}
       {#if msg.text}
         <button role="menuitem" onclick={pick(oncopy)}>
           <Icon name="copy" size={16} /> {t('Copiar texto')}
         </button>
       {/if}
       {#if msg.mine}
-        {#if msg.text}
+        {#if msg.text && !msg.poll}
           <button role="menuitem" onclick={pick(onedit)}>
             <Icon name="pencil" size={16} /> {t('Editar')}
           </button>
         {/if}
+        <button role="menuitem" class="danger" onclick={pick(ondelete)}>
+          <Icon name="trash" size={16} /> {t('Eliminar')}
+        </button>
+      {:else if moderated}
         <button role="menuitem" class="danger" onclick={pick(ondelete)}>
           <Icon name="trash" size={16} /> {t('Eliminar')}
         </button>
