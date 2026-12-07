@@ -63,8 +63,8 @@ Para publicar, sube la versión en `Cargo.toml` (`[workspace.package]`) y
 crea la etiqueta:
 
 ```bash
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.3.1
+git push origin v0.3.1
 ```
 
 GitHub compila el instalador de Windows y la AppImage y el `.deb` de Linux y

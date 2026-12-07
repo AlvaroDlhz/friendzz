@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "friendzz"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "friendzz-core",
  "getrandom 0.4.3",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "friendzz-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -1679,7 +1679,7 @@ dependencies = [
 
 [[package]]
 name = "friendzz-video"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ffmpeg-sys-next",
  "thiserror 2.0.21",
