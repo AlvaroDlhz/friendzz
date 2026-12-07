@@ -490,6 +490,25 @@ pub struct MediaCounts {
     pub links: u32,
 }
 
+/// Una tarea de la lista de un canal.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskView {
+    pub id: String,
+    pub title: String,
+    pub note: String,
+    /// A quién le toca.
+    pub assignee: String,
+    pub assignee_name: String,
+    /// Me toca a mí.
+    pub mine: bool,
+    pub done: bool,
+    pub done_at: Option<u64>,
+    pub created: u64,
+    /// La conversación que cuelga de ella, si alguien ha escrito.
+    pub thread: Option<ThreadView>,
+}
+
 /// Un elemento del tablero de un canal.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -565,6 +584,31 @@ pub enum NodeEvent {
     Artifacts {
         chat: String,
         channel: String,
+    },
+    /// Cambió la lista de tareas de un canal, o la conversación de alguna.
+    Tasks {
+        chat: String,
+        channel: String,
+    },
+    /// Se quitó una tarea de algún canal de ese servidor.
+    TasksGone {
+        chat: String,
+    },
+    /// Me asignaron una tarea.
+    TaskAssigned {
+        chat: String,
+        channel: String,
+        task: String,
+        title: String,
+        by: String,
+    },
+    /// Alguien completó una tarea que le asigné.
+    TaskCompleted {
+        chat: String,
+        channel: String,
+        task: String,
+        title: String,
+        by: String,
     },
     /// Cambiaron elementos del tablero de un canal.
     Board {

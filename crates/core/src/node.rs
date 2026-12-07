@@ -23,7 +23,7 @@ use crate::{
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
-        ARTIFACT_BOARD, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
+        ARTIFACT_BOARD, ARTIFACT_TASKS, valid_task, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS, MAX_BOARD_LIVE_BYTES, MAX_CHANNELS, Payload, SignedEvent, SignedProfile, blob_hash,
         dm_log_id, epoch_id, hex, image_mime, now_ms, parse_status, pq_pin, status_name, unhex,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
@@ -43,7 +43,7 @@ use crate::{
     store::{Applied, Ingest, OwnProfile, Store},
     video::{self, Camera, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
-        ActivityView, AudioView, BoardItemView, GameView, GamesView, CamerasView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
+        ActivityView, AudioView, BoardItemView, TaskView, GameView, GamesView, CamerasView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
         MediaCounts,
         MemberView, MessageView, NodeEvent, PersonView, PlayerView, Security, ServerView, StickerPackView, VoiceCurrent,
         VoiceParticipant,
@@ -1426,6 +1426,10 @@ impl Node {
         };
         let root = parse_id(thread)?;
         let store = self.inner.store();
+        // De una tarea también cuelga una conversación.
+        if store.task_info(log, &root)?.map(|t| t.channel) == Some(*channel) {
+            return Ok(Some(root));
+        }
         if store.message_channel(log, &root)? != Some(*channel) {
             return Err(Error::NotFound);
         }
@@ -1463,6 +1467,11 @@ impl Node {
             self.inner.emit(NodeEvent::MessageUpdated {
                 chat: chat.to_string(),
                 message,
+            });
+        } else if let Some(task) = self.inner.store().task_info(&log, &root)? {
+            self.inner.emit(NodeEvent::Tasks {
+                chat: chat.to_string(),
+                channel: hex(&task.channel),
             });
         }
         Ok(())
@@ -1616,6 +1625,154 @@ impl Node {
                 kind: ARTIFACT_BOARD.to_string(),
             },
         )
+    }
+
+    // ── Tareas ──────────────────────────────────────────────────────────
+
+    /// Comprueba que el servidor es mío: solo su dueño lleva las tareas.
+    fn require_task_owner(&self, log: &Id32) -> Result<()> {
+        let info = self.inner.store().log_info(log)?.ok_or(Error::NotFound)?;
+        if !info.is_server || info.owner != Some(self.inner.me) {
+            return Err(Error::Invalid(
+                "solo quien creó el servidor lleva la lista de tareas",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Activa la lista de tareas en un canal de un servidor mío.
+    pub fn add_tasks(&self, chat: &str, channel: Option<&str>) -> Result<()> {
+        let log = parse_id(chat)?;
+        let channel = self.text_channel(&log, channel)?;
+        self.require_task_owner(&log)?;
+        if self
+            .inner
+            .store()
+            .artifacts(&log, &channel)?
+            .iter()
+            .any(|k| k == ARTIFACT_TASKS)
+        {
+            return Ok(());
+        }
+        self.inner.publish(
+            log,
+            Payload::ArtifactAdd {
+                channel,
+                kind: ARTIFACT_TASKS.to_string(),
+            },
+        )
+    }
+
+    /// Las tareas de un canal.
+    pub fn tasks(&self, chat: &str, channel: Option<&str>) -> Result<Vec<TaskView>> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().tasks(&log, &channel, &self.inner.me)
+    }
+
+    /// Crea una tarea para un miembro. Devuelve su identificador.
+    pub fn task_add(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        title: &str,
+        note: &str,
+        assignee: &str,
+    ) -> Result<String> {
+        let (log, assignee) = (parse_id(chat)?, parse_id(assignee)?);
+        let (title, note) = (title.trim().to_string(), note.trim().to_string());
+        if !valid_task(&title, &note) {
+            return Err(Error::Invalid(
+                "una tarea necesita un título de hasta 200 caracteres",
+            ));
+        }
+        let channel = self.text_channel(&log, channel)?;
+        self.require_task_owner(&log)?;
+        if !self.inner.store().is_member(&log, &assignee)? {
+            return Err(Error::Invalid("esa persona no está en el servidor"));
+        }
+        let id = self.inner.publish_id(
+            log,
+            Payload::TaskAdd {
+                channel,
+                title,
+                note,
+                assignee,
+            },
+        )?;
+        Ok(hex(&id))
+    }
+
+    /// Cambia el texto de una tarea y, si hace falta, a quién le toca.
+    pub fn task_edit(
+        &self,
+        chat: &str,
+        id: &str,
+        title: &str,
+        note: &str,
+        assignee: &str,
+    ) -> Result<()> {
+        let (log, target, assignee) = (parse_id(chat)?, parse_id(id)?, parse_id(assignee)?);
+        let (title, note) = (title.trim().to_string(), note.trim().to_string());
+        if !valid_task(&title, &note) {
+            return Err(Error::Invalid(
+                "una tarea necesita un título de hasta 200 caracteres",
+            ));
+        }
+        self.require_task_owner(&log)?;
+        let task = self
+            .inner
+            .store()
+            .task_info(&log, &target)?
+            .ok_or(Error::NotFound)?;
+        if task.assignee != assignee && !self.inner.store().is_member(&log, &assignee)? {
+            return Err(Error::Invalid("esa persona no está en el servidor"));
+        }
+        if task.title != title || task.note != note {
+            self.inner.publish(
+                log,
+                Payload::TaskEdit {
+                    target,
+                    title,
+                    note,
+                },
+            )?;
+        }
+        if task.assignee != assignee {
+            self.inner
+                .publish(log, Payload::TaskAssign { target, assignee })?;
+        }
+        Ok(())
+    }
+
+    /// Marca una tarea como hecha o por hacer: quien la tiene o quien la creó.
+    pub fn task_done(&self, chat: &str, id: &str, done: bool) -> Result<()> {
+        let (log, target) = (parse_id(chat)?, parse_id(id)?);
+        let me = self.inner.me;
+        {
+            let store = self.inner.store();
+            let task = store.task_info(&log, &target)?.ok_or(Error::NotFound)?;
+            if task.assignee != me && task.author != me {
+                return Err(Error::Invalid("esa tarea no es tuya"));
+            }
+            if store.silence(&log, &me, now_ms())?.0 {
+                return Err(Error::Invalid("te han silenciado en este servidor"));
+            }
+            if task.done == done {
+                return Ok(());
+            }
+        }
+        self.inner.publish(log, Payload::TaskDone { target, done })
+    }
+
+    /// Quita una tarea y su conversación.
+    pub fn task_delete(&self, chat: &str, id: &str) -> Result<()> {
+        let (log, target) = (parse_id(chat)?, parse_id(id)?);
+        self.require_task_owner(&log)?;
+        if self.inner.store().task_info(&log, &target)?.is_none() {
+            return Err(Error::NotFound);
+        }
+        self.inner.publish(log, Payload::TaskDelete { target })
     }
 
     /// Todo lo que hay en el tablero de un chat.
@@ -3638,12 +3795,75 @@ impl Inner {
                         message,
                     });
                 }
-                if let Some(root) = root
-                    && let Some(message) = store.message_view(log, root, &self.me)?
-                {
-                    self.emit(NodeEvent::MessageUpdated { chat, message });
+                if let Some(root) = root {
+                    if let Some(message) = store.message_view(log, root, &self.me)? {
+                        self.emit(NodeEvent::MessageUpdated { chat, message });
+                    } else if let Some(task) = store.task_info(log, root)? {
+                        self.emit(NodeEvent::Tasks {
+                            chat,
+                            channel: hex(&task.channel),
+                        });
+                    }
                 }
             }
+            Payload::TaskAdd { channel, .. } => {
+                // A quien le toca se le avisa, salvo que se la ponga a sí mismo.
+                if let Some(task) = store.task_info(log, id)?
+                    && task.assignee == self.me
+                    && task.author != self.me
+                {
+                    self.emit(NodeEvent::TaskAssigned {
+                        chat: chat.clone(),
+                        channel: hex(channel),
+                        task: hex(id),
+                        title: task.title,
+                        by: store.peer_name(&task.author)?,
+                    });
+                }
+                self.emit(NodeEvent::Tasks {
+                    chat,
+                    channel: hex(channel),
+                });
+            }
+            Payload::TaskEdit { target, .. }
+            | Payload::TaskAssign { target, .. }
+            | Payload::TaskDone { target, .. } => {
+                let Some(task) = store.task_info(log, target)? else {
+                    return Ok(());
+                };
+                let channel = hex(&task.channel);
+                match payload {
+                    Payload::TaskAssign { .. }
+                        if task.assignee == self.me && task.author != self.me =>
+                    {
+                        self.emit(NodeEvent::TaskAssigned {
+                            chat: chat.clone(),
+                            channel: channel.clone(),
+                            task: hex(target),
+                            title: task.title,
+                            by: store.peer_name(&task.author)?,
+                        });
+                    }
+                    // A quien la creó se le avisa cuando otro la completa.
+                    Payload::TaskDone { done: true, .. }
+                        if task.author == self.me
+                            && task.done
+                            && task.marked_by.is_some_and(|who| who != self.me) =>
+                    {
+                        self.emit(NodeEvent::TaskCompleted {
+                            chat: chat.clone(),
+                            channel: channel.clone(),
+                            task: hex(target),
+                            title: task.title,
+                            by: store.peer_name(&task.assignee)?,
+                        });
+                    }
+                    _ => {}
+                }
+                self.emit(NodeEvent::Tasks { chat, channel });
+            }
+            // La tarea ya no está: la interfaz vuelve a pedir la lista.
+            Payload::TaskDelete { .. } => self.emit(NodeEvent::TasksGone { chat }),
             Payload::Edit { target, .. }
             | Payload::React { target, .. }
             | Payload::Links { target, .. }

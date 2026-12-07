@@ -278,6 +278,22 @@ export interface ThreadInfo {
   /** Es cosa mía: el mensaje del que cuelga es mío o he escrito en ella. */
   involved: boolean;
 }
+/** Una tarea de la lista de un canal. */
+export interface Task {
+  id: string;
+  title: string;
+  note: string;
+  /** A quién le toca. */
+  assignee: string;
+  assigneeName: string;
+  /** Me toca a mí. */
+  mine: boolean;
+  done: boolean;
+  doneAt: number | null;
+  created: number;
+  /** La conversación que cuelga de ella, si alguien ha escrito. */
+  thread: ThreadInfo | null;
+}
 export interface Poll {
   options: PollOption[];
   /** Si se puede elegir más de una opción. */
@@ -382,6 +398,10 @@ export type NodeEvent =
   | { type: 'handleAssigned'; server: string; name: string; handle: string }
   | { type: 'outdated' }
   | { type: 'artifacts'; chat: string; channel: string }
+  | { type: 'tasks'; chat: string; channel: string }
+  | { type: 'tasksGone'; chat: string }
+  | { type: 'taskAssigned'; chat: string; channel: string; task: string; title: string; by: string }
+  | { type: 'taskCompleted'; chat: string; channel: string; task: string; title: string; by: string }
   | { type: 'board'; chat: string; channel: string; items: BoardEntry[] }
   | { type: 'boardLive'; chat: string; channel: string; peer: string; data: string }
   | { type: 'voice' }

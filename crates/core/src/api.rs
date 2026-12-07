@@ -98,6 +98,10 @@ struct Args {
     output: Option<String>,
     on: Option<bool>,
     bytes: Option<u64>,
+    /// Título y nota de una tarea, y a quién le toca.
+    title: Option<String>,
+    note: Option<String>,
+    member: Option<String>,
     device: Option<String>,
     before: Option<u64>,
     limit: Option<u32>,
@@ -425,6 +429,24 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         )?),
         "artifacts" => json!(node.artifacts(&need(a.chat)?, a.channel.as_deref())?),
         "addBoard" => json!(node.add_board(&need(a.chat)?, a.channel.as_deref())?),
+        "addTasks" => json!(node.add_tasks(&need(a.chat)?, a.channel.as_deref())?),
+        "tasks" => json!(node.tasks(&need(a.chat)?, a.channel.as_deref())?),
+        "taskAdd" => json!(node.task_add(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            &need(a.title)?,
+            a.note.as_deref().unwrap_or(""),
+            &need(a.member)?,
+        )?),
+        "taskEdit" => json!(node.task_edit(
+            &need(a.chat)?,
+            &need(a.id)?,
+            &need(a.title)?,
+            a.note.as_deref().unwrap_or(""),
+            &need(a.member)?,
+        )?),
+        "taskDone" => json!(node.task_done(&need(a.chat)?, &need(a.id)?, a.on.unwrap_or(true))?),
+        "taskDelete" => json!(node.task_delete(&need(a.chat)?, &need(a.id)?)?),
         "board" => json!(node.board(&need(a.chat)?, a.channel.as_deref())?),
         "boardPut" => json!(
             node.board_put(

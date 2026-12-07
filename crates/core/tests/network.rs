@@ -2142,6 +2142,104 @@ async fn conversaciones_dentro_de_un_mensaje() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn el_dueno_reparte_tareas() {
+    let dirs = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let c = start(&dirs[2], "Caro").await;
+    let (b_id, c_id) = (b.me().unwrap().id, c.me().unwrap().id);
+
+    let server = a.create_server("Empresa").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    for n in [&b, &c] {
+        let invite = a.create_invite(&server, None, None).await.unwrap();
+        n.join_server(&invite).await.unwrap();
+    }
+    eventually("entran los dos", || async {
+        b.servers().unwrap().len() == 1
+            && c.servers().unwrap().len() == 1
+            && a.members(&server).unwrap().len() == 3
+    })
+    .await;
+    let tasks = |n: &Node| n.tasks(&server, Some(&general)).unwrap();
+
+    // La lista la activa y la lleva el dueño.
+    assert!(b.add_tasks(&server, Some(&general)).is_err());
+    a.add_tasks(&server, Some(&general)).unwrap();
+    eventually("todos ven la lista", || async {
+        [&b, &c].iter().all(|n| {
+            n.artifacts(&server, Some(&general))
+                .unwrap()
+                .contains(&"tasks".to_string())
+        })
+    })
+    .await;
+    assert!(b.task_add(&server, Some(&general), "Colarme", "", &b_id).is_err());
+    let task = a
+        .task_add(&server, Some(&general), "Cerrar las cuentas", "Antes del viernes", &b_id)
+        .unwrap();
+    eventually("a Beto le llega su tarea", || async {
+        let (mine, theirs) = (tasks(&b), tasks(&c));
+        mine.len() == 1
+            && mine[0].mine
+            && !mine[0].done
+            && mine[0].assignee_name == "Beto"
+            && theirs.len() == 1
+            && !theirs[0].mine
+    })
+    .await;
+
+    // La marca quien la tiene; los demás no.
+    assert!(c.task_done(&server, &task, true).is_err());
+    b.task_done(&server, &task, true).unwrap();
+    eventually("Ana la ve hecha", || async { tasks(&a)[0].done }).await;
+
+    // De la tarea cuelga una conversación, que no sale en el canal.
+    b.send_message_with(&server, Some(&general), "¿las del trimestre?", None, Some(&task), &[])
+        .unwrap();
+    eventually("Ana ve la pregunta en la tarea", || async {
+        tasks(&a)[0]
+            .thread
+            .as_ref()
+            .is_some_and(|t| t.count == 1 && t.unread == 1 && t.involved)
+    })
+    .await;
+    assert_eq!(a.thread(&server, &task).unwrap()[0].text, "¿las del trimestre?");
+    assert!(a.messages(&server, Some(&general), None, 10).unwrap().is_empty());
+    assert_eq!(a.inbox().unwrap().iter().map(|i| i.unread).sum::<u32>(), 1);
+
+    // Al pasarla a otra persona vuelve a estar por hacer.
+    a.task_edit(&server, &task, "Cerrar las cuentas del trimestre", "", &c_id)
+        .unwrap();
+    eventually("ahora le toca a Caro", || async {
+        let (old, new) = (tasks(&b), tasks(&c));
+        !old[0].mine
+            && new[0].mine
+            && !new[0].done
+            && new[0].title == "Cerrar las cuentas del trimestre"
+            && new[0].note.is_empty()
+    })
+    .await;
+    assert!(b.task_done(&server, &task, true).is_err());
+    assert!(b.task_delete(&server, &task).is_err());
+
+    // Al quitarla se va con su conversación.
+    a.task_delete(&server, &task).unwrap();
+    eventually("ya no está", || async {
+        tasks(&b).is_empty() && tasks(&c).is_empty() && b.thread(&server, &task).unwrap().is_empty()
+    })
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn el_dueno_decide_el_tamano_maximo_de_los_archivos() {
     const MB: u64 = 1024 * 1024;
     let dirs = [

@@ -885,7 +885,7 @@ const messages: Messages = {
     'O teu computador guarda-o por inteiro e dá-o aos outros, para não depender de quem está ligado.',
   '¿Alojar {name} en este equipo?': 'Alojar {name} neste computador?',
   'Guardará todos los mensajes y archivos del servidor, también los que no se descargan solos.':
-    'Vai guardar todas as mensagens e ficheiros do servidor, incluindo os que não se descarregam sozinhos.',
+    'Vai guardar todas as mensagens e arquivos do servidor, incluindo os que não se baixam sozinhos.',
   'Los invitados de cualquier miembro entrarán por tu equipo, esté o no quien invitó.':
     'Os convidados de qualquer membro entram pelo teu computador, esteja ou não quem convidou.',
   'Al cerrar la ventana, friendzz seguirá en marcha en la bandeja del sistema.':
@@ -914,23 +914,71 @@ const messages: Messages = {
     'Aparecem os idiomas com dicionário instalado neste computador.',
   'Corrige en los idiomas que tengas puestos en tu sistema.':
     'Corrige nos idiomas que tiveres definidos no teu sistema.',
-  'Cualquier archivo, hasta {max}': 'Qualquer ficheiro, até {max}',
+  'Cualquier archivo, hasta {max}': 'Qualquer arquivo, até {max}',
   'Ese archivo ocupa {size}; aquí el máximo es {max}.':
-    'Esse ficheiro ocupa {size}; aqui o máximo é {max}.',
+    'Esse arquivo ocupa {size}; aqui o máximo é {max}.',
   'Uno o varios, hasta {max} cada uno. Podrás añadir un mensaje antes de enviar.':
-    'Um ou vários, até {max} cada. Poderás adicionar uma mensagem antes de enviar.',
-  'Tamaño máximo de cada archivo': 'Tamanho máximo de cada ficheiro',
+    'Um ou vários, até {max} cada. Você poderá adicionar uma mensagem antes de enviar.',
+  'Tamaño máximo de cada archivo': 'Tamanho máximo de cada arquivo',
   'Vale para lo que se envíe desde ahora; lo ya enviado se queda como está.':
     'Vale para o que for enviado a partir de agora; o que já foi enviado fica como está.',
   'Los archivos de este servidor ocupan {size} en este equipo.':
-    'Os ficheiros deste servidor ocupam {size} neste computador.',
+    'Os arquivos deste servidor ocupam {size} neste computador.',
   'Quien no tenga la última versión de friendzz no verá los archivos de más de 100 MB.':
-    'Quem não tiver a última versão do friendzz não verá os ficheiros com mais de 100 MB.',
-  'Se pueden enviar archivos de hasta {max}.': 'Podem enviar-se ficheiros até {max}.',
-  'Ahora se pueden enviar archivos de hasta {max}.': 'Agora podem enviar-se ficheiros até {max}.',
-  'el archivo supera los 2 GB': 'o ficheiro ultrapassa os 2 GB',
-  'el archivo supera el máximo de este servidor': 'o ficheiro ultrapassa o máximo deste servidor',
+    'Quem não tiver a última versão do friendzz não verá os arquivos com mais de 100 MB.',
+  'Se pueden enviar archivos de hasta {max}.': 'É possível enviar arquivos de até {max}.',
+  'Ahora se pueden enviar archivos de hasta {max}.': 'Agora é possível enviar arquivos de até {max}.',
+  'el archivo supera los 2 GB': 'o arquivo ultrapassa os 2 GB',
+  'el archivo supera el máximo de este servidor': 'o arquivo ultrapassa o máximo deste servidor',
   'ese tamaño máximo no vale': 'esse tamanho máximo não é válido',
+  'Tareas': 'Tarefas',
+  'Abrir la lista de tareas de este canal': 'Abrir a lista de tarefas deste canal',
+  'Reparte tareas entre los miembros': 'Distribua tarefas entre os membros',
+  'Tarea': 'Tarefa',
+  'Para {name}': 'Para {name}',
+  'Marcar «{title}» como pendiente': 'Marcar “{title}” como pendente',
+  'Marcar «{title}» como hecha': 'Marcar “{title}” como concluída',
+  'Solo puede marcarla quien la tiene asignada': 'Só quem recebeu a tarefa pode marcá-la',
+  'Conversación de «{title}»': 'Tópico de “{title}”',
+  'Conversar': 'Conversar',
+  'Cambiar': 'Alterar',
+  'Cambiar «{title}»': 'Alterar “{title}”',
+  'Quitar «{title}»': 'Remover “{title}”',
+  'Qué tareas ver': 'Quais tarefas mostrar',
+  'Todas': 'Todas',
+  'Las mías': 'As minhas',
+  'Nueva tarea': 'Nova tarefa',
+  'No tienes tareas': 'Você não tem tarefas',
+  'Cuando te asignen alguna, aparecerá aquí.':
+    'Quando atribuírem alguma a você, ela aparecerá aqui.',
+  'Aún no hay tareas': 'Ainda não há tarefas',
+  'Crea la primera y asígnasela a alguien del servidor.':
+    'Crie a primeira e atribua a alguém do servidor.',
+  'Las crea y las reparte quien lleva el servidor.':
+    'Quem administra o servidor cria e distribui as tarefas.',
+  'Por hacer': 'A fazer',
+  'Todo hecho. No queda nada por hacer.': 'Tudo feito. Não resta nada a fazer.',
+  'Hechas': 'Concluídas',
+  'Cambiar tarea': 'Alterar tarefa',
+  'Qué hay que hacer': 'O que precisa ser feito',
+  'Detalles (opcional)': 'Detalhes (opcional)',
+  'Para quién': 'Para quem',
+  'Elige a alguien': 'Escolha alguém',
+  '{name} (tú)': '{name} (você)',
+  'Crear tarea': 'Criar tarefa',
+  '¿Quitar esta tarea?': 'Remover esta tarefa?',
+  'Se quitará «{title}» para todos, con su conversación. No se puede deshacer.':
+    '“{title}” será removida para todos, junto com o tópico. Não dá para desfazer.',
+  'Quitar tarea': 'Remover tarefa',
+  '{n} respuestas': { one: '{n} resposta', other: '{n} respostas' },
+  '{name} te ha asignado una tarea: {title}': '{name} atribuiu uma tarefa a você: {title}',
+  '{name} ha completado «{title}»': '{name} concluiu “{title}”',
+  'solo quien creó el servidor lleva la lista de tareas':
+    'só quem criou o servidor cuida da lista de tarefas',
+  'una tarea necesita un título de hasta 200 caracteres':
+    'uma tarefa precisa de um título de até 200 caracteres',
+  'esa persona no está en el servidor': 'essa pessoa não está no servidor',
+  'esa tarea no es tuya': 'essa tarefa não é sua',
 };
 
 export default messages;

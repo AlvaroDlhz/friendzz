@@ -19,6 +19,10 @@ pub const DM_CHANNEL: ChannelId = [0; 16];
 pub type BoardItemId = [u8; 16];
 /// El tablero colaborativo, el único artefacto que hay por ahora.
 pub const ARTIFACT_BOARD: &str = "board";
+/// La lista de tareas de un canal de un servidor.
+pub const ARTIFACT_TASKS: &str = "tasks";
+pub const MAX_TASK_TITLE_CHARS: usize = 200;
+pub const MAX_TASK_NOTE_CHARS: usize = 2000;
 pub const MAX_ARTIFACT_KIND: usize = 32;
 /// Límites de un cambio en el tablero: elementos, tamaño de cada uno y total.
 pub const MAX_BOARD_ITEMS: usize = 256;
@@ -252,6 +256,28 @@ pub enum Payload {
     /// Lo más que puede ocupar cada archivo que se envíe al servidor desde
     /// ahora. Lo decide el dueño.
     ServerFileLimit { bytes: u64 },
+    /// Una tarea nueva en la lista de un canal, para `assignee`. Solo el
+    /// dueño del servidor. El identificador del evento es el de la tarea, y
+    /// de él cuelga su conversación, como de un mensaje.
+    TaskAdd {
+        channel: ChannelId,
+        title: String,
+        note: String,
+        assignee: Id32,
+    },
+    /// Cambia el texto de una tarea; quien la creó.
+    TaskEdit {
+        target: Id32,
+        title: String,
+        note: String,
+    },
+    /// Pasa una tarea a otra persona; quien la creó.
+    TaskAssign { target: Id32, assignee: Id32 },
+    /// Marca una tarea como hecha o por hacer: quien la tiene asignada o
+    /// quien la creó.
+    TaskDone { target: Id32, done: bool },
+    /// Quita una tarea y su conversación; quien la creó.
+    TaskDelete { target: Id32 },
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.
@@ -281,6 +307,11 @@ impl Payload {
                 | Payload::Handle { .. }
                 | Payload::Mentions { .. }
                 | Payload::Thread { .. }
+                | Payload::TaskAdd { .. }
+                | Payload::TaskEdit { .. }
+                | Payload::TaskAssign { .. }
+                | Payload::TaskDone { .. }
+                | Payload::TaskDelete { .. }
         )
     }
 
@@ -740,6 +771,16 @@ pub fn valid_artifact(kind: &str) -> bool {
     !kind.is_empty()
         && kind.len() <= MAX_ARTIFACT_KIND
         && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+}
+
+/// Un título en una línea y, si acaso, una nota.
+pub fn valid_task(title: &str, note: &str) -> bool {
+    !title.trim().is_empty()
+        && title.trim() == title
+        && title.chars().count() <= MAX_TASK_TITLE_CHARS
+        && !title.chars().any(|c| c.is_control())
+        && note.trim() == note
+        && note.chars().count() <= MAX_TASK_NOTE_CHARS
 }
 
 pub fn valid_board_put(items: &[(BoardItemId, String)]) -> bool {

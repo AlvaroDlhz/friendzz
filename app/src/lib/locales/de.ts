@@ -943,6 +943,54 @@ const messages: Messages = {
   'el archivo supera el máximo de este servidor':
     'die Datei überschreitet das Maximum dieses Servers',
   'ese tamaño máximo no vale': 'diese maximale Größe ist nicht gültig',
+  'Tareas': 'Aufgaben',
+  'Abrir la lista de tareas de este canal': 'Aufgabenliste dieses Kanals öffnen',
+  'Reparte tareas entre los miembros': 'Verteile Aufgaben an die Mitglieder',
+  'Tarea': 'Aufgabe',
+  'Para {name}': 'Für {name}',
+  'Marcar «{title}» como pendiente': '„{title}“ als offen markieren',
+  'Marcar «{title}» como hecha': '„{title}“ als erledigt markieren',
+  'Solo puede marcarla quien la tiene asignada': 'Nur wem sie zugewiesen ist, kann sie abhaken',
+  'Conversación de «{title}»': 'Thread zu „{title}“',
+  'Conversar': 'Besprechen',
+  'Cambiar': 'Ändern',
+  'Cambiar «{title}»': '„{title}“ ändern',
+  'Quitar «{title}»': '„{title}“ entfernen',
+  'Qué tareas ver': 'Welche Aufgaben angezeigt werden',
+  'Todas': 'Alle',
+  'Las mías': 'Meine',
+  'Nueva tarea': 'Neue Aufgabe',
+  'No tienes tareas': 'Du hast keine Aufgaben',
+  'Cuando te asignen alguna, aparecerá aquí.':
+    'Sobald dir eine zugewiesen wird, erscheint sie hier.',
+  'Aún no hay tareas': 'Noch keine Aufgaben',
+  'Crea la primera y asígnasela a alguien del servidor.':
+    'Erstelle die erste und weise sie jemandem auf dem Server zu.',
+  'Las crea y las reparte quien lleva el servidor.':
+    'Wer den Server leitet, erstellt und verteilt sie.',
+  'Por hacer': 'Zu erledigen',
+  'Todo hecho. No queda nada por hacer.': 'Alles erledigt. Es ist nichts mehr zu tun.',
+  'Hechas': 'Erledigt',
+  'Cambiar tarea': 'Aufgabe ändern',
+  'Qué hay que hacer': 'Was zu tun ist',
+  'Detalles (opcional)': 'Details (optional)',
+  'Para quién': 'Für wen',
+  'Elige a alguien': 'Wähle jemanden',
+  '{name} (tú)': '{name} (du)',
+  'Crear tarea': 'Aufgabe erstellen',
+  '¿Quitar esta tarea?': 'Diese Aufgabe entfernen?',
+  'Se quitará «{title}» para todos, con su conversación. No se puede deshacer.':
+    '„{title}“ wird für alle entfernt, samt Thread. Das lässt sich nicht rückgängig machen.',
+  'Quitar tarea': 'Aufgabe entfernen',
+  '{n} respuestas': { one: '{n} Antwort', other: '{n} Antworten' },
+  '{name} te ha asignado una tarea: {title}': '{name} hat dir eine Aufgabe zugewiesen: {title}',
+  '{name} ha completado «{title}»': '{name} hat „{title}“ erledigt',
+  'solo quien creó el servidor lleva la lista de tareas':
+    'nur wer den Server erstellt hat, verwaltet die Aufgabenliste',
+  'una tarea necesita un título de hasta 200 caracteres':
+    'eine Aufgabe braucht einen Titel mit höchstens 200 Zeichen',
+  'esa persona no está en el servidor': 'diese Person ist nicht auf dem Server',
+  'esa tarea no es tuya': 'diese Aufgabe gehört dir nicht',
 };
 
 export default messages;

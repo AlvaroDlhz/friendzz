@@ -940,6 +940,55 @@ const messages: Messages = {
   'el archivo supera los 2 GB': 'le fichier dépasse 2 Go',
   'el archivo supera el máximo de este servidor': 'le fichier dépasse le maximum de ce serveur',
   'ese tamaño máximo no vale': 'cette taille maximale n\'est pas valide',
+  'Tareas': 'Tâches',
+  'Abrir la lista de tareas de este canal': 'Ouvrir la liste de tâches de ce salon',
+  'Reparte tareas entre los miembros': 'Répartis des tâches entre les membres',
+  'Tarea': 'Tâche',
+  'Para {name}': 'Pour {name}',
+  'Marcar «{title}» como pendiente': 'Marquer « {title} » comme à faire',
+  'Marcar «{title}» como hecha': 'Marquer « {title} » comme faite',
+  'Solo puede marcarla quien la tiene asignada':
+    'Seule la personne à qui elle est attribuée peut la marquer',
+  'Conversación de «{title}»': 'Fil de « {title} »',
+  'Conversar': 'Discuter',
+  'Cambiar': 'Modifier',
+  'Cambiar «{title}»': 'Modifier « {title} »',
+  'Quitar «{title}»': 'Retirer « {title} »',
+  'Qué tareas ver': 'Quelles tâches afficher',
+  'Todas': 'Toutes',
+  'Las mías': 'Les miennes',
+  'Nueva tarea': 'Nouvelle tâche',
+  'No tienes tareas': 'Tu n\'as aucune tâche',
+  'Cuando te asignen alguna, aparecerá aquí.':
+    'Quand on t\'en attribuera une, elle apparaîtra ici.',
+  'Aún no hay tareas': 'Pas encore de tâches',
+  'Crea la primera y asígnasela a alguien del servidor.':
+    'Crée la première et attribue-la à quelqu\'un du serveur.',
+  'Las crea y las reparte quien lleva el servidor.':
+    'C\'est la personne qui gère le serveur qui les crée et les répartit.',
+  'Por hacer': 'À faire',
+  'Todo hecho. No queda nada por hacer.': 'Tout est fait. Il ne reste rien à faire.',
+  'Hechas': 'Faites',
+  'Cambiar tarea': 'Modifier la tâche',
+  'Qué hay que hacer': 'Ce qu\'il faut faire',
+  'Detalles (opcional)': 'Détails (facultatif)',
+  'Para quién': 'Pour qui',
+  'Elige a alguien': 'Choisis quelqu\'un',
+  '{name} (tú)': '{name} (toi)',
+  'Crear tarea': 'Créer la tâche',
+  '¿Quitar esta tarea?': 'Retirer cette tâche ?',
+  'Se quitará «{title}» para todos, con su conversación. No se puede deshacer.':
+    '« {title} » sera retirée pour tout le monde, avec son fil. C\'est irréversible.',
+  'Quitar tarea': 'Retirer la tâche',
+  '{n} respuestas': { one: '{n} réponse', other: '{n} réponses' },
+  '{name} te ha asignado una tarea: {title}': '{name} t\'a attribué une tâche : {title}',
+  '{name} ha completado «{title}»': '{name} a terminé « {title} »',
+  'solo quien creó el servidor lleva la lista de tareas':
+    'seule la personne qui a créé le serveur gère la liste de tâches',
+  'una tarea necesita un título de hasta 200 caracteres':
+    'une tâche a besoin d\'un titre de 200 caractères au plus',
+  'esa persona no está en el servidor': 'cette personne n\'est pas sur le serveur',
+  'esa tarea no es tuya': 'cette tâche n\'est pas à toi',
 };
 
 export default messages;

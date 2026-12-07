@@ -22,6 +22,7 @@ import {
   type OwnStatus,
   type Player,
   type Server,
+  type Task,
 } from './api';
 import type { MentionArg } from './mentions';
 
@@ -31,7 +32,7 @@ export type View =
   | { kind: 'server'; server: string; channel: string | null };
 
 /** Qué se ve en un chat: la conversación o uno de sus artefactos. */
-export type Tab = 'chat' | 'board' | 'media';
+export type Tab = 'chat' | 'board' | 'tasks' | 'media';
 export type MediaKind = 'image' | 'video' | 'file' | 'link';
 export interface MediaCounts {
   images: number;
@@ -110,7 +111,15 @@ class AppState {
   /** Sube cada vez que llega un mensaje al chat abierto. */
   arrivals = $state(0);
   /** La conversación abierta dentro de un mensaje del chat, si hay alguna. */
-  thread = $state<{ root: Message; messages: Message[]; loading: boolean } | null>(null);
+  thread = $state<{
+    root: Message;
+    messages: Message[];
+    loading: boolean;
+    /** Si cuelga de una tarea y no de un mensaje, cuál. */
+    task?: Task;
+  } | null>(null);
+  /** Las tareas del canal abierto, si tiene lista. */
+  tasks = $state<Task[]>([]);
   /** Sube cada vez que llega un mensaje a la conversación abierta. */
   threadArrivals = $state(0);
   /** Artefactos activados en el chat abierto. */
@@ -460,6 +469,7 @@ class AppState {
     this.hasOlder = false;
     this.messagesLoading = true;
     this.artifacts = [];
+    this.tasks = [];
     this.tab = 'chat';
     this.mediaCounts = { images: 0, videos: 0, files: 0, links: 0 };
     delete this.unread[key];
@@ -491,6 +501,7 @@ class AppState {
     // Cada chat recuerda en qué pestaña se dejó.
     const last = this.#lastTab[key];
     if (last && last !== 'chat' && artifacts.includes(last)) this.tab = last;
+    if (artifacts.includes('tasks')) await this.loadTasks();
   }
 
   get hasMedia(): boolean {
@@ -529,6 +540,8 @@ class AppState {
   }
 
   setTab(tab: Tab) {
+    // La conversación abierta es de la pestaña que se deja.
+    if (tab !== this.tab) this.thread = null;
     this.tab = tab;
     if (this.chatKey) this.#lastTab[this.chatKey] = tab;
   }
@@ -542,6 +555,81 @@ class AppState {
       await this.#loadArtifacts();
     }
     if (this.artifacts.includes('board')) this.setTab('board');
+  }
+
+  // ── Tareas ──────────────────────────────────────────────────────────
+
+  /** Abre la lista de tareas del canal, activándola antes si no lo estaba. */
+  async openTasks() {
+    const args = this.#chatArgs();
+    if (!args) return;
+    if (!this.artifacts.includes('tasks')) {
+      await call('addTasks', args);
+      await this.#loadArtifacts();
+    }
+    if (this.artifacts.includes('tasks')) this.setTab('tasks');
+  }
+
+  async loadTasks() {
+    const key = this.chatKey;
+    const args = this.#chatArgs();
+    if (!key || !args) return;
+    const tasks = await call<Task[]>('tasks', args);
+    if (this.chatKey !== key) return;
+    this.tasks = tasks;
+    // La conversación abierta sigue a su tarea, o se cierra con ella.
+    const open = this.thread;
+    if (open?.task) {
+      const fresh = tasks.find((k) => k.id === open.task!.id);
+      if (!fresh) this.thread = null;
+      else {
+        open.task = fresh;
+        open.root = taskRoot(fresh);
+        if (document.hasFocus()) this.#markThreadRead();
+      }
+    }
+  }
+
+  async addTask(title: string, note: string, member: string) {
+    const args = this.#chatArgs();
+    if (!args) return;
+    await call('taskAdd', { ...args, title, note, member });
+  }
+
+  async editTask(id: string, title: string, note: string, member: string) {
+    if (!this.chatId) return;
+    await call('taskEdit', { chat: this.chatId, id, title, note, member });
+  }
+
+  async setTaskDone(id: string, on: boolean) {
+    if (!this.chatId) return;
+    await call('taskDone', { chat: this.chatId, id, on });
+  }
+
+  async deleteTask(id: string) {
+    if (!this.chatId) return;
+    await call('taskDelete', { chat: this.chatId, id });
+  }
+
+  /** Abre la conversación que cuelga de una tarea del canal abierto. */
+  async openTaskThread(task: Task) {
+    const chat = this.chatId;
+    if (!chat) return;
+    if (this.tab !== 'tasks') this.setTab('tasks');
+    if (this.thread?.task?.id === task.id) return;
+    this.thread = { root: taskRoot(task), messages: [], loading: true, task };
+    try {
+      const messages = await call<Message[]>('thread', { chat, id: task.id });
+      if (this.thread?.task?.id !== task.id) return;
+      this.thread.messages = messages;
+      this.threadArrivals++;
+      this.#markThreadRead();
+    } catch (e) {
+      if (this.thread?.task?.id === task.id) this.thread = null;
+      throw e;
+    } finally {
+      if (this.thread?.task?.id === task.id) this.thread.loading = false;
+    }
   }
 
   /** Si un aviso del nodo es del chat y canal abiertos. */
@@ -622,7 +710,12 @@ class AppState {
     const root =
       this.messages.find((m) => m.id === id) ??
       (await call<Message | null>('message', { chat, id }));
-    if (root && this.chatId === chat) await this.openThread(root);
+    if (this.chatId !== chat) return;
+    if (root) return this.openThread(root);
+    // No es de un mensaje: será la de una tarea.
+    if (!this.tasks.some((k) => k.id === id)) await this.loadTasks();
+    const task = this.tasks.find((k) => k.id === id);
+    if (task) await this.openTaskThread(task);
   }
 
   closeThread() {
@@ -920,6 +1013,26 @@ class AppState {
           this.#loadArtifacts().catch((e) => this.notify(message(e), 'error'));
         }
         break;
+      case 'tasks':
+        if (this.#isOpen(event.chat, event.channel)) {
+          this.loadTasks().catch((e) => this.notify(message(e), 'error'));
+        }
+        break;
+      case 'tasksGone':
+        if (event.chat === this.chatId && this.artifacts.includes('tasks')) {
+          this.loadTasks().catch((e) => this.notify(message(e), 'error'));
+        }
+        break;
+      case 'taskAssigned':
+        this.notify(
+          t('{name} te ha asignado una tarea: {title}', { name: event.by, title: event.title }),
+        );
+        break;
+      case 'taskCompleted':
+        this.notify(
+          t('{name} ha completado «{title}»', { name: event.by, title: event.title }),
+        );
+        break;
       case 'board':
         if (this.#isOpen(event.chat, event.channel)) {
           this.boardListener?.({ type: 'items', items: event.items });
@@ -988,6 +1101,29 @@ class AppState {
     this.messages.splice(i, 0, msg);
     this.arrivals++;
   }
+}
+
+/** Una tarea hecha pasar por el mensaje del que cuelga su conversación. */
+function taskRoot(task: Task): Message {
+  return {
+    id: task.id,
+    author: task.assignee,
+    authorName: task.assigneeName,
+    ts: task.created,
+    text: task.title,
+    mine: false,
+    edited: false,
+    replyTo: null,
+    reactions: [],
+    file: null,
+    sticker: null,
+    links: [],
+    poll: null,
+    mentions: [],
+    mentionsMe: false,
+    threadRoot: null,
+    thread: task.thread,
+  };
 }
 
 /** El texto de un error, en el idioma elegido. */

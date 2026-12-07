@@ -20,7 +20,7 @@ use crate::{
         hex, open_payload, pq_sign_event, seal_payload, server_log_id, status_name, valid_artifact,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
         valid_poll_vote, valid_text, MAX_CHANNELS, handle_from_name, handle_suffix, valid_handle,
-        valid_mentions,
+        valid_mentions, valid_task,
     },
     files::{
         DEFAULT_FILE_LIMIT, FILE_LIMITS, FileRef, FileStore, PackRef, thumb_mime, valid_sticker,
@@ -28,7 +28,7 @@ use crate::{
     links::{self, LinkPreview},
     proto::LogClock,
     views::{
-        BoardItemView, ChannelView, ContactView, FileView, InboxView, LinkItem, LinkView,
+        BoardItemView, TaskView, ChannelView, ContactView, FileView, InboxView, LinkItem, LinkView,
         MediaCounts, PreviewView,
         BanView, GifView, MemberView, MessageView, PollOptionView, PollView, ReactionView, ReplyView,
         ServerView, StickerPackView,
@@ -294,6 +294,32 @@ CREATE TABLE IF NOT EXISTS pending(
     log BLOB NOT NULL,
     epoch BLOB
 );
+-- Tareas de la lista de cada canal. `edited` y `assigned` son la hora del
+-- último cambio de texto y de persona, para que quede el más reciente.
+CREATE TABLE IF NOT EXISTS tasks(
+    id BLOB PRIMARY KEY,
+    log BLOB NOT NULL,
+    channel BLOB NOT NULL,
+    author BLOB NOT NULL,
+    assignee BLOB NOT NULL,
+    title TEXT NOT NULL,
+    note TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    edited INTEGER NOT NULL,
+    assigned INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS tasks_place ON tasks(log, channel, ts);
+-- Lo último que dijo cada uno de si una tarea está hecha. Se guarda aunque
+-- la tarea aún no haya llegado; solo cuenta lo que diga quien la tiene
+-- asignada o quien la creó.
+CREATE TABLE IF NOT EXISTS task_marks(
+    log BLOB NOT NULL,
+    task BLOB NOT NULL,
+    author BLOB NOT NULL,
+    done INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    PRIMARY KEY(task, author)
+) WITHOUT ROWID;
 -- Artefactos activados en cada canal (el tablero, por ahora).
 CREATE TABLE IF NOT EXISTS artifacts(
     log BLOB NOT NULL,
@@ -414,6 +440,18 @@ impl HandleInfo {
             self.handle.clone()
         }
     }
+}
+
+/// Una tarea, para decidir qué se puede hacer con ella.
+pub struct TaskInfo {
+    pub channel: ChannelId,
+    pub author: Id32,
+    pub assignee: Id32,
+    pub title: String,
+    pub note: String,
+    pub done: bool,
+    /// Quién dijo lo último de si está hecha.
+    pub marked_by: Option<Id32>,
 }
 
 /// Resultado de aplicar un evento de mensajería.
@@ -2455,6 +2493,8 @@ impl Store {
                    AND (m.thread IS NULL
                         OR EXISTS(SELECT 1 FROM messages t WHERE t.author = ?1
                                   AND (t.id = m.thread OR t.thread = m.thread))
+                        OR EXISTS(SELECT 1 FROM tasks k WHERE k.id = m.thread
+                                  AND (k.author = ?1 OR k.assignee = ?1))
                         OR EXISTS(SELECT 1 FROM mentions x WHERE x.message = m.id
                                   AND (x.who = ?1 OR x.who = X'')))
                    AND (l.kind = ?2 OR (m.ts > l.created AND EXISTS(
@@ -3117,6 +3157,111 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Las tareas de la lista de un canal, por orden de creación.
+    pub fn tasks(&self, log: &Id32, channel: &ChannelId, me: &Id32) -> Result<Vec<TaskView>> {
+        let rows: Vec<(Id32, String, String, Id32, Id32, Option<String>, i64)> = {
+            let mut q = self.db.prepare(
+                "SELECT k.id, k.title, k.note, k.author, k.assignee,
+                        (SELECT name FROM peers WHERE id = k.assignee), k.ts
+                 FROM tasks k WHERE k.log = ?1 AND k.channel = ?2 ORDER BY k.ts, k.id",
+            )?;
+            q.query_map(params![log, channel], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let mut out = Vec::new();
+        for (id, title, note, author, assignee, name, ts) in rows {
+            let mark = self.task_mark(&id, &author, &assignee)?;
+            out.push(TaskView {
+                thread: self.thread_view(log, channel, &id, me)?,
+                id: hex(&id),
+                title,
+                note,
+                assignee_name: name.unwrap_or_else(|| fallback_name(&assignee)),
+                mine: &assignee == me,
+                assignee: hex(&assignee),
+                done: mark.is_some_and(|(_, done, _)| done),
+                done_at: mark.filter(|(_, done, _)| *done).map(|(_, _, at)| at),
+                created: ts as u64,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Lo último que se dijo de si una tarea está hecha, entre quien la
+    /// creó y quien la tiene asignada: quién, qué y cuándo.
+    fn task_mark(
+        &self,
+        task: &Id32,
+        author: &Id32,
+        assignee: &Id32,
+    ) -> Result<Option<(Id32, bool, u64)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT author, done, ts FROM task_marks
+                 WHERE task = ?1 AND author IN (?2, ?3) ORDER BY ts DESC, author DESC LIMIT 1",
+                params![task, author, assignee],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)),
+            )
+            .optional()?)
+    }
+
+    /// Lo que hace falta saber de una tarea para actuar sobre ella.
+    pub fn task_info(&self, log: &Id32, id: &Id32) -> Result<Option<TaskInfo>> {
+        let found = self
+            .db
+            .query_row(
+                "SELECT channel, author, assignee, title, note FROM tasks
+                 WHERE log = ?1 AND id = ?2",
+                params![log, id],
+                |r| {
+                    Ok((
+                        r.get::<_, ChannelId>(0)?,
+                        r.get::<_, Id32>(1)?,
+                        r.get::<_, Id32>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((channel, author, assignee, title, note)) = found else {
+            return Ok(None);
+        };
+        let mark = self.task_mark(id, &author, &assignee)?;
+        Ok(Some(TaskInfo {
+            channel,
+            author,
+            assignee,
+            title,
+            note,
+            done: mark.is_some_and(|(_, done, _)| done),
+            marked_by: mark.map(|(who, _, _)| who),
+        }))
+    }
+
+    /// Cómo se llama alguien aquí.
+    pub fn peer_name(&self, id: &Id32) -> Result<String> {
+        let name: Option<String> = self
+            .db
+            .query_row("SELECT name FROM peers WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        Ok(name.unwrap_or_else(|| fallback_name(id)))
+    }
+
     /// Elementos del tablero de un canal. Con `only`, esos en concreto,
     /// incluidos los eliminados; sin él, todos los que siguen puestos.
     pub fn board(
@@ -3172,6 +3317,8 @@ impl Store {
                         (SELECT n FROM thread_reads r WHERE r.log = ?1 AND r.root = ?3), 0)), 0),
                     COALESCE(SUM(m.author = ?4), 0)
                         + EXISTS(SELECT 1 FROM messages o WHERE o.id = ?3 AND o.author = ?4)
+                        + EXISTS(SELECT 1 FROM tasks k WHERE k.id = ?3
+                                 AND (k.author = ?4 OR k.assignee = ?4))
              FROM messages m JOIN events e ON e.id = m.id
              WHERE m.thread = ?3 AND m.log = ?1 AND m.channel = ?2",
         )?;
@@ -3190,7 +3337,9 @@ impl Store {
     pub fn thread_messages(&self, log: &Id32, root: &Id32, me: &Id32) -> Result<Vec<MessageView>> {
         let mut q = self.db.prepare(&format!(
             "{MESSAGE_SELECT} WHERE m.log = ?1 AND m.thread = ?2
-             AND m.channel = (SELECT channel FROM messages WHERE id = ?2 AND thread IS NULL)
+             AND m.channel = COALESCE(
+                 (SELECT channel FROM messages WHERE id = ?2 AND thread IS NULL),
+                 (SELECT channel FROM tasks WHERE id = ?2))
              ORDER BY m.ts, m.id"
         ))?;
         let rows = q.query_map(params![log, root], message_row)?;
@@ -4318,6 +4467,8 @@ fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
         "handles",
         "handle_fixes",
         "file_limits",
+        "tasks",
+        "task_marks",
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), params![log])?;
     }
@@ -4696,6 +4847,82 @@ fn apply_content(
             let mut n = 0;
             for id in ids {
                 n += board_set(tx, log, channel, id, None, ts, author)?;
+            }
+            return Ok(done(n));
+        }
+        Payload::TaskAdd {
+            channel,
+            title,
+            note,
+            assignee,
+        } => {
+            // Las listas de tareas son de los servidores, y las lleva su dueño.
+            if !is_server || !valid_task(title, note) {
+                return Ok(Outcome::Ignored);
+            }
+            if let Some(early) = board_channel(tx, log, channel, is_server)? {
+                return Ok(early);
+            }
+            let owner: Option<Id32> = tx
+                .query_row("SELECT owner FROM logs WHERE id = ?1", params![log], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .flatten();
+            if owner.as_ref() != Some(author) {
+                return Ok(Outcome::Ignored);
+            }
+            let n = tx.execute(
+                "INSERT OR IGNORE INTO tasks(id, log, channel, author, assignee, title, note, ts, edited, assigned)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8)",
+                params![id, log, channel, author, assignee, title, note, ts as i64],
+            )?;
+            return Ok(done(n));
+        }
+        Payload::TaskEdit {
+            target,
+            title,
+            note,
+        } => {
+            if !valid_task(title, note) {
+                return Ok(Outcome::Ignored);
+            }
+            let n = tx.execute(
+                "UPDATE tasks SET title = ?1, note = ?2, edited = ?3
+                 WHERE id = ?4 AND log = ?5 AND author = ?6 AND edited <= ?3",
+                params![title, note, ts as i64, target, log, author],
+            )?;
+            return Ok(done(n));
+        }
+        Payload::TaskAssign { target, assignee } => {
+            let n = tx.execute(
+                "UPDATE tasks SET assignee = ?1, assigned = ?2
+                 WHERE id = ?3 AND log = ?4 AND author = ?5 AND assigned <= ?2",
+                params![assignee, ts as i64, target, log, author],
+            )?;
+            return Ok(done(n));
+        }
+        Payload::TaskDone { target, done: on } => {
+            if !is_server {
+                return Ok(Outcome::Ignored);
+            }
+            let n = tx.execute(
+                "INSERT INTO task_marks(log, task, author, done, ts) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(task, author) DO UPDATE SET done = excluded.done, ts = excluded.ts
+                 WHERE excluded.ts >= task_marks.ts",
+                params![log, target, author, on, ts as i64],
+            )?;
+            return Ok(done(n));
+        }
+        Payload::TaskDelete { target } => {
+            let n = tx.execute(
+                "DELETE FROM tasks WHERE id = ?1 AND log = ?2 AND author = ?3",
+                params![target, log, author],
+            )?;
+            if n > 0 {
+                // Con la tarea se va su conversación.
+                drop_message(tx, target)?;
+                tx.execute("DELETE FROM task_marks WHERE task = ?1", params![target])?;
             }
             return Ok(done(n));
         }

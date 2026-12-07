@@ -21,6 +21,7 @@
   import Sticker from './Sticker.svelte';
   import Poll from './Poll.svelte';
   import PollDialog from './PollDialog.svelte';
+  import Tasks from './Tasks.svelte';
   import StickerCard from './StickerCard.svelte';
   import Avatar from './Avatar.svelte';
   import Board from './Board.svelte';
@@ -103,7 +104,10 @@
   /** Pestañas del chat: la conversación y un artefacto por cada uno activado. */
   const TAB_NAMES: Record<string, { label: () => string; icon: string }> = {
     board: { label: () => t('Tablero'), icon: 'board' },
+    tasks: { label: () => t('Tareas'), icon: 'tasks' },
   };
+  /** Tareas mías sin hacer en este canal. */
+  const myTasks = $derived(app.tasks.filter((k) => k.mine && !k.done).length);
   const tabs = $derived(app.artifacts.filter((kind) => kind in TAB_NAMES) as Tab[]);
   const ARTIFACTS = $derived<ComposerOption[]>([
     {
@@ -114,10 +118,24 @@
         ? t('Abrir el tablero de este chat')
         : t('Un lienzo infinito para dibujar entre todos'),
     },
+    // Las tareas son de los servidores, y la lista la abre su dueño.
+    ...(app.server && (app.server.isOwner || app.artifacts.includes('tasks'))
+      ? [
+          {
+            id: 'tasks',
+            icon: 'tasks',
+            label: t('Tareas'),
+            hint: app.artifacts.includes('tasks')
+              ? t('Abrir la lista de tareas de este canal')
+              : t('Reparte tareas entre los miembros'),
+          },
+        ]
+      : []),
   ]);
 
   function openArtifact(kind: string) {
     if (kind === 'board') app.openBoard().catch((e) => app.notify(errorText(e), 'error'));
+    if (kind === 'tasks') app.openTasks().catch((e) => app.notify(errorText(e), 'error'));
   }
 
   // Al volver a la conversación se retoma por donde iba.
@@ -134,6 +152,7 @@
   let picking = $state<{ x: number; y: number } | null>(null);
   /** Ancho de la zona de mensajes: sin sitio, la conversación la ocupa entera. */
   let wrapWidth = $state(0);
+  let tasksWidth = $state(0);
   /** Panel de emojis para reaccionar a un mensaje. */
   let reacting = $state<{ msg: Message; x: number; y: number } | null>(null);
   /** Mensaje resaltado un momento tras saltar a él desde una cita. */
@@ -459,7 +478,7 @@
   /** Añade archivos a los que ya están preparados para enviar. */
   async function attach(list: Iterable<File> | null | undefined) {
     const incoming = Array.from(list ?? []);
-    if (incoming.length === 0 || upload || staging || app.tab !== 'chat') return;
+    if (incoming.length === 0 || upload || staging || (!thread && app.tab !== 'chat')) return;
     if (editing) {
       app.notify(t('Termina de editar antes de adjuntar un archivo.'), 'error');
       return;
@@ -800,6 +819,23 @@
         <Icon name="x" size={18} />
       </button>
     </header>
+    {#if app.thread?.task}
+      {@const task = app.thread.task}
+      <div class="root">
+        <span class="root-task" class:done={task.done}>
+          <Icon name={task.done ? 'check' : 'tasks'} size={16} />
+        </span>
+        <div class="root-body">
+          <span class="root-who">
+            <strong>{t('Tarea')}</strong>
+            <span>
+              {task.mine ? t('Para ti') : t('Para {name}', { name: task.assigneeName })}
+            </span>
+          </span>
+          <p class="root-text">{task.title}</p>
+        </div>
+      </div>
+    {:else}
     <div class="root">
       <Avatar id={root.author} name={root.authorName} size={28} />
       <div class="root-body">
@@ -812,6 +848,7 @@
         </p>
       </div>
     </div>
+    {/if}
   {:else}
   <header>
     {#if app.view.kind === 'dm' && app.contact}
@@ -841,6 +878,7 @@
           <button role="tab" aria-selected={app.tab === kind} onclick={() => app.setTab(kind)}>
             <Icon name={TAB_NAMES[kind].icon} size={16} />
             {TAB_NAMES[kind].label()}
+            {#if kind === 'tasks' && myTasks > 0}<span class="tab-count">{myTasks}</span>{/if}
           </button>
         {/each}
         {#if app.hasMedia}
@@ -924,6 +962,21 @@
     {#key app.chatKey}
       <Board />
     {/key}
+  {:else if app.tab === 'tasks'}
+    <div
+      class="scroll-wrap"
+      class:narrow={tasksWidth > 0 && tasksWidth <= 560}
+      bind:clientWidth={tasksWidth}
+    >
+      {#key app.chatKey}
+        <Tasks />
+      {/key}
+      {#if app.thread?.task}
+        <aside class="thread-panel" aria-label={t('Conversación')}>
+          <Self thread />
+        </aside>
+      {/if}
+    </div>
   {/if}
   {#if !thread && app.tab === 'media'}
     {#key app.chatKey}
@@ -1123,7 +1176,7 @@
       </div>
     {/if}
   </div>
-  {#if !thread && app.thread}
+  {#if !thread && app.thread && !app.thread.task}
     <aside class="thread-panel" aria-label={t('Conversación')}>
       <Self thread />
     </aside>
@@ -1698,6 +1751,31 @@
     padding: var(--s-3);
     border-bottom: 1px solid var(--n-3);
     background: var(--n-2);
+  }
+  .root-task {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--n-3);
+    color: var(--n-7);
+  }
+  .root-task.done {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .tab-count {
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
   }
   .root-body {
     min-width: 0;
