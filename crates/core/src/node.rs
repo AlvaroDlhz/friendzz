@@ -23,7 +23,7 @@ use crate::{
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
-        ARTIFACT_BOARD, ARTIFACT_TASKS, valid_task, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
+        ARTIFACT_BOARD, ARTIFACT_CALENDAR, ARTIFACT_TASKS, seal_private, valid_calendar, valid_task, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS, MAX_BOARD_LIVE_BYTES, MAX_CHANNELS, Payload, SignedEvent, SignedProfile, blob_hash,
         dm_log_id, epoch_id, hex, image_mime, now_ms, parse_status, pq_pin, status_name, unhex,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
@@ -40,10 +40,10 @@ use crate::{
         ACTIVITY_VERSION, ALPN, BATCH_BYTES, Msg, PROTO_VERSION, VIDEO_VERSION, handshake, read_msg,
         write_msg,
     },
-    store::{Applied, Ingest, OwnProfile, Store},
+    store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, Ingest, OwnProfile, Store},
     video::{self, Camera, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
-        ActivityView, AudioView, BoardItemView, TaskView, GameView, GamesView, CamerasView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
+        ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, GameView, GamesView, CamerasView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
         MediaCounts,
         MemberView, MessageView, NodeEvent, PersonView, PlayerView, Security, ServerView, StickerPackView, VoiceCurrent,
         VoiceParticipant,
@@ -412,9 +412,9 @@ impl Node {
     pub fn security(&self) -> Result<Security> {
         // El almacén se toma una sola vez: pedirlo dos veces en la misma
         // expresión deja el hilo esperándose a sí mismo.
-        let (relay_only, no_previews) = {
+        let (relay_only, no_previews, auto_images) = {
             let store = self.inner.store();
-            (store.flag(RELAY_ONLY)?, store.flag(NO_LINK_PREVIEWS)?)
+            (store.flag(RELAY_ONLY)?, store.flag(NO_LINK_PREVIEWS)?, store.auto_images()?)
         };
         Ok(Security {
             key_store: match self.inner.key_store {
@@ -424,6 +424,7 @@ impl Node {
             },
             relay_only,
             link_previews: !no_previews,
+            auto_images,
             relay_only_active: self.inner.relay_only,
             public_network: self.inner.network == Network::Public,
         })
@@ -432,6 +433,30 @@ impl Node {
     /// Hay algo que esta versión no entiende: conviene actualizar.
     pub fn outdated(&self) -> bool {
         self.inner.outdated.load(Ordering::Relaxed)
+    }
+
+    /// Elige de quién se descargan solas las imágenes: `all`, `contacts` o
+    /// `none`. Si ahora se aceptan de más gente, se piden las que faltaban.
+    pub fn set_auto_images(&self, mode: &str) -> Result<()> {
+        if !AUTO_IMAGES_MODES.contains(&mode) {
+            return Err(Error::Invalid("ese ajuste no vale"));
+        }
+        let me = self.inner.me;
+        let wanted: Vec<Id32> = {
+            let store = self.inner.store();
+            store.set_setting(AUTO_IMAGES, Some(mode))?;
+            let mut all = Vec::new();
+            for log in store.live_logs()? {
+                let hosted = store.host_of(&log)? == Some(me);
+                all.extend(store.wanted_files(&log, hosted, &me, now_ms())?);
+            }
+            all
+        };
+        for id in wanted {
+            self.inner.start_download(&id, None)?;
+        }
+        self.inner.emit(NodeEvent::Changed);
+        Ok(())
     }
 
     /// Guarda el ajuste; se aplica en el siguiente arranque.
@@ -1128,7 +1153,7 @@ impl Node {
         )?;
         if on {
             // Lo que falte de sus archivos se pide a quien esté conectado.
-            let wanted = self.inner.store().wanted_files(&log, true)?;
+            let wanted = self.inner.store().wanted_files(&log, true, &me, now_ms())?;
             for id in wanted {
                 self.inner.start_download(&id, None)?;
             }
@@ -1157,6 +1182,25 @@ impl Node {
             }
         }
         self.inner.publish(log, Payload::ServerFileLimit { bytes })?;
+        self.inner.emit(NodeEvent::Changed);
+        Ok(())
+    }
+
+    /// Deja enviar archivos a cualquier miembro de un servidor mío, o solo a
+    /// mí y a los administradores. Lo ya enviado se queda como está.
+    pub fn set_server_files_open(&self, server: &str, open: bool) -> Result<()> {
+        let log = parse_id(server)?;
+        {
+            let store = self.inner.store();
+            let info = store.log_info(&log)?.ok_or(Error::NotFound)?;
+            if !info.is_server || info.owner != Some(self.inner.me) {
+                return Err(Error::Forbidden);
+            }
+            if store.files_open(&log, now_ms())? == open {
+                return Ok(());
+            }
+        }
+        self.inner.publish(log, Payload::ServerFilePolicy { open })?;
         self.inner.emit(NodeEvent::Changed);
         Ok(())
     }
@@ -1625,6 +1669,173 @@ impl Node {
                 kind: ARTIFACT_BOARD.to_string(),
             },
         )
+    }
+
+    // ── Calendario ──────────────────────────────────────────────────────
+
+    /// Comprueba que el servidor es mío: solo su dueño lleva el calendario.
+    fn require_calendar_owner(&self, log: &Id32) -> Result<()> {
+        let info = self.inner.store().log_info(log)?.ok_or(Error::NotFound)?;
+        if !info.is_server || info.owner != Some(self.inner.me) {
+            return Err(Error::Invalid("solo quien creó el servidor lleva el calendario"));
+        }
+        Ok(())
+    }
+
+    /// Activa el calendario en un canal de un servidor mío.
+    pub fn add_calendar(&self, chat: &str, channel: Option<&str>) -> Result<()> {
+        let log = parse_id(chat)?;
+        let channel = self.text_channel(&log, channel)?;
+        self.require_calendar_owner(&log)?;
+        if self
+            .inner
+            .store()
+            .artifacts(&log, &channel)?
+            .iter()
+            .any(|k| k == ARTIFACT_CALENDAR)
+        {
+            return Ok(());
+        }
+        self.inner.publish(
+            log,
+            Payload::ArtifactAdd {
+                channel,
+                kind: ARTIFACT_CALENDAR.to_string(),
+            },
+        )
+    }
+
+    /// Los eventos del calendario de un canal que puedo ver.
+    pub fn calendar(&self, chat: &str, channel: Option<&str>) -> Result<Vec<CalendarEventView>> {
+        let log = parse_id(chat)?;
+        let channel = self.resolve_channel(&log, channel)?;
+        self.inner.store().calendar(&log, &channel)
+    }
+
+    /// Crea un evento del calendario o, con `id`, lo cambia. Con `audience`
+    /// solo lo ven esas personas: va cifrado con una clave que solo se les
+    /// entrega a ellas. Devuelve el identificador con el que queda.
+    #[allow(clippy::too_many_arguments)]
+    pub fn calendar_put(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        id: Option<&str>,
+        title: &str,
+        note: &str,
+        start: u64,
+        end: u64,
+        all_day: bool,
+        color: u8,
+        audience: &[String],
+    ) -> Result<String> {
+        let log = parse_id(chat)?;
+        let me = self.inner.me;
+        let (title, note) = (title.trim().to_string(), note.trim().to_string());
+        let mut audience: Vec<Id32> = audience
+            .iter()
+            .map(|id| parse_id(id))
+            .collect::<Result<_>>()?;
+        // Quien lo crea lo ve siempre: no hace falta que se elija.
+        audience.retain(|id| *id != me);
+        audience.sort();
+        audience.dedup();
+        if !valid_calendar(&title, &note, start, end, color, &audience) {
+            return Err(Error::Invalid(
+                "un evento necesita un título de hasta 120 caracteres y no puede acabar antes de empezar",
+            ));
+        }
+        self.require_calendar_owner(&log)?;
+        let old = match id {
+            Some(id) => Some(
+                self.inner
+                    .store()
+                    .calendar_event(&log, &parse_id(id)?)?
+                    .ok_or(Error::NotFound)?,
+            ),
+            None => None,
+        };
+        let channel = match &old {
+            Some(old) => old.channel,
+            None => self.text_channel(&log, channel)?,
+        };
+        {
+            let store = self.inner.store();
+            for member in &audience {
+                if !store.is_member(&log, member)? {
+                    return Err(Error::Invalid("esa persona no está en el servidor"));
+                }
+            }
+        }
+        // Si lo ven los mismos que antes, es el mismo evento con la misma
+        // clave. Si cambia quién lo ve, el de antes se quita y se crea otro
+        // con una clave nueva: así quien deja de verlo lo pierde, y no puede
+        // leer lo que venga después.
+        let same = old.as_ref().is_some_and(|old| {
+            let before: Vec<Id32> = old.audience.iter().copied().filter(|id| *id != me).collect();
+            before == audience
+        });
+        if let Some(old) = old.as_ref().filter(|_| !same) {
+            self.inner.publish(log, Payload::CalendarDelete { id: old.id })?;
+        }
+        let id = match old.as_ref().filter(|_| same) {
+            Some(old) => old.id,
+            None => crate::crypto::random(),
+        };
+        let put = Payload::CalendarPut {
+            channel,
+            id,
+            title,
+            note,
+            start,
+            end,
+            all_day,
+            color,
+            audience: audience.clone(),
+        };
+        if audience.is_empty() {
+            self.inner.publish(log, put)?;
+        } else {
+            let known = old.as_ref().filter(|_| same).and_then(|old| old.secret);
+            let key = match known {
+                Some(secret) => self
+                    .inner
+                    .store()
+                    .private_key(&log, &secret)?
+                    .ok_or(Error::NotFound)?,
+                None => {
+                    let mut members = audience.clone();
+                    members.push(me);
+                    self.inner.store().new_secret(&log, &members)?
+                }
+            };
+            // La clave llega a cada uno antes que el evento; a quien no esté
+            // conectado se la doy cuando la pida.
+            for peer in &audience {
+                self.inner.send_to(
+                    peer,
+                    Msg::Secrets {
+                        log,
+                        keys: vec![key],
+                    },
+                );
+            }
+            self.inner.publish(log, seal_private(&key, &log, &me, &put))?;
+        }
+        self.inner.emit(NodeEvent::Calendar { chat: hex(&log) });
+        Ok(hex(&id))
+    }
+
+    /// Quita un evento del calendario.
+    pub fn calendar_delete(&self, chat: &str, id: &str) -> Result<()> {
+        let (log, id) = (parse_id(chat)?, parse_id(id)?);
+        self.require_calendar_owner(&log)?;
+        if self.inner.store().calendar_event(&log, &id)?.is_none() {
+            return Err(Error::NotFound);
+        }
+        self.inner.publish(log, Payload::CalendarDelete { id })?;
+        self.inner.emit(NodeEvent::Calendar { chat: hex(&log) });
+        Ok(())
     }
 
     // ── Tareas ──────────────────────────────────────────────────────────
@@ -2152,7 +2363,17 @@ impl Node {
         let reply_to = reply_to.map(parse_id).transpose()?;
         let root = self.thread_of(&log, &channel, thread)?;
         let file = self.take_upload(attachment)?;
-        let limit = self.inner.store().file_limit(&log, now_ms())?;
+        let (limit, allowed) = {
+            let store = self.inner.store();
+            let now = now_ms();
+            (store.file_limit(&log, now)?, store.can_send_files(&log, &self.inner.me, now)?)
+        };
+        if !allowed {
+            self.inner.gc_files()?;
+            return Err(Error::Invalid(
+                "en este servidor solo el dueño y los administradores envían archivos",
+            ));
+        }
         if file.size > limit {
             self.inner.gc_files()?;
             if limit == DEFAULT_FILE_LIMIT {
@@ -2405,6 +2626,11 @@ impl Node {
         let channel = self.text_channel(&log, channel)?;
         let reply_to = reply_to.map(parse_id).transpose()?;
         let file = self.own_gif(id)?;
+        if !self.inner.store().can_send_files(&log, &self.inner.me, now_ms())? {
+            return Err(Error::Invalid(
+                "en este servidor solo el dueño y los administradores envían archivos",
+            ));
+        }
         if !self.inner.files.has(&file.id) {
             return Err(Error::Invalid("ese GIF aún no se ha descargado"));
         }
@@ -3514,7 +3740,7 @@ impl Inner {
             let mut all = Vec::new();
             for log in store.shared_logs(peer)? {
                 let all_files = store.host_of(&log)? == Some(self.me);
-                all.extend(store.wanted_files(&log, all_files)?);
+                all.extend(store.wanted_files(&log, all_files, &self.me, now_ms())?);
             }
             all
         };
@@ -3630,6 +3856,17 @@ impl Inner {
         if let (Some(epoch), Some(peer)) = (applied.pending_epoch, &source) {
             self.request_keys(peer, b.log, vec![epoch]);
         }
+        // Lo reservado que no puedo leer se lo pido a todos los que estén
+        // conectados, no solo a quien me lo trajo, que puede no tener la
+        // clave: quien la tenga me la da si es para mí.
+        if source.is_some() {
+            let wanted = self.store().wanted_secrets(&b.log)?;
+            if !wanted.is_empty() {
+                for peer in recipients.iter().filter(|peer| self.is_online(peer)) {
+                    self.request_secrets(peer, b.log, wanted.clone());
+                }
+            }
+        }
 
         for peer in recipients {
             if Some(peer) != source && peer != b.author {
@@ -3672,8 +3909,9 @@ impl Inner {
                 handle: handle.clone(),
             });
         }
-        // Con un máximo nuevo puede valer algún archivo que estaba esperando.
-        if let Payload::ServerFileLimit { .. } = &b.payload
+        // Con un máximo o un permiso nuevos puede valer algún archivo que
+        // estaba esperando.
+        if let Payload::ServerFileLimit { .. } | Payload::ServerFilePolicy { .. } = &b.payload
             && applied.effective
         {
             let waiting = self.store().apply_pending(&b.log, now_ms())?;
@@ -3747,10 +3985,15 @@ impl Inner {
                         self.leave_voice()?;
                     }
                 }
-                Payload::File { file, .. }
-                    if b.author != self.me && (file.auto_download() || self.hosts(&b.log)) =>
-                {
-                    self.start_download(&file.id, source)?;
+                Payload::File { file, .. } if b.author != self.me => {
+                    // Lo aloje o no, una imagen solo llega sola si viene
+                    // de alguien de quien se aceptan.
+                    let wanted = self.hosts(&b.log)
+                        || (file.auto_download()
+                            && self.store().trusts_images(&b.log, &b.author, &self.me, now_ms())?);
+                    if wanted {
+                        self.start_download(&file.id, source)?;
+                    }
                 }
                 Payload::Sticker { file, .. } if b.author != self.me => {
                     self.start_download(&file.id, source)?;
@@ -3862,6 +4105,10 @@ impl Inner {
                 }
                 self.emit(NodeEvent::Tasks { chat, channel });
             }
+            Payload::CalendarPut { .. } | Payload::CalendarDelete { .. } => {
+                self.emit(NodeEvent::Calendar { chat })
+            }
+            Payload::Private { .. } => self.notify_calendar(store, log, id)?,
             // La tarea ya no está: la interfaz vuelve a pedir la lista.
             Payload::TaskDelete { .. } => self.emit(NodeEvent::TasksGone { chat }),
             Payload::Edit { target, .. }
@@ -3910,6 +4157,54 @@ impl Inner {
             }),
             _ => self.emit(NodeEvent::Changed),
         }
+        Ok(())
+    }
+
+    /// Pide a `peer` claves de contenidos reservados que aún no le haya
+    /// pedido.
+    fn request_secrets(&self, peer: &Id32, log: Id32, ids: Vec<EpochId>) {
+        let mut asked = self.asked_keys.lock().unwrap();
+        let ids: Vec<EpochId> = ids
+            .into_iter()
+            .filter(|id| asked.insert((*peer, *id)))
+            .collect();
+        drop(asked);
+        if !ids.is_empty() {
+            self.send_to(peer, Msg::SecretRequest { log, ids });
+        }
+    }
+
+    /// Guarda claves de contenidos reservados y aplica lo que las esperaba.
+    fn learn_secrets(&self, log: Id32, keys: Vec<Key>) -> Result<()> {
+        for key in keys.into_iter().take(256) {
+            let applied = self.store().add_secret(&log, &key, now_ms())?;
+            let store = self.store();
+            for event in &applied {
+                self.notify_calendar(&store, &log, event)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Avisa de que cambió el calendario y, si el evento `event` del
+    /// registro creó uno reservado en el que estoy, de que me incluyeron.
+    fn notify_calendar(&self, store: &Store, log: &Id32, event: &Id32) -> Result<()> {
+        let chat = hex(log);
+        if let Some(info) = store.calendar_created_by(log, event)?
+            && info.secret.is_some()
+            && info.author != self.me
+            && info.audience.contains(&self.me)
+        {
+            self.emit(NodeEvent::CalendarInvited {
+                chat: chat.clone(),
+                channel: hex(&info.channel),
+                title: info.title,
+                start: info.start,
+                all_day: info.all_day,
+                by: store.peer_name(&info.author)?,
+            });
+        }
+        self.emit(NodeEvent::Calendar { chat });
         Ok(())
     }
 
@@ -4000,6 +4295,12 @@ impl Inner {
             let epochs = store.pending_epochs(&log)?;
             if !epochs.is_empty() {
                 let _ = out.send(Msg::KeyRequest { log, epochs });
+            }
+            // Y las de lo reservado: quien las tenga me da las que sean
+            // para mí.
+            let ids = store.wanted_secrets(&log)?;
+            if !ids.is_empty() {
+                let _ = out.send(Msg::SecretRequest { log, ids });
             }
         }
         Ok(())
@@ -4118,6 +4419,23 @@ impl Inner {
             Msg::Keys { log, keys } => {
                 if self.store().shared_logs(peer)?.contains(&log) {
                     self.learn_keys(log, keys)?;
+                }
+            }
+            Msg::SecretRequest { log, ids } => {
+                // Solo a miembros del registro, y a cada uno solo las de lo
+                // que va dirigido a él.
+                let store = self.store();
+                if store.shared_logs(peer)?.contains(&log) {
+                    let ids: Vec<EpochId> = ids.into_iter().take(256).collect();
+                    let keys = store.secrets_for(&log, &ids, peer)?;
+                    if !keys.is_empty() {
+                        let _ = out.send(Msg::Secrets { log, keys });
+                    }
+                }
+            }
+            Msg::Secrets { log, keys } => {
+                if self.store().shared_logs(peer)?.contains(&log) {
+                    self.learn_secrets(log, keys)?;
                 }
             }
             Msg::VoiceState {

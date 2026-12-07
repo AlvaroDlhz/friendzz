@@ -989,6 +989,74 @@ const messages: Messages = {
     'une tâche a besoin d\'un titre de 200 caractères au plus',
   'esa persona no está en el servidor': 'cette personne n\'est pas sur le serveur',
   'esa tarea no es tuya': 'cette tâche n\'est pas à toi',
+  'Programa': 'Programme',
+  '¿Guardar este programa?': 'Enregistrer ce programme ?',
+  '«{name}» es un programa o un instalador: al abrirlo puede hacer cualquier cosa en tu equipo. Guárdalo solo si confías en quien lo envió y esperabas recibirlo.':
+    '« {name} » est un programme ou un installateur : l\'ouvrir peut faire n\'importe quoi sur ton ordinateur. Ne l\'enregistre que si tu fais confiance à la personne qui l\'a envoyé et que tu l\'attendais.',
+  'No guardar': 'Ne pas enregistrer',
+  'Guardar de todos modos': 'Enregistrer quand même',
+  'En este servidor solo el dueño y los administradores envían archivos.':
+    'Sur ce serveur, seuls le propriétaire et les administrateurs envoient des fichiers.',
+  'Descargar imágenes sin pedirlas': 'Télécharger les images sans les demander',
+  'De todos': 'De tout le monde',
+  'Solo de mis contactos': 'Seulement de mes contacts',
+  'De nadie': 'De personne',
+  'Las imágenes de hasta 10 MB se descargan y se muestran solas. Las de quien lleva menos de tres días en un servidor, y no es contacto tuyo ni lo gestiona, esperan siempre a que las pidas. Los demás archivos nunca se descargan sin pedirlos.':
+    'Les images jusqu\'à 10 Mo se téléchargent et s\'affichent toutes seules. Celles d\'une personne arrivée sur un serveur depuis moins de trois jours, qui n\'est ni un de tes contacts ni un de ses gestionnaires, attendent toujours que tu les demandes. Les autres fichiers ne se téléchargent jamais sans que tu le demandes.',
+  'Solo el dueño y los administradores envían archivos':
+    'Seuls le propriétaire et les administrateurs envoient des fichiers',
+  'El resto de miembros sigue pudiendo escribir y enviar enlaces y stickers. Lo ya enviado se queda como está.':
+    'Les autres membres peuvent toujours écrire et envoyer des liens et des stickers. Ce qui a déjà été envoyé reste tel quel.',
+  'Quien no tenga la última versión de friendzz seguirá viendo los archivos de cualquier miembro.':
+    'Ceux qui n\'ont pas la dernière version de friendzz continueront de voir les fichiers de n\'importe quel membre.',
+  'Solo el dueño y los administradores envían archivos.':
+    'Seuls le propriétaire et les administrateurs envoient des fichiers.',
+  'en este servidor solo el dueño y los administradores envían archivos':
+    'sur ce serveur, seuls le propriétaire et les administrateurs envoient des fichiers',
+  'ese ajuste no vale': 'ce réglage n\'est pas valide',
+  'Arrastra la barra a otra orilla': 'Fais glisser la barre vers un autre bord',
+  'Mover la barra: arrástrala a otra orilla o usa las flechas':
+    'Déplacer la barre : fais-la glisser vers un autre bord ou utilise les flèches',
+  'Calendario': 'Calendrier',
+  'Abrir el calendario de este canal': 'Ouvrir le calendrier de ce salon',
+  'Eventos con fecha, para todos o para quien elijas':
+    'Des événements datés, pour tout le monde ou pour qui tu veux',
+  '{name} te ha incluido en un evento: {title}': '{name} t\'a ajouté à un événement : {title}',
+  'Todo el día': 'Toute la journée',
+  'La hora de fin tiene que ser posterior a la de inicio.':
+    'L\'heure de fin doit être postérieure à l\'heure de début.',
+  'Mes anterior': 'Mois précédent',
+  'Mes siguiente': 'Mois suivant',
+  'Nuevo evento': 'Nouvel événement',
+  '{n} eventos': { one: '{n} événement', other: '{n} événements' },
+  '{n} más': '{n} de plus',
+  'No hay eventos este día.': 'Aucun événement ce jour-là.',
+  'Añadir un evento': 'Ajouter un événement',
+  'Los eventos los pone quien lleva el servidor.':
+    'C\'est la personne qui gère le serveur qui ajoute les événements.',
+  'Solo para {names}': 'Seulement pour {names}',
+  'Solo lo ven algunas personas': 'Seules certaines personnes le voient',
+  'Cambiar evento': 'Modifier l\'événement',
+  'Título': 'Titre',
+  'Fecha': 'Date',
+  'Empieza': 'Début',
+  'Acaba': 'Fin',
+  'Dura todo el día': 'Dure toute la journée',
+  'Quién lo ve': 'Qui le voit',
+  'Todos los de este canal': 'Tout le monde dans ce salon',
+  'Solo las personas que elija': 'Seulement les personnes que je choisis',
+  'Aún no hay nadie más en el servidor.': 'Il n\'y a encore personne d\'autre sur le serveur.',
+  'Va cifrado solo para ellas: el resto de miembros no puede leerlo. Si luego cambias quién lo ve, quien deje de verlo lo pierde.':
+    'Il est chiffré rien que pour elles : les autres membres ne peuvent pas le lire. Si tu changes ensuite qui le voit, ceux qui ne le voient plus le perdent.',
+  'Crear evento': 'Créer l\'événement',
+  '¿Quitar este evento?': 'Retirer cet événement ?',
+  'Se quitará «{title}» del calendario para todos los que lo ven. No se puede deshacer.':
+    '« {title} » sera retiré du calendrier pour tous ceux qui le voient. C\'est irréversible.',
+  'Quitar evento': 'Retirer l\'événement',
+  'solo quien creó el servidor lleva el calendario':
+    'seule la personne qui a créé le serveur gère le calendrier',
+  'un evento necesita un título de hasta 120 caracteres y no puede acabar antes de empezar':
+    'un événement a besoin d\'un titre de 120 caractères au plus et ne peut pas finir avant de commencer',
 };
 
 export default messages;

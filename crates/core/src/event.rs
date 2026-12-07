@@ -21,6 +21,14 @@ pub type BoardItemId = [u8; 16];
 pub const ARTIFACT_BOARD: &str = "board";
 /// La lista de tareas de un canal de un servidor.
 pub const ARTIFACT_TASKS: &str = "tasks";
+/// Artefacto «calendario»: eventos con fecha, que lleva el dueño del servidor.
+pub const ARTIFACT_CALENDAR: &str = "calendar";
+pub const MAX_CALENDAR_TITLE_CHARS: usize = 120;
+pub const MAX_CALENDAR_NOTE_CHARS: usize = 2000;
+/// A cuántas personas se puede reservar un evento del calendario.
+pub const MAX_CALENDAR_AUDIENCE: usize = 256;
+/// Colores entre los que se elige el de un evento.
+pub const CALENDAR_COLORS: u8 = 8;
 pub const MAX_TASK_TITLE_CHARS: usize = 200;
 pub const MAX_TASK_NOTE_CHARS: usize = 2000;
 pub const MAX_ARTIFACT_KIND: usize = 32;
@@ -278,6 +286,31 @@ pub enum Payload {
     TaskDone { target: Id32, done: bool },
     /// Quita una tarea y su conversación; quien la creó.
     TaskDelete { target: Id32 },
+    /// Quién puede enviar archivos al servidor desde ahora: cualquier miembro
+    /// (`open`) o solo el dueño y los administradores. Lo decide el dueño.
+    ServerFilePolicy { open: bool },
+    /// Pone o cambia un evento del calendario de un canal; solo el dueño del
+    /// servidor. `id` lo elige él al crearlo y vale para los cambios. `start`
+    /// y `end` son instantes (milisegundos Unix); con `all_day` son la
+    /// medianoche UTC del primer y del último día. Con `audience`, el evento
+    /// es solo para esas personas y viaja dentro de un `Private`.
+    CalendarPut {
+        channel: ChannelId,
+        id: Id32,
+        title: String,
+        note: String,
+        start: u64,
+        end: u64,
+        all_day: bool,
+        color: u8,
+        audience: Vec<Id32>,
+    },
+    /// Quita un evento del calendario; quien lo creó.
+    CalendarDelete { id: Id32 },
+    /// Contenido reservado a unas personas: va cifrado con una clave propia
+    /// (`secret` la identifica) que solo ellas reciben, por el canal cifrado
+    /// entre equipos. Los demás miembros lo guardan sin poder leerlo.
+    Private { secret: EpochId, data: Vec<u8> },
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.
@@ -312,6 +345,9 @@ impl Payload {
                 | Payload::TaskAssign { .. }
                 | Payload::TaskDone { .. }
                 | Payload::TaskDelete { .. }
+                | Payload::CalendarPut { .. }
+                | Payload::CalendarDelete { .. }
+                | Payload::Private { .. }
         )
     }
 
@@ -354,6 +390,34 @@ pub fn seal_payload(key: &Key, log: &Id32, author: &Id32, seq: u64, payload: &Pa
         epoch: epoch_id(key),
         data: crypto::seal(key, &seal_aad(log, author, seq), &plain),
     }
+}
+
+/// Datos que atan un contenido reservado a su registro y a su autor. No
+/// llevan el número del evento, que al cifrarlo aún no se sabe.
+fn private_aad(log: &Id32, author: &Id32) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(84);
+    aad.extend_from_slice(b"friendzz reservado v1");
+    aad.extend_from_slice(log);
+    aad.extend_from_slice(author);
+    aad
+}
+
+/// Cifra un contenido para quienes tengan `key`, dentro de un `Private`.
+pub fn seal_private(key: &Key, log: &Id32, author: &Id32, payload: &Payload) -> Payload {
+    let plain = postcard::to_stdvec(payload).expect("serializar contenido");
+    Payload::Private {
+        secret: epoch_id(key),
+        data: crypto::seal(key, &private_aad(log, author), &plain),
+    }
+}
+
+/// Abre un contenido reservado. `None` si la clave no corresponde, si se
+/// alteró o si lo de dentro no se entiende o es otro `Private`.
+pub fn open_private(key: &Key, log: &Id32, author: &Id32, data: &[u8]) -> Option<Payload> {
+    let plain = crypto::open(key, &private_aad(log, author), data)?;
+    postcard::from_bytes::<Payload>(&plain)
+        .ok()
+        .filter(|p| p.is_content() && !matches!(p, Payload::Private { .. }))
 }
 
 /// Descifra un contenido. Devuelve `None` si la clave no corresponde, si se
@@ -781,6 +845,32 @@ pub fn valid_task(title: &str, note: &str) -> bool {
         && !title.chars().any(|c| c.is_control())
         && note.trim() == note
         && note.chars().count() <= MAX_TASK_NOTE_CHARS
+}
+
+/// Un evento del calendario: título en una línea, nota opcional, que no
+/// acabe antes de empezar, y sin repetir a nadie entre quienes lo ven.
+pub fn valid_calendar(
+    title: &str,
+    note: &str,
+    start: u64,
+    end: u64,
+    color: u8,
+    audience: &[Id32],
+) -> bool {
+    !title.trim().is_empty()
+        && title.trim() == title
+        && title.chars().count() <= MAX_CALENDAR_TITLE_CHARS
+        && !title.chars().any(|c| c.is_control())
+        && note.trim() == note
+        && note.chars().count() <= MAX_CALENDAR_NOTE_CHARS
+        && start <= end
+        && end <= i64::MAX as u64
+        && color < CALENDAR_COLORS
+        && audience.len() <= MAX_CALENDAR_AUDIENCE
+        && audience
+            .iter()
+            .enumerate()
+            .all(|(i, id)| !audience[..i].contains(id))
 }
 
 pub fn valid_board_put(items: &[(BoardItemId, String)]) -> bool {

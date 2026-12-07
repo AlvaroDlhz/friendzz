@@ -2,8 +2,9 @@
   import { t } from '../lib/i18n.svelte';
   // Archivo adjunto dentro de un mensaje: imagen, vídeo o tarjeta de archivo.
   import type { FileInfo } from '../lib/api';
-  import { download, formatSize, save, transfers } from '../lib/files.svelte';
+  import { download, formatSize, isProgram, save, splitName, transfers } from '../lib/files.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
+  import FileGlyph from './FileGlyph.svelte';
   import Icon from './Icon.svelte';
 
   let { file, onview }: { file: FileInfo; onview: (file: FileInfo) => void } = $props();
@@ -17,10 +18,20 @@
   const percent = $derived(
     transfer && transfer.size > 0 ? Math.round((transfer.done / transfer.size) * 100) : 0,
   );
-  /** Las imágenes pequeñas llegan solas; mientras, solo se espera. */
+  /**
+   * Las imágenes pequeñas de quien se aceptan llegan solas; mientras, solo
+   * se espera. Las de los demás, cuando se piden.
+   */
   const arriving = $derived(
-    !ready && !downloading && !failed && file.kind === 'image' && file.size <= 10 * 1024 * 1024,
+    !ready &&
+      !downloading &&
+      !failed &&
+      file.trusted &&
+      file.kind === 'image' &&
+      file.size <= 10 * 1024 * 1024,
   );
+  const parts = $derived(splitName(file.name));
+  const program = $derived(isProgram(file.name));
   const media = $derived(file.kind !== 'file');
   const ratio = $derived(
     file.width > 0 && file.height > 0
@@ -85,7 +96,7 @@
     title={action}
     aria-label={action}
   >
-    {#if file.thumb}
+    {#if file.thumb && (file.trusted || ready)}
       <img src={file.thumb} alt="" draggable="false" />
     {:else}
       <span class="blank"><Icon name={file.kind} size={28} /></span>
@@ -112,23 +123,21 @@
     <span class="note">{status}</span>
   {/if}
 {:else}
-  <button class="card" onclick={activate} disabled={downloading || saving} title={action}>
-    <span class="glyph">
-      {#if downloading || saving}
-        <span class="spinner"></span>
-      {:else}
-        <Icon name={ready ? 'file' : 'download'} size={20} />
-      {/if}
-    </span>
+  <button class="card" class:program onclick={activate} disabled={downloading || saving} title={action}>
+    <FileGlyph name={file.name} busy={downloading || saving} />
     <span class="info">
-      <span class="name">{file.name}</span>
+      <span class="name">
+        <span class="stem">{parts.stem}</span>{#if parts.ext}<span class="ext">.{parts.ext}</span>{/if}
+      </span>
       <span class="sub">
         {#if status}
           {status}
         {:else if saving}
           {t('Guardando…')}
         {:else}
-          {formatSize(file.size)} · {ready ? t('Guardar como…') : t('Descargar')}
+          {#if program}<span class="warn">{t('Programa')}</span>{' · '}{/if}{formatSize(file.size)} · {ready
+            ? t('Guardar como…')
+            : t('Descargar')}
         {/if}
       </span>
     </span>
@@ -218,28 +227,35 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  .glyph {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    border-radius: var(--r-sm);
-    background: rgb(13 16 18 / 0.4);
-    color: var(--accent);
-  }
   .info {
     min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
+  /* Si el nombre no cabe se corta por delante: la extensión, que es lo que
+     dice qué es el archivo, se ve siempre. */
   .name {
+    display: flex;
+    min-width: 0;
+    font-weight: 500;
+    color: var(--n-8);
+  }
+  .stem {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-weight: 500;
-    color: var(--n-8);
+  }
+  .ext {
+    flex: none;
+    max-width: 60%;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .program .ext,
+  .warn {
+    color: var(--warning);
+    font-weight: 600;
   }
   .sub {
     font-size: var(--t-xs);

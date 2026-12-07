@@ -218,6 +218,19 @@
     }
   }
 
+  async function changeAutoImages(e: Event & { currentTarget: HTMLSelectElement }) {
+    if (busy) return;
+    busy = true;
+    try {
+      await call('setAutoImages', { kind: e.currentTarget.value });
+      security = await call<Security>('security');
+    } catch (err) {
+      app.notify(errorText(err), 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
   // ── A qué juego ───────────────────────────────────────────────────────
 
   let adding = $state(false);
@@ -673,6 +686,25 @@
           {#if sec.relayOnly}
             <p class="hint">{t('Desactivada mientras ocultas tu dirección IP.')}</p>
           {/if}
+          <div class="field">
+            <label for="auto-images">{t('Descargar imágenes sin pedirlas')}</label>
+            <select
+              id="auto-images"
+              class="input"
+              value={sec.autoImages}
+              onchange={changeAutoImages}
+              disabled={busy}
+            >
+              <option value="all">{t('De todos')}</option>
+              <option value="contacts">{t('Solo de mis contactos')}</option>
+              <option value="none">{t('De nadie')}</option>
+            </select>
+            <p class="hint">
+              {t(
+                'Las imágenes de hasta 10 MB se descargan y se muestran solas. Las de quien lleva menos de tres días en un servidor, y no es contacto tuyo ni lo gestiona, esperan siempre a que las pidas. Los demás archivos nunca se descargan sin pedirlos.',
+              )}
+            </p>
+          </div>
           {#if games?.available}
             {@const g = games}
             <button

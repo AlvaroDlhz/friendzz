@@ -166,6 +166,9 @@ pub struct ServerView {
     pub host: Option<HostView>,
     /// Lo más que puede ocupar cada archivo que se envíe, en bytes.
     pub file_limit: u64,
+    /// Cualquier miembro puede enviar archivos, no solo dueño y administradores.
+    pub files_open: bool,
+    pub can_send_files: bool,
     #[serde(skip)]
     pub raw: [u8; 32],
 }
@@ -450,6 +453,10 @@ pub struct FileView {
     pub height: u32,
     /// Si ya está descargado en este equipo.
     pub ready: bool,
+    /// Si de quien lo envió se aceptan imágenes sin pedirlas, según quién es
+    /// y lo que tengo elegido en los ajustes: sus imágenes pequeñas se
+    /// descargan solas y sus miniaturas se enseñan.
+    pub trusted: bool,
 }
 
 /// Un GIF de mis chats o de mis favoritos.
@@ -507,6 +514,31 @@ pub struct TaskView {
     pub created: u64,
     /// La conversación que cuelga de ella, si alguien ha escrito.
     pub thread: Option<ThreadView>,
+}
+
+/// Un evento del calendario de un canal.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEventView {
+    pub id: String,
+    pub title: String,
+    pub note: String,
+    /// Instantes en milisegundos Unix. Si dura todo el día, la medianoche
+    /// UTC del primer y del último día.
+    pub start: u64,
+    pub end: u64,
+    pub all_day: bool,
+    pub color: u8,
+    /// Solo lo ven las personas de `audience` y quien lo creó.
+    pub private: bool,
+    pub audience: Vec<CalendarPersonView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarPersonView {
+    pub id: String,
+    pub name: String,
 }
 
 /// Un elemento del tablero de un canal.
@@ -594,6 +626,19 @@ pub enum NodeEvent {
     TasksGone {
         chat: String,
     },
+    /// Cambió el calendario de algún canal de ese servidor.
+    Calendar {
+        chat: String,
+    },
+    /// Me incluyeron en un evento del calendario reservado a unas personas.
+    CalendarInvited {
+        chat: String,
+        channel: String,
+        title: String,
+        start: u64,
+        all_day: bool,
+        by: String,
+    },
     /// Me asignaron una tarea.
     TaskAssigned {
         chat: String,
@@ -655,6 +700,8 @@ pub struct Security {
     pub relay_only: bool,
     /// Si se sacan vistas previas de los enlaces que envío.
     pub link_previews: bool,
+    /// De quién se descargan solas las imágenes: `all`, `contacts` o `none`.
+    pub auto_images: &'static str,
     /// Si el ajuste ya está en uso; cambia al reiniciar.
     pub relay_only_active: bool,
     /// En red local de pruebas no hay relay y el ajuste no se aplica.

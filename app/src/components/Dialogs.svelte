@@ -5,6 +5,7 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
+  import { answerSaveCheck, saveCheck } from '../lib/files.svelte';
   import CodeBox from './CodeBox.svelte';
   import Modal from './Modal.svelte';
   import ServerSettings from './ServerSettings.svelte';
@@ -360,7 +361,42 @@
   <ServerSettings server={app.server} onclose={close} />
 {/if}
 
+{#if saveCheck.file}
+  <Modal title={t('¿Guardar este programa?')} onclose={() => answerSaveCheck(false)}>
+    <div class="save-check">
+      <p>
+        {t(
+          '«{name}» es un programa o un instalador: al abrirlo puede hacer cualquier cosa en tu equipo. Guárdalo solo si confías en quien lo envió y esperabas recibirlo.',
+          { name: saveCheck.file.name },
+        )}
+      </p>
+      <div class="actions">
+        <button class="btn primary" onclick={() => answerSaveCheck(false)}>{t('No guardar')}</button>
+        <button class="btn quiet" onclick={() => answerSaveCheck(true)}>
+          {t('Guardar de todos modos')}
+        </button>
+      </div>
+    </div>
+  </Modal>
+{/if}
+
 <style>
+  .save-check {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-4);
+    max-width: 440px;
+  }
+  .save-check p {
+    margin: 0;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .save-check .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--s-2);
+  }
   form {
     display: flex;
     flex-direction: column;

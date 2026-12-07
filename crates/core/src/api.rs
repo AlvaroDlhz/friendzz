@@ -100,6 +100,11 @@ struct Args {
     bytes: Option<u64>,
     /// Título y nota de una tarea, y a quién le toca.
     title: Option<String>,
+    start: Option<u64>,
+    end: Option<u64>,
+    all_day: Option<bool>,
+    color: Option<u8>,
+    members: Option<Vec<String>>,
     note: Option<String>,
     member: Option<String>,
     device: Option<String>,
@@ -242,6 +247,10 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         "setServerFileLimit" => {
             json!(node.set_server_file_limit(&need(a.server)?, a.bytes.ok_or(Error::Invalid("faltan argumentos"))?)?)
         }
+        "setServerFilesOpen" => json!(node.set_server_files_open(
+            &need(a.server)?,
+            a.on.ok_or(Error::Invalid("falta un argumento"))?,
+        )?),
         "serverStorage" => json!(node.server_storage(&need(a.server)?)?),
         "sendPoll" => json!(node.send_poll(
             &need(a.chat)?,
@@ -417,6 +426,7 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             a.before,
             a.limit.unwrap_or(40),
         )?),
+        "setAutoImages" => json!(node.set_auto_images(&need(a.kind)?)?),
         "setLinkPreviews" => {
             json!(node.set_link_previews(a.on.ok_or(Error::Invalid("falta un argumento"))?)?)
         }
@@ -429,6 +439,21 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         )?),
         "artifacts" => json!(node.artifacts(&need(a.chat)?, a.channel.as_deref())?),
         "addBoard" => json!(node.add_board(&need(a.chat)?, a.channel.as_deref())?),
+        "addCalendar" => json!(node.add_calendar(&need(a.chat)?, a.channel.as_deref())?),
+        "calendar" => json!(node.calendar(&need(a.chat)?, a.channel.as_deref())?),
+        "calendarPut" => json!(node.calendar_put(
+            &need(a.chat)?,
+            a.channel.as_deref(),
+            a.id.as_deref(),
+            &need(a.title)?,
+            a.note.as_deref().unwrap_or(""),
+            a.start.ok_or(Error::Invalid("faltan argumentos"))?,
+            a.end.ok_or(Error::Invalid("faltan argumentos"))?,
+            a.all_day.unwrap_or(false),
+            a.color.unwrap_or(0),
+            &a.members.unwrap_or_default(),
+        )?),
+        "calendarDelete" => json!(node.calendar_delete(&need(a.chat)?, &need(a.id)?)?),
         "addTasks" => json!(node.add_tasks(&need(a.chat)?, a.channel.as_deref())?),
         "tasks" => json!(node.tasks(&need(a.chat)?, a.channel.as_deref())?),
         "taskAdd" => json!(node.task_add(

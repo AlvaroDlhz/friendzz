@@ -124,6 +124,18 @@ pub enum Msg {
         server: Id32,
         invites: Vec<([u8; 16], Option<u64>, Option<u32>)>,
     },
+    /// Pide claves de contenidos reservados de un registro (`Private`) que
+    /// tengo guardados sin poder leer.
+    SecretRequest {
+        log: Id32,
+        ids: Vec<EpochId>,
+    },
+    /// Claves de contenidos reservados. Solo se envían a las personas a las
+    /// que van dirigidos, por este canal ya cifrado.
+    Secrets {
+        log: Id32,
+        keys: Vec<Key>,
+    },
     /// Mensaje de una versión más nueva que esta. No viaja: es como se lee
     /// aquí uno que no se entiende.
     #[serde(skip)]

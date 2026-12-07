@@ -178,13 +178,24 @@ pub fn valid_file_name(name: &str) -> bool {
         && name != ".."
         && !name
             .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+            .any(|c| c.is_control() || turns_text(c) || matches!(c, '/' | '\\'))
+}
+
+/// Caracteres invisibles que cambian el sentido en que se lee el texto. En
+/// un nombre de archivo sirven para esconder su extensión: con uno delante,
+/// `fotoexe.jpg` puede ser en realidad un `.exe`.
+fn turns_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// Deja un nombre de archivo en algo admisible.
 pub fn clean_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
+        .filter(|c| !turns_text(*c))
         .map(|c| {
             if c.is_control() || matches!(c, '/' | '\\') {
                 '_'
@@ -502,6 +513,9 @@ mod tests {
         assert!(valid_file_name("foto de la playa.jpg"));
         assert!(!valid_file_name("../../etc/passwd"));
         assert!(!valid_file_name(".."));
+        // Con el carácter que invierte el texto, esto se leería `fotoexe.jpg`.
+        assert!(!valid_file_name("foto\u{202E}gpj.exe"));
+        assert_eq!(clean_file_name("foto\u{202E}gpj.exe"), "fotogpj.exe");
         assert_eq!(clean_file_name("a/b\\c.txt"), "a_b_c.txt");
         assert_eq!(clean_file_name("  "), "archivo");
     }

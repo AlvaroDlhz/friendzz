@@ -969,6 +969,74 @@ const messages: Messages = {
     'a task needs a title of up to 200 characters',
   'esa persona no está en el servidor': 'that person isn\'t in the server',
   'esa tarea no es tuya': 'that task isn\'t yours',
+  'Programa': 'Program',
+  '¿Guardar este programa?': 'Save this program?',
+  '«{name}» es un programa o un instalador: al abrirlo puede hacer cualquier cosa en tu equipo. Guárdalo solo si confías en quien lo envió y esperabas recibirlo.':
+    '“{name}” is a program or an installer: opening it can do anything on your computer. Only save it if you trust the person who sent it and you were expecting it.',
+  'No guardar': 'Don\'t save',
+  'Guardar de todos modos': 'Save anyway',
+  'En este servidor solo el dueño y los administradores envían archivos.':
+    'In this server only the owner and the admins can send files.',
+  'Descargar imágenes sin pedirlas': 'Download images without asking',
+  'De todos': 'From everyone',
+  'Solo de mis contactos': 'Only from my contacts',
+  'De nadie': 'From no one',
+  'Las imágenes de hasta 10 MB se descargan y se muestran solas. Las de quien lleva menos de tres días en un servidor, y no es contacto tuyo ni lo gestiona, esperan siempre a que las pidas. Los demás archivos nunca se descargan sin pedirlos.':
+    'Images up to 10 MB download and show on their own. Those from someone who has been in a server for less than three days, and isn\'t a contact of yours or one of its managers, always wait until you ask for them. Other files never download unless you ask.',
+  'Solo el dueño y los administradores envían archivos':
+    'Only the owner and the admins can send files',
+  'El resto de miembros sigue pudiendo escribir y enviar enlaces y stickers. Lo ya enviado se queda como está.':
+    'Other members can still write and send links and stickers. What was already sent stays as it is.',
+  'Quien no tenga la última versión de friendzz seguirá viendo los archivos de cualquier miembro.':
+    'Anyone without the latest version of friendzz will keep seeing files from any member.',
+  'Solo el dueño y los administradores envían archivos.':
+    'Only the owner and the admins can send files.',
+  'en este servidor solo el dueño y los administradores envían archivos':
+    'in this server only the owner and the admins can send files',
+  'ese ajuste no vale': 'that setting isn\'t valid',
+  'Arrastra la barra a otra orilla': 'Drag the bar to another edge',
+  'Mover la barra: arrástrala a otra orilla o usa las flechas':
+    'Move the bar: drag it to another edge or use the arrow keys',
+  'Calendario': 'Calendar',
+  'Abrir el calendario de este canal': 'Open this channel\'s calendar',
+  'Eventos con fecha, para todos o para quien elijas':
+    'Dated events, for everyone or for whoever you choose',
+  '{name} te ha incluido en un evento: {title}': '{name} added you to an event: {title}',
+  'Todo el día': 'All day',
+  'La hora de fin tiene que ser posterior a la de inicio.':
+    'The end time has to be later than the start time.',
+  'Mes anterior': 'Previous month',
+  'Mes siguiente': 'Next month',
+  'Nuevo evento': 'New event',
+  '{n} eventos': { one: '{n} event', other: '{n} events' },
+  '{n} más': '{n} more',
+  'No hay eventos este día.': 'No events on this day.',
+  'Añadir un evento': 'Add an event',
+  'Los eventos los pone quien lleva el servidor.':
+    'Events are added by the person who runs the server.',
+  'Solo para {names}': 'Only for {names}',
+  'Solo lo ven algunas personas': 'Only some people can see it',
+  'Cambiar evento': 'Edit event',
+  'Título': 'Title',
+  'Fecha': 'Date',
+  'Empieza': 'Starts',
+  'Acaba': 'Ends',
+  'Dura todo el día': 'Lasts all day',
+  'Quién lo ve': 'Who can see it',
+  'Todos los de este canal': 'Everyone in this channel',
+  'Solo las personas que elija': 'Only the people I choose',
+  'Aún no hay nadie más en el servidor.': 'There\'s no one else in the server yet.',
+  'Va cifrado solo para ellas: el resto de miembros no puede leerlo. Si luego cambias quién lo ve, quien deje de verlo lo pierde.':
+    'It\'s encrypted just for them: the other members can\'t read it. If you later change who can see it, anyone removed loses it.',
+  'Crear evento': 'Create event',
+  '¿Quitar este evento?': 'Remove this event?',
+  'Se quitará «{title}» del calendario para todos los que lo ven. No se puede deshacer.':
+    '“{title}” will be removed from the calendar for everyone who can see it. This can\'t be undone.',
+  'Quitar evento': 'Remove event',
+  'solo quien creó el servidor lleva el calendario':
+    'only the person who created the server manages the calendar',
+  'un evento necesita un título de hasta 120 caracteres y no puede acabar antes de empezar':
+    'an event needs a title of up to 120 characters and can\'t end before it starts',
 };
 
 export default messages;

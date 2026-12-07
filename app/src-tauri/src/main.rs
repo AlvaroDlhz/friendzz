@@ -336,12 +336,34 @@ async fn save_file(
     let dest = dest.into_path().map_err(|e| e.to_string())?;
     let node = state.node.clone();
     // Descifrar un archivo grande tarda: fuera del hilo de la interfaz.
-    tauri::async_runtime::spawn_blocking(move || node.export_file(&id, &dest))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        node.export_file(&id, &dest)?;
+        mark_downloaded(&dest);
+        Ok::<_, friendzz_core::Error>(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     Ok(true)
 }
+
+/// Deja dicho al sistema que el archivo vino de fuera, como hace un
+/// navegador con lo que descarga: en Windows, así avisa antes de abrir un
+/// programa y abre los documentos en modo protegido. Si no se puede, el
+/// archivo se queda guardado igual.
+#[cfg(windows)]
+fn mark_downloaded(dest: &std::path::Path) {
+    // Es un flujo de datos aparte del mismo archivo, que solo existe en NTFS.
+    let mut mark = dest.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    // La zona 3 es «internet».
+    let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
+/// En los demás sistemas no hay marca que poner: el archivo se guarda sin
+/// permiso de ejecución, y para abrir un programa hay que dárselo a mano.
+#[cfg(not(windows))]
+fn mark_downloaded(_dest: &std::path::Path) {}
 
 /// De dónde se descargan las actualizaciones y con qué clave se comprueban.
 /// Solo existen en las versiones publicadas (ver `build.rs`).

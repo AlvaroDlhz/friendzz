@@ -57,6 +57,10 @@
     if (!ok) select.value = String(server.fileLimit);
   }
 
+  function toggleFilesOpen() {
+    void run(() => call('setServerFilesOpen', { server: server.id, on: !server.filesOpen }));
+  }
+
   /** Hace un cambio, refresca lo que se ve y avisa si falla. */
   async function run(action: () => Promise<unknown>, done?: string): Promise<boolean> {
     if (busy) return false;
@@ -491,6 +495,30 @@
                 {t('Quien no tenga la última versión de friendzz no verá los archivos de más de 100 MB.')}
               </p>
             {/if}
+            <button
+              class="switch-row"
+              role="switch"
+              aria-checked={!server.filesOpen}
+              disabled={busy}
+              onclick={toggleFilesOpen}
+            >
+              <span class="switch-text">
+                <span class="switch-title">
+                  {t('Solo el dueño y los administradores envían archivos')}
+                </span>
+                <span class="switch-hint">
+                  {t(
+                    'El resto de miembros sigue pudiendo escribir y enviar enlaces y stickers. Lo ya enviado se queda como está.',
+                  )}
+                </span>
+              </span>
+              <span class="switch" class:on={!server.filesOpen} aria-hidden="true"></span>
+            </button>
+            {#if !server.filesOpen}
+              <p class="hint old-clients">
+                {t('Quien no tenga la última versión de friendzz seguirá viendo los archivos de cualquier miembro.')}
+              </p>
+            {/if}
           </div>
         {:else}
           <div class="about">
@@ -509,6 +537,9 @@
           <p class="hint">
             {t('Solo quien creó el servidor puede cambiar su nombre, icono y descripción.')}
             {t('Se pueden enviar archivos de hasta {max}.', { max: formatSize(server.fileLimit) })}
+            {#if !server.filesOpen}
+              {t('Solo el dueño y los administradores envían archivos.')}
+            {/if}
           </p>
         {/if}
       {:else if section === 'channels'}

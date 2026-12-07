@@ -22,6 +22,7 @@
   import Poll from './Poll.svelte';
   import PollDialog from './PollDialog.svelte';
   import Tasks from './Tasks.svelte';
+  import Calendar from './Calendar.svelte';
   import StickerCard from './StickerCard.svelte';
   import Avatar from './Avatar.svelte';
   import Board from './Board.svelte';
@@ -105,6 +106,7 @@
   const TAB_NAMES: Record<string, { label: () => string; icon: string }> = {
     board: { label: () => t('Tablero'), icon: 'board' },
     tasks: { label: () => t('Tareas'), icon: 'tasks' },
+    calendar: { label: () => t('Calendario'), icon: 'calendar' },
   };
   /** Tareas mías sin hacer en este canal. */
   const myTasks = $derived(app.tasks.filter((k) => k.mine && !k.done).length);
@@ -131,9 +133,23 @@
           },
         ]
       : []),
+    // El calendario también es de los servidores y lo lleva su dueño.
+    ...(app.server && (app.server.isOwner || app.artifacts.includes('calendar'))
+      ? [
+          {
+            id: 'calendar',
+            icon: 'calendar',
+            label: t('Calendario'),
+            hint: app.artifacts.includes('calendar')
+              ? t('Abrir el calendario de este canal')
+              : t('Eventos con fecha, para todos o para quien elijas'),
+          },
+        ]
+      : []),
   ]);
 
   function openArtifact(kind: string) {
+    if (kind === 'calendar') app.openCalendar().catch((e) => app.notify(errorText(e), 'error'));
     if (kind === 'board') app.openBoard().catch((e) => app.notify(errorText(e), 'error'));
     if (kind === 'tasks') app.openTasks().catch((e) => app.notify(errorText(e), 'error'));
   }
@@ -483,6 +499,10 @@
       app.notify(t('Termina de editar antes de adjuntar un archivo.'), 'error');
       return;
     }
+    if (app.server && !app.server.canSendFiles) {
+      app.notify(t('En este servidor solo el dueño y los administradores envían archivos.'), 'error');
+      return;
+    }
     staging = true;
     try {
       for (const file of incoming) {
@@ -530,6 +550,10 @@
     if (upload || staging) return;
     if (editing) {
       app.notify(t('Termina de editar antes de adjuntar un archivo.'), 'error');
+      return;
+    }
+    if (app.server && !app.server.canSendFiles) {
+      app.notify(t('En este servidor solo el dueño y los administradores envían archivos.'), 'error');
       return;
     }
     staging = true;
@@ -977,6 +1001,10 @@
         </aside>
       {/if}
     </div>
+  {:else if app.tab === 'calendar'}
+    {#key app.chatKey}
+      <Calendar />
+    {/key}
   {/if}
   {#if !thread && app.tab === 'media'}
     {#key app.chatKey}

@@ -23,6 +23,7 @@ import {
   type Player,
   type Server,
   type Task,
+  type CalendarEvent,
 } from './api';
 import type { MentionArg } from './mentions';
 
@@ -32,7 +33,7 @@ export type View =
   | { kind: 'server'; server: string; channel: string | null };
 
 /** Qué se ve en un chat: la conversación o uno de sus artefactos. */
-export type Tab = 'chat' | 'board' | 'tasks' | 'media';
+export type Tab = 'chat' | 'board' | 'tasks' | 'calendar' | 'media';
 export type MediaKind = 'image' | 'video' | 'file' | 'link';
 export interface MediaCounts {
   images: number;
@@ -120,6 +121,8 @@ class AppState {
   } | null>(null);
   /** Las tareas del canal abierto, si tiene lista. */
   tasks = $state<Task[]>([]);
+  /** Los eventos del calendario del canal abierto que puedo ver. */
+  calendar = $state<CalendarEvent[]>([]);
   /** Sube cada vez que llega un mensaje a la conversación abierta. */
   threadArrivals = $state(0);
   /** Artefactos activados en el chat abierto. */
@@ -470,6 +473,7 @@ class AppState {
     this.messagesLoading = true;
     this.artifacts = [];
     this.tasks = [];
+    this.calendar = [];
     this.tab = 'chat';
     this.mediaCounts = { images: 0, videos: 0, files: 0, links: 0 };
     delete this.unread[key];
@@ -502,6 +506,51 @@ class AppState {
     const last = this.#lastTab[key];
     if (last && last !== 'chat' && artifacts.includes(last)) this.tab = last;
     if (artifacts.includes('tasks')) await this.loadTasks();
+    if (artifacts.includes('calendar')) await this.loadCalendar();
+  }
+
+  // ── Calendario ──────────────────────────────────────────────────────
+
+  /** Abre el calendario del canal, activándolo antes si no lo estaba. */
+  async openCalendar() {
+    const args = this.#chatArgs();
+    if (!args) return;
+    if (!this.artifacts.includes('calendar')) {
+      await call('addCalendar', args);
+      await this.#loadArtifacts();
+    }
+    if (this.artifacts.includes('calendar')) this.setTab('calendar');
+  }
+
+  async loadCalendar() {
+    const key = this.chatKey;
+    const args = this.#chatArgs();
+    if (!key || !args) return;
+    const events = await call<CalendarEvent[]>('calendar', args);
+    if (this.chatKey === key) this.calendar = events;
+  }
+
+  /** Crea un evento o, con `id`, lo cambia. `members` vacío: para todos. */
+  async putCalendarEvent(event: {
+    id?: string;
+    title: string;
+    note: string;
+    start: number;
+    end: number;
+    allDay: boolean;
+    color: number;
+    members: string[];
+  }) {
+    const args = this.#chatArgs();
+    if (!args) return;
+    await call('calendarPut', { ...args, ...event });
+    await this.loadCalendar();
+  }
+
+  async deleteCalendarEvent(id: string) {
+    if (!this.chatId) return;
+    await call('calendarDelete', { chat: this.chatId, id });
+    await this.loadCalendar();
   }
 
   get hasMedia(): boolean {
@@ -1022,6 +1071,16 @@ class AppState {
         if (event.chat === this.chatId && this.artifacts.includes('tasks')) {
           this.loadTasks().catch((e) => this.notify(message(e), 'error'));
         }
+        break;
+      case 'calendar':
+        if (event.chat === this.chatId && this.artifacts.includes('calendar')) {
+          this.loadCalendar().catch((e) => this.notify(message(e), 'error'));
+        }
+        break;
+      case 'calendarInvited':
+        this.notify(
+          t('{name} te ha incluido en un evento: {title}', { name: event.by, title: event.title }),
+        );
         break;
       case 'taskAssigned':
         this.notify(

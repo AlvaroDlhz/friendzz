@@ -86,6 +86,8 @@ export interface Security {
   relayOnly: boolean;
   /** Si se sacan vistas previas de los enlaces que envío. */
   linkPreviews: boolean;
+  /** De quién se descargan solas las imágenes. */
+  autoImages: 'all' | 'contacts' | 'none';
   /** Si ya está en uso; cambia al reiniciar. */
   relayOnlyActive: boolean;
   publicNetwork: boolean;
@@ -154,6 +156,9 @@ export interface Server {
   host: ServerHost | null;
   /** Lo más que puede ocupar cada archivo que se envíe, en bytes. */
   fileLimit: number;
+  /** Cualquier miembro puede enviar archivos, no solo dueño y administradores. */
+  filesOpen: boolean;
+  canSendFiles: boolean;
 }
 /** Quien aloja un servidor: su equipo lo guarda entero y lo da a los demás. */
 export interface ServerHost {
@@ -279,6 +284,24 @@ export interface ThreadInfo {
   involved: boolean;
 }
 /** Una tarea de la lista de un canal. */
+/** Un evento del calendario de un canal. */
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  note: string;
+  /**
+   * Instantes en milisegundos. Si dura todo el día, la medianoche UTC del
+   * primer y del último día.
+   */
+  start: number;
+  end: number;
+  allDay: boolean;
+  /** Posición en la paleta de colores del calendario. */
+  color: number;
+  /** Solo lo ven las personas de `audience` y quien lo creó. */
+  private: boolean;
+  audience: { id: string; name: string }[];
+}
 export interface Task {
   id: string;
   title: string;
@@ -362,6 +385,8 @@ export interface FileInfo {
   height: number;
   /** Si ya está descargado en este equipo. */
   ready: boolean;
+  /** Si de quien lo envió se aceptan imágenes sin pedirlas. */
+  trusted: boolean;
 }
 export interface Reply {
   id: string;
@@ -400,6 +425,16 @@ export type NodeEvent =
   | { type: 'artifacts'; chat: string; channel: string }
   | { type: 'tasks'; chat: string; channel: string }
   | { type: 'tasksGone'; chat: string }
+  | { type: 'calendar'; chat: string }
+  | {
+      type: 'calendarInvited';
+      chat: string;
+      channel: string;
+      title: string;
+      start: number;
+      allDay: boolean;
+      by: string;
+    }
   | { type: 'taskAssigned'; chat: string; channel: string; task: string; title: string; by: string }
   | { type: 'taskCompleted'; chat: string; channel: string; task: string; title: string; by: string }
   | { type: 'board'; chat: string; channel: string; items: BoardEntry[] }

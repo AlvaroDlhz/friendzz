@@ -14,6 +14,7 @@
     message as errorText,
     type MediaKind,
   } from '../lib/state.svelte';
+  import FileGlyph from './FileGlyph.svelte';
   import Icon from './Icon.svelte';
   import MediaViewer from './MediaViewer.svelte';
 
@@ -310,13 +311,7 @@
             {@const f = m.file}
             {#if f}
               <li class="file">
-                <span class="glyph">
-                  {#if isDownloading(f) || saving === f.id}
-                    <span class="spinner"></span>
-                  {:else}
-                    <Icon name="file" size={20} />
-                  {/if}
-                </span>
+                <FileGlyph name={f.name} busy={isDownloading(f) || saving === f.id} />
                 <span class="info">
                   <span class="name" title={f.name}>{f.name}</span>
                   <span class="sub">
@@ -356,7 +351,7 @@
                           : t('Ver {name}', { name: f.name })
                         : t('Descargar {name}', { name: f.name })}
                     >
-                      {#if f.thumb}
+                      {#if f.thumb && (f.trusted || isReady(f))}
                         <img src={f.thumb} alt="" draggable="false" loading="lazy" />
                       {:else}
                         <span class="blank"><Icon name={f.kind} size={28} /></span>
@@ -653,16 +648,6 @@
     background: var(--n-2);
     border: 1px solid var(--n-3);
     border-radius: var(--r-md);
-  }
-  .glyph {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    border-radius: var(--r-sm);
-    background: var(--n-3);
-    color: var(--n-7);
   }
   .info {
     flex: 1;

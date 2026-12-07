@@ -55,6 +55,85 @@
   const target = app.target!;
   const key = app.chatKey!;
 
+  // ── La barra de herramientas ─────────────────────────────────────────
+
+  /** La orilla del tablero a la que está pegada la barra. */
+  type Edge = 'top' | 'bottom' | 'left' | 'right';
+  const EDGES: Edge[] = ['top', 'bottom', 'left', 'right'];
+  const BAR_KEY = 'friendzz.tablero.barra';
+
+  function savedEdge(): Edge {
+    try {
+      const saved = localStorage.getItem(BAR_KEY) as Edge | null;
+      if (saved && EDGES.includes(saved)) return saved;
+    } catch {
+      // Sin ajustes guardados, arriba.
+    }
+    return 'top';
+  }
+
+  let edge = $state<Edge>(savedEdge());
+  let bar = $state<HTMLElement>();
+  /** Mientras se arrastra: dónde va la barra y en qué orilla caería. */
+  let barDrag = $state<{ x: number; y: number; target: Edge } | null>(null);
+  let barGrab = { x: 0, y: 0 };
+
+  function moveBar(to: Edge) {
+    edge = to;
+    try {
+      localStorage.setItem(BAR_KEY, to);
+    } catch {
+      // Sin dónde guardarlo, vale hasta cerrar.
+    }
+  }
+
+  function onGripDown(e: PointerEvent) {
+    if (e.button !== 0 || !bar || !host) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const box = bar.getBoundingClientRect();
+    const area = host.getBoundingClientRect();
+    barGrab = { x: e.clientX - box.left, y: e.clientY - box.top };
+    barDrag = { x: box.left - area.left, y: box.top - area.top, target: edge };
+  }
+
+  function onGripMove(e: PointerEvent) {
+    if (!barDrag || !bar || !host) return;
+    const area = host.getBoundingClientRect();
+    const px = Math.min(Math.max(e.clientX - area.left, 0), area.width);
+    const py = Math.min(Math.max(e.clientY - area.top, 0), area.height);
+    // Cae en la orilla que el puntero tenga más cerca.
+    const near: [Edge, number][] = [
+      ['top', py],
+      ['bottom', area.height - py],
+      ['left', px],
+      ['right', area.width - px],
+    ];
+    near.sort((a, b) => a[1] - b[1]);
+    barDrag = {
+      x: Math.min(Math.max(e.clientX - area.left - barGrab.x, 0), area.width - bar.offsetWidth),
+      y: Math.min(Math.max(e.clientY - area.top - barGrab.y, 0), area.height - bar.offsetHeight),
+      target: near[0][0],
+    };
+  }
+
+  function onGripUp() {
+    if (!barDrag) return;
+    moveBar(barDrag.target);
+    barDrag = null;
+  }
+
+  /** Con el teclado, cada flecha la lleva a su orilla. */
+  function onGripKey(e: KeyboardEvent) {
+    const to = ({ ArrowUp: 'top', ArrowDown: 'bottom', ArrowLeft: 'left', ArrowRight: 'right' } as const)[
+      e.key as 'ArrowUp'
+    ];
+    if (!to) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveBar(to);
+  }
+
   let canvas = $state<HTMLCanvasElement>();
   let host = $state<HTMLElement>();
   let editor = $state<HTMLTextAreaElement>();
@@ -945,7 +1024,7 @@
 
 <svelte:window onkeydown={onKeyDown} onkeyup={onKeyUp} />
 
-<div class="board" bind:this={host}>
+<div class="board" data-bar={edge} bind:this={host}>
   <canvas
     bind:this={canvas}
     style:cursor={cursorStyle}
@@ -995,22 +1074,47 @@
     </div>
   {/if}
 
-  <div class="toolbar" role="toolbar" aria-label={t('Herramientas')}>
-    {#each TOOLS as entry (entry.id)}
-      <button
-        class="tool"
-        class:on={tool === entry.id}
-        onclick={() => chooseTool(entry.id)}
-        title="{entry.label()} ({entry.key})"
-        aria-label={entry.label()}
-        aria-pressed={tool === entry.id}
-      >
-        <Icon name={entry.icon} size={18} />
-      </button>
-    {/each}
-  </div>
-
-  <div class="styles">
+  {#if barDrag}
+    <div class="drop" data-edge={barDrag.target}></div>
+  {/if}
+  <div
+    class="toolbar"
+    class:dragging={barDrag}
+    data-edge={edge}
+    bind:this={bar}
+    style:left={barDrag ? `${barDrag.x}px` : undefined}
+    style:top={barDrag ? `${barDrag.y}px` : undefined}
+    role="toolbar"
+    aria-label={t('Herramientas')}
+    aria-orientation={edge === 'left' || edge === 'right' ? 'vertical' : 'horizontal'}
+  >
+    <button
+      class="grip"
+      onpointerdown={onGripDown}
+      onpointermove={onGripMove}
+      onpointerup={onGripUp}
+      onpointercancel={onGripUp}
+      onkeydown={onGripKey}
+      title={t('Arrastra la barra a otra orilla')}
+      aria-label={t('Mover la barra: arrástrala a otra orilla o usa las flechas')}
+    >
+      <Icon name="grip" size={16} />
+    </button>
+    <div class="tools">
+      {#each TOOLS as entry (entry.id)}
+        <button
+          class="tool"
+          class:on={tool === entry.id}
+          onclick={() => chooseTool(entry.id)}
+          title="{entry.label()} ({entry.key})"
+          aria-label={entry.label()}
+          aria-pressed={tool === entry.id}
+        >
+          <Icon name={entry.icon} size={18} />
+        </button>
+      {/each}
+    </div>
+    <span class="rule"></span>
     <div class="swatches" role="group" aria-label={t('Color')}>
       {#each COLORS as c (c)}
         <button
@@ -1023,11 +1127,12 @@
         ></button>
       {/each}
     </div>
+    <span class="rule"></span>
     <div class="sizes" role="group" aria-label={t('Grosor')}>
       {#each SIZE_NAMES as sizeName, i (i)}
         {@const name = sizeName()}
         <button
-          class="tool"
+          class="tool size"
           class:on={sizeIndex === i}
           onclick={() => restyle({ sizeIndex: i })}
           title={name}
@@ -1039,6 +1144,7 @@
       {/each}
     </div>
     {#if selectedCount > 0}
+      <span class="rule"></span>
       <button class="tool danger" onclick={removeSelected} title={t('Eliminar (Supr)')} aria-label={t('Eliminar')}>
         <Icon name="trash" size={18} />
       </button>
@@ -1136,7 +1242,6 @@
     font-size: var(--t-sm);
   }
   .toolbar,
-  .styles,
   .corner,
   .people {
     position: absolute;
@@ -1149,22 +1254,148 @@
     border-radius: var(--r-md);
     box-shadow: var(--shadow-pop);
   }
+  /* Una sola barra, pegada a la orilla que se elija. Arriba y abajo va
+     tumbada; a los lados, de pie y de dos en fondo para no ser tan alta. */
   .toolbar {
-    top: var(--s-3);
-    left: 50%;
-    transform: translateX(-50%);
+    gap: var(--s-1);
+    max-width: calc(100% - 2 * var(--s-3));
+    max-height: calc(100% - 2 * var(--s-3));
+    flex-wrap: wrap;
+    justify-content: center;
   }
-  .styles {
-    top: 50%;
+  /* Centrada con márgenes y no con `left: 50%`, que le dejaría solo medio
+     tablero de ancho y la partiría en dos filas. */
+  .toolbar[data-edge='top'],
+  .toolbar[data-edge='bottom'] {
     left: var(--s-3);
-    transform: translateY(-50%);
-    flex-direction: column;
-    gap: var(--s-2);
-    padding: var(--s-2);
+    right: var(--s-3);
+    width: fit-content;
+    margin-inline: auto;
   }
+  .toolbar[data-edge='top'] {
+    top: var(--s-3);
+  }
+  .toolbar[data-edge='bottom'] {
+    bottom: var(--s-3);
+  }
+  .toolbar[data-edge='left'],
+  .toolbar[data-edge='right'] {
+    top: var(--s-3);
+    bottom: var(--s-3);
+    height: fit-content;
+    margin-block: auto;
+    flex-direction: column;
+  }
+  .toolbar[data-edge='left'] {
+    left: var(--s-3);
+  }
+  .toolbar[data-edge='right'] {
+    right: var(--s-3);
+  }
+  /* Arrastrándola sigue al puntero, con la forma que tenía. */
+  .toolbar.dragging {
+    right: auto;
+    bottom: auto;
+    margin: 0;
+    opacity: 0.92;
+    z-index: 2;
+  }
+  .grip {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 34px;
+    border-radius: var(--r-sm);
+    color: var(--n-6);
+    cursor: grab;
+    touch-action: none;
+  }
+  .grip:hover {
+    background: var(--n-3);
+    color: var(--n-7);
+  }
+  .dragging .grip {
+    cursor: grabbing;
+  }
+  .toolbar[data-edge='left'] .grip,
+  .toolbar[data-edge='right'] .grip {
+    width: 100%;
+    height: 18px;
+  }
+  .toolbar[data-edge='left'] .grip :global(svg),
+  .toolbar[data-edge='right'] .grip :global(svg) {
+    transform: rotate(90deg);
+  }
+  .tools {
+    display: flex;
+    gap: 2px;
+  }
+  .toolbar[data-edge='left'] .tools,
+  .toolbar[data-edge='right'] .tools {
+    display: grid;
+    grid-template-columns: repeat(2, 34px);
+  }
+  .rule {
+    align-self: stretch;
+    width: 1px;
+    margin: var(--s-1) var(--s-1);
+    background: var(--n-4);
+  }
+  .toolbar[data-edge='left'] .rule,
+  .toolbar[data-edge='right'] .rule {
+    width: auto;
+    height: 1px;
+    margin: var(--s-1) 0;
+  }
+  /* Dónde caería la barra si se suelta ahora. */
+  .drop {
+    position: absolute;
+    border-radius: var(--r-full);
+    background: var(--accent);
+    opacity: 0.7;
+    pointer-events: none;
+  }
+  .drop[data-edge='top'],
+  .drop[data-edge='bottom'] {
+    left: 25%;
+    right: 25%;
+    height: 4px;
+  }
+  .drop[data-edge='top'] {
+    top: var(--s-1);
+  }
+  .drop[data-edge='bottom'] {
+    bottom: var(--s-1);
+  }
+  .drop[data-edge='left'],
+  .drop[data-edge='right'] {
+    top: 25%;
+    bottom: 25%;
+    width: 4px;
+  }
+  .drop[data-edge='left'] {
+    left: var(--s-1);
+  }
+  .drop[data-edge='right'] {
+    right: var(--s-1);
+  }
+  /* Deshacer y el zoom dejan sitio a la barra: van a la esquina de abajo a
+     la izquierda, salvo con la barra abajo o a la izquierda. */
   .corner {
     left: var(--s-3);
     bottom: var(--s-3);
+  }
+  .board[data-bar='bottom'] .corner {
+    top: var(--s-3);
+    bottom: auto;
+  }
+  .board[data-bar='left'] .corner {
+    left: auto;
+    right: var(--s-3);
+  }
+  .board[data-bar='right'] .people {
+    right: auto;
+    left: var(--s-3);
   }
   .people {
     top: var(--s-3);
@@ -1206,8 +1437,14 @@
   }
   .swatches {
     display: grid;
-    grid-template-columns: repeat(2, 22px);
+    grid-template-columns: repeat(4, 22px);
     gap: var(--s-1);
+    padding: 0 var(--s-1);
+  }
+  .toolbar[data-edge='left'] .swatches,
+  .toolbar[data-edge='right'] .swatches {
+    grid-template-columns: repeat(2, 22px);
+    padding: var(--s-1) 0;
   }
   .swatch {
     width: 22px;
@@ -1226,10 +1463,12 @@
   }
   .sizes {
     display: flex;
-    flex-direction: column;
     gap: 2px;
-    padding-top: var(--s-2);
-    border-top: 1px solid var(--n-4);
+  }
+  /* De pie, los tres grosores caben en una fila si son más estrechos. */
+  .toolbar[data-edge='left'] .size,
+  .toolbar[data-edge='right'] .size {
+    width: 22px;
   }
   .dot {
     border-radius: var(--r-full);

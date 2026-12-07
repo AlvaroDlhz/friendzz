@@ -20,7 +20,7 @@ use crate::{
         hex, open_payload, pq_sign_event, seal_payload, server_log_id, status_name, valid_artifact,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
         valid_poll_vote, valid_text, MAX_CHANNELS, handle_from_name, handle_suffix, valid_handle,
-        valid_mentions, valid_task,
+        valid_mentions, valid_task, now_ms, open_private, valid_calendar,
     },
     files::{
         DEFAULT_FILE_LIMIT, FILE_LIMITS, FileRef, FileStore, PackRef, thumb_mime, valid_sticker,
@@ -28,13 +28,19 @@ use crate::{
     links::{self, LinkPreview},
     proto::LogClock,
     views::{
-        BoardItemView, TaskView, ChannelView, ContactView, FileView, InboxView, LinkItem, LinkView,
+        BoardItemView, CalendarEventView, CalendarPersonView, TaskView, ChannelView, ContactView, FileView, InboxView, LinkItem, LinkView,
         MediaCounts, PreviewView,
         BanView, GifView, MemberView, MessageView, PollOptionView, PollView, ReactionView, ReplyView,
         ServerView, StickerPackView,
         StickerRefView, StickerView, MentionView, PersonView, ThreadView, HostView,
     },
 };
+
+/// Ajuste: de quién se descargan solas las imágenes.
+pub const AUTO_IMAGES: &str = "auto_images";
+pub const AUTO_IMAGES_MODES: [&str; 3] = ["all", "contacts", "none"];
+/// Cuánto tiempo es «recién llegado» quien entra a un servidor.
+pub const NEWCOMER_MS: u64 = 3 * 24 * 3600 * 1000;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(
@@ -211,6 +217,14 @@ CREATE TABLE IF NOT EXISTS file_limits(
     bytes INTEGER NOT NULL,
     PRIMARY KEY(log, at)
 ) WITHOUT ROWID;
+-- Cada cambio de quién puede enviar archivos a un servidor: cualquiera
+-- (`open`) o solo el dueño y los administradores.
+CREATE TABLE IF NOT EXISTS file_policies(
+    log BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    open INTEGER NOT NULL,
+    PRIMARY KEY(log, at)
+) WITHOUT ROWID;
 -- Mensajes que quitó un moderador. Se recuerdan para no enseñarlos si
 -- llegan después que la orden de quitarlos.
 CREATE TABLE IF NOT EXISTS removed(
@@ -319,6 +333,46 @@ CREATE TABLE IF NOT EXISTS task_marks(
     done INTEGER NOT NULL,
     ts INTEGER NOT NULL,
     PRIMARY KEY(task, author)
+) WITHOUT ROWID;
+-- Eventos del calendario de cada canal. `secret` es la clave con la que
+-- llegó, si es solo para unas personas; `first`, el evento que lo creó.
+CREATE TABLE IF NOT EXISTS calendar(
+    id BLOB PRIMARY KEY,
+    log BLOB NOT NULL,
+    channel BLOB NOT NULL,
+    author BLOB NOT NULL,
+    title TEXT NOT NULL,
+    note TEXT NOT NULL,
+    starts INTEGER NOT NULL,
+    ends INTEGER NOT NULL,
+    all_day INTEGER NOT NULL,
+    color INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    secret BLOB,
+    first BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS calendar_place ON calendar(log, channel, starts);
+-- Claves de contenidos reservados a unas personas (`Private`) que tengo.
+CREATE TABLE IF NOT EXISTS secrets(
+    log BLOB NOT NULL,
+    id BLOB NOT NULL,
+    key BLOB NOT NULL,
+    PRIMARY KEY(log, id)
+) WITHOUT ROWID;
+-- A quién va dirigido lo cifrado con cada una: solo a ellos se les da.
+CREATE TABLE IF NOT EXISTS secret_members(
+    log BLOB NOT NULL,
+    secret BLOB NOT NULL,
+    member BLOB NOT NULL,
+    PRIMARY KEY(log, secret, member)
+) WITHOUT ROWID;
+-- Contenidos reservados que tengo guardados sin su clave. Si no son para
+-- mí, se quedan así.
+CREATE TABLE IF NOT EXISTS private_waiting(
+    log BLOB NOT NULL,
+    event BLOB NOT NULL,
+    secret BLOB NOT NULL,
+    PRIMARY KEY(log, event)
 ) WITHOUT ROWID;
 -- Artefactos activados en cada canal (el tablero, por ahora).
 CREATE TABLE IF NOT EXISTS artifacts(
@@ -492,6 +546,23 @@ pub struct InviteRow {
 }
 
 #[derive(Debug, Clone)]
+/// Un evento del calendario, tal como está guardado.
+pub struct CalendarInfo {
+    pub id: Id32,
+    pub channel: ChannelId,
+    pub author: Id32,
+    pub title: String,
+    pub note: String,
+    pub start: u64,
+    pub end: u64,
+    pub all_day: bool,
+    pub color: u8,
+    /// La clave con la que llegó, si es solo para unas personas.
+    pub secret: Option<EpochId>,
+    /// A quién va dirigido, con su autor; vacío si es para todos.
+    pub audience: Vec<Id32>,
+}
+
 pub struct LogInfo {
     pub is_server: bool,
     pub owner: Option<Id32>,
@@ -949,7 +1020,7 @@ impl Store {
             let (raw, favorite) = row?;
             if let Ok(file) = postcard::from_bytes::<FileRef>(&raw) {
                 out.push(GifView {
-                    file: self.file_view(file),
+                    file: self.file_view(file, true),
                     favorite,
                 });
             }
@@ -974,8 +1045,10 @@ impl Store {
         Ok(())
     }
 
-    fn file_view(&self, f: FileRef) -> FileView {
+    /// `trusted`: si lo de quien lo envió se descarga y se enseña solo.
+    fn file_view(&self, f: FileRef, trusted: bool) -> FileView {
         FileView {
+            trusted,
             id: hex(&f.id),
             kind: f.kind(),
             thumb: thumb_mime(&f.thumb)
@@ -1154,21 +1227,24 @@ impl Store {
     ///
     /// Con `all`, todos los que faltan, sean lo que sean: es lo que guarda
     /// el equipo que aloja el servidor.
-    pub fn wanted_files(&self, log: &Id32, all: bool) -> Result<Vec<Id32>> {
+    pub fn wanted_files(&self, log: &Id32, all: bool, me: &Id32, now: u64) -> Result<Vec<Id32>> {
         let Some(files) = &self.files else {
             return Ok(Vec::new());
         };
         let mut q = self.db.prepare(
-            "SELECT file FROM messages WHERE log = ?1 AND file IS NOT NULL
+            "SELECT file, author FROM messages WHERE log = ?1 AND file IS NOT NULL
              ORDER BY ts DESC LIMIT ?2",
         )?;
         let limit: i64 = if all { -1 } else { 200 };
-        let rows = q.query_map(params![log, limit], |r| r.get::<_, Vec<u8>>(0))?;
+        let rows = q.query_map(params![log, limit], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Id32>(1)?))
+        })?;
         let mut out = Vec::new();
         for row in rows {
-            if let Ok(file) = postcard::from_bytes::<FileRef>(&row?)
-                && (all || file.auto_download())
+            let (raw, author) = row?;
+            if let Ok(file) = postcard::from_bytes::<FileRef>(&raw)
                 && !files.has(&file.id)
+                && (all || (file.auto_download() && self.trusts_images(log, &author, me, now)?))
             {
                 out.push(file.id);
             }
@@ -2033,6 +2109,70 @@ impl Store {
         )? > 0)
     }
 
+    /// Si cualquier miembro puede enviar ahora archivos a ese servidor.
+    pub fn files_open(&self, log: &Id32, now: u64) -> Result<bool> {
+        files_open_at(&self.db, log, now)
+    }
+
+    /// Si `id` puede enviar ahora un archivo a ese chat.
+    pub fn can_send_files(&self, log: &Id32, id: &Id32, now: u64) -> Result<bool> {
+        let is_server = self.log_info(log)?.is_some_and(|i| i.is_server);
+        Ok(!is_server || may_send_files(&self.db, log, id, now)?)
+    }
+
+    /// De quién se descargan solas las imágenes: `all`, `contacts` o `none`.
+    pub fn auto_images(&self) -> Result<&'static str> {
+        let saved = self.setting(AUTO_IMAGES)?;
+        Ok(AUTO_IMAGES_MODES
+            .into_iter()
+            .find(|mode| Some(*mode) == saved.as_deref())
+            .unwrap_or("all"))
+    }
+
+    /// Si las imágenes que `author` envía a `log` se descargan y se enseñan
+    /// solas. Con el ajuste en `all` se exceptúa a quien acaba de entrar a
+    /// un servidor y no es contacto mío ni lo gestiona: es desde donde un
+    /// desconocido puede hacer llegar una imagen a mucha gente a la vez.
+    pub fn trusts_images(&self, log: &Id32, author: &Id32, me: &Id32, now: u64) -> Result<bool> {
+        if author == me {
+            return Ok(true);
+        }
+        let mode = self.auto_images()?;
+        if mode == "none" {
+            return Ok(false);
+        }
+        let contact: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM logs WHERE kind = 0 AND peer = ?1)",
+            params![author],
+            |r| r.get(0),
+        )?;
+        if contact || mode == "contacts" {
+            return Ok(contact);
+        }
+        let Some(info) = self.log_info(log)?.filter(|i| i.is_server) else {
+            return Ok(true);
+        };
+        if info.owner.as_ref() == Some(author) || is_admin(&self.db, log, author)? {
+            return Ok(true);
+        }
+        let added: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT added FROM member_times WHERE log = ?1 AND member = ?2",
+                params![log, author],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(added.is_none_or(|added| (added as u64).saturating_add(NEWCOMER_MS) <= now))
+    }
+
+    /// Mis registros que siguen en uso.
+    pub fn live_logs(&self) -> Result<Vec<Id32>> {
+        let mut q = self.db.prepare("SELECT id FROM logs WHERE gone = 0")?;
+        let rows = q.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Si en ese servidor solo invitan el dueño y los administradores.
     pub fn invites_closed(&self, log: &Id32) -> Result<bool> {
         Ok(self
@@ -2660,6 +2800,8 @@ impl Store {
                 handle: String::new(),
                 handle_clash: false,
                 file_limit: DEFAULT_FILE_LIMIT,
+                files_open: true,
+                can_send_files: true,
                 host: host.map(|host| HostView {
                     id: hex(&host),
                     name: host_name.unwrap_or_default(),
@@ -2674,6 +2816,8 @@ impl Store {
         for server in &mut out {
             (server.silenced, server.silenced_until) = self.silence(&server.raw, me, now)?;
             server.file_limit = file_limit_at(&self.db, &server.raw, true, now)?;
+            server.files_open = files_open_at(&self.db, &server.raw, now)?;
+            server.can_send_files = server.files_open || server.is_owner || server.is_admin;
             if let Some(info) = self.server_handles(&server.raw)?.get(me) {
                 server.handle = info.shown(me);
                 server.handle_clash = info.clash;
@@ -3157,6 +3301,212 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // ── Contenidos reservados ───────────────────────────────────────────
+
+    /// Crea la clave de un contenido para `members` y la guarda.
+    pub fn new_secret(&mut self, log: &Id32, members: &[Id32]) -> Result<Key> {
+        let key: Key = crypto::random();
+        let id = epoch_id(&key);
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO secrets(log, id, key) VALUES(?1, ?2, ?3)",
+            params![log, id, key],
+        )?;
+        for member in members {
+            tx.execute(
+                "INSERT OR IGNORE INTO secret_members(log, secret, member) VALUES(?1, ?2, ?3)",
+                params![log, id, member],
+            )?;
+        }
+        tx.commit()?;
+        Ok(key)
+    }
+
+    pub fn private_key(&self, log: &Id32, id: &EpochId) -> Result<Option<Key>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT key FROM secrets WHERE log = ?1 AND id = ?2",
+                params![log, id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// De las claves pedidas, las que tengo y son para `peer`.
+    pub fn secrets_for(&self, log: &Id32, ids: &[EpochId], peer: &Id32) -> Result<Vec<Key>> {
+        let mut out = Vec::new();
+        for id in ids {
+            let key: Option<Key> = self
+                .db
+                .query_row(
+                    "SELECT s.key FROM secrets s JOIN secret_members m
+                         ON m.log = s.log AND m.secret = s.id
+                     WHERE s.log = ?1 AND s.id = ?2 AND m.member = ?3",
+                    params![log, id, peer],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            out.extend(key);
+        }
+        Ok(out)
+    }
+
+    /// Claves de contenidos reservados de `log` que tengo guardados sin
+    /// poder leer.
+    pub fn wanted_secrets(&self, log: &Id32) -> Result<Vec<EpochId>> {
+        let mut q = self
+            .db
+            .prepare("SELECT DISTINCT secret FROM private_waiting WHERE log = ?1 LIMIT 256")?;
+        let rows = q.query_map(params![log], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Guarda la clave de un contenido reservado y aplica lo que la estaba
+    /// esperando. Devuelve los eventos que tuvieron efecto.
+    pub fn add_secret(&mut self, log: &Id32, key: &Key, now: u64) -> Result<Vec<Id32>> {
+        let secret = epoch_id(key);
+        let tx = self.db.transaction()?;
+        let Some(info) = log_info(&tx, log)? else {
+            return Ok(Vec::new());
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO secrets(log, id, key) VALUES(?1, ?2, ?3)",
+            params![log, secret, key],
+        )?;
+        let waiting: Vec<Id32> = {
+            let mut q =
+                tx.prepare("SELECT event FROM private_waiting WHERE log = ?1 AND secret = ?2")?;
+            q.query_map(params![log, secret], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut out = Vec::new();
+        for event in waiting {
+            let body: Option<Vec<u8>> = tx
+                .query_row("SELECT body FROM events WHERE id = ?1", params![event], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            let mut keep = false;
+            if let Some(b) = body.as_deref().and_then(decode_body) {
+                let content = match &b.payload {
+                    Payload::Sealed { epoch, data } => match epoch_key(&tx, log, epoch)? {
+                        Some(k) => open_payload(&k, &b.log, &b.author, b.seq, data),
+                        None => None,
+                    },
+                    other => Some(other.clone()),
+                };
+                if let Some(Payload::Private { secret: s, data }) = &content
+                    && *s == secret
+                {
+                    let ts = b.ts.min(now);
+                    match apply_private(&tx, log, &b.author, &event, s, data, info.is_server, ts)? {
+                        Outcome::Applied => out.push(event),
+                        // Falta el canal: sigue esperando.
+                        Outcome::NotReady => keep = true,
+                        _ => {}
+                    }
+                }
+            }
+            if !keep {
+                tx.execute(
+                    "DELETE FROM private_waiting WHERE log = ?1 AND event = ?2",
+                    params![log, event],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(out)
+    }
+
+    // ── Calendario ──────────────────────────────────────────────────────
+
+    /// Los eventos del calendario de un canal que puedo ver, por fecha.
+    pub fn calendar(&self, log: &Id32, channel: &ChannelId) -> Result<Vec<CalendarEventView>> {
+        let ids: Vec<Id32> = {
+            let mut q = self.db.prepare(
+                "SELECT id FROM calendar WHERE log = ?1 AND channel = ?2 ORDER BY starts, id",
+            )?;
+            q.query_map(params![log, channel], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(info) = self.calendar_event(log, &id)? else {
+                continue;
+            };
+            let mut audience = Vec::new();
+            for member in info.audience.iter().filter(|m| **m != info.author) {
+                audience.push(CalendarPersonView {
+                    id: hex(member),
+                    name: self.peer_name(member)?,
+                });
+            }
+            out.push(CalendarEventView {
+                id: hex(&info.id),
+                title: info.title,
+                note: info.note,
+                start: info.start,
+                end: info.end,
+                all_day: info.all_day,
+                color: info.color,
+                private: info.secret.is_some(),
+                audience,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Un evento del calendario, por su identificador.
+    pub fn calendar_event(&self, log: &Id32, id: &Id32) -> Result<Option<CalendarInfo>> {
+        self.calendar_where("id", log, id)
+    }
+
+    /// El evento del calendario que creó el evento `event` del registro.
+    pub fn calendar_created_by(&self, log: &Id32, event: &Id32) -> Result<Option<CalendarInfo>> {
+        self.calendar_where("first", log, event)
+    }
+
+    fn calendar_where(&self, column: &str, log: &Id32, value: &Id32) -> Result<Option<CalendarInfo>> {
+        let info = self
+            .db
+            .query_row(
+                &format!(
+                    "SELECT id, channel, author, title, note, starts, ends, all_day, color, secret
+                     FROM calendar WHERE log = ?1 AND {column} = ?2"
+                ),
+                params![log, value],
+                |r| {
+                    Ok(CalendarInfo {
+                        id: r.get(0)?,
+                        channel: r.get(1)?,
+                        author: r.get(2)?,
+                        title: r.get(3)?,
+                        note: r.get(4)?,
+                        start: r.get::<_, i64>(5)? as u64,
+                        end: r.get::<_, i64>(6)? as u64,
+                        all_day: r.get(7)?,
+                        color: r.get(8)?,
+                        secret: r.get(9)?,
+                        audience: Vec::new(),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut info) = info else {
+            return Ok(None);
+        };
+        if let Some(secret) = &info.secret {
+            let mut q = self.db.prepare(
+                "SELECT member FROM secret_members WHERE log = ?1 AND secret = ?2 ORDER BY member",
+            )?;
+            info.audience = q
+                .query_map(params![log, secret], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+        Ok(Some(info))
+    }
+
     /// Las tareas de la lista de un canal, por orden de creación.
     pub fn tasks(&self, log: &Id32, channel: &ChannelId, me: &Id32) -> Result<Vec<TaskView>> {
         let rows: Vec<(Id32, String, String, Id32, Id32, Option<String>, i64)> = {
@@ -3608,10 +3958,16 @@ impl Store {
             edited: row.edited,
             reply_to,
             reactions,
-            file: row
+            file: match row
                 .file
                 .and_then(|raw| postcard::from_bytes::<FileRef>(&raw).ok())
-                .map(|f| self.file_view(f)),
+            {
+                Some(f) => {
+                    let trusted = self.trusts_images(&row.log, &row.author, me, now_ms())?;
+                    Some(self.file_view(f, trusted))
+                }
+                None => None,
+            },
         })
     }
 }
@@ -4117,6 +4473,15 @@ fn apply_event(
                     effective = true;
                 }
             }
+            Payload::ServerFilePolicy { open } => {
+                if owner {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO file_policies(log, at, open) VALUES(?1, ?2, ?3)",
+                        params![b.log, ts as i64, open],
+                    )?;
+                    effective = true;
+                }
+            }
             Payload::ServerHost { host } => {
                 // Solo el dueño, y solo en su propio equipo.
                 if owner && host.is_none_or(|host| host == b.author) {
@@ -4281,7 +4646,7 @@ fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<b
              (SELECT id FROM messages WHERE log = ?1 AND channel = ?2)",
         params![log, channel],
     )?;
-    for table in ["messages", "links", "artifacts", "board"] {
+    for table in ["messages", "links", "artifacts", "board", "calendar"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE log = ?1 AND channel = ?2"),
             params![log, channel],
@@ -4428,6 +4793,29 @@ fn file_limit_at(db: &Connection, log: &Id32, is_server: bool, ts: u64) -> Resul
     Ok(bytes.map_or(DEFAULT_FILE_LIMIT, |b| b as u64))
 }
 
+/// Si cualquier miembro podía enviar archivos a `log` en el instante `ts`.
+fn files_open_at(db: &Connection, log: &Id32, ts: u64) -> Result<bool> {
+    let open: Option<bool> = db
+        .query_row(
+            "SELECT open FROM file_policies WHERE log = ?1 AND at <= ?2
+             ORDER BY at DESC LIMIT 1",
+            params![log, ts as i64],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(open.unwrap_or(true))
+}
+
+/// Si `author` podía enviar un archivo a ese servidor en el instante `ts`:
+/// cualquiera mientras esté abierto; si no, el dueño y los administradores.
+fn may_send_files(db: &Connection, log: &Id32, author: &Id32, ts: u64) -> Result<bool> {
+    if files_open_at(db, log, ts)? {
+        return Ok(true);
+    }
+    let owner = log_info(db, log)?.and_then(|i| i.owner);
+    Ok(owner.as_ref() == Some(author) || is_admin(db, log, author)?)
+}
+
 /// Si `member` está silenciado en el instante `ts`, hasta cuándo.
 fn silenced_until(db: &Connection, log: &Id32, member: &Id32, ts: u64) -> Result<Option<u64>> {
     let until: Option<i64> = db
@@ -4467,6 +4855,11 @@ fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
         "handles",
         "handle_fixes",
         "file_limits",
+        "file_policies",
+        "calendar",
+        "secrets",
+        "secret_members",
+        "private_waiting",
         "tasks",
         "task_marks",
     ] {
@@ -4625,6 +5018,125 @@ fn board_set(
     )?)
 }
 
+/// Aplica un contenido reservado a unas personas. Sin su clave se apunta
+/// para cuando llegue, si es que es para mí.
+#[allow(clippy::too_many_arguments)]
+fn apply_private(
+    tx: &Transaction,
+    log: &Id32,
+    author: &Id32,
+    event: &Id32,
+    secret: &EpochId,
+    data: &[u8],
+    is_server: bool,
+    ts: u64,
+) -> Result<Outcome> {
+    let key: Option<Key> = tx
+        .query_row(
+            "SELECT key FROM secrets WHERE log = ?1 AND id = ?2",
+            params![log, secret],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(key) = key else {
+        tx.execute(
+            "INSERT OR IGNORE INTO private_waiting(log, event, secret) VALUES(?1, ?2, ?3)",
+            params![log, event, secret],
+        )?;
+        return Ok(Outcome::Ignored);
+    };
+    match open_private(&key, log, author, data) {
+        // Lo reservado lleva siempre a quién va.
+        Some(put @ Payload::CalendarPut { .. }) => {
+            let Payload::CalendarPut { audience, .. } = &put else {
+                unreachable!()
+            };
+            if audience.is_empty() {
+                return Ok(Outcome::Ignored);
+            }
+            calendar_put(tx, log, author, event, &put, Some(secret), is_server, ts)
+        }
+        _ => Ok(Outcome::Ignored),
+    }
+}
+
+/// Pone o cambia un evento del calendario, salvo que ya tenga un cambio más
+/// reciente. Solo el dueño del servidor. Con `secret`, es la clave con la
+/// que llegó y se apunta a quién va dirigido.
+#[allow(clippy::too_many_arguments)]
+fn calendar_put(
+    tx: &Transaction,
+    log: &Id32,
+    author: &Id32,
+    event: &Id32,
+    put: &Payload,
+    secret: Option<&EpochId>,
+    is_server: bool,
+    ts: u64,
+) -> Result<Outcome> {
+    let Payload::CalendarPut {
+        channel,
+        id,
+        title,
+        note,
+        start,
+        end,
+        all_day,
+        color,
+        audience,
+    } = put
+    else {
+        return Ok(Outcome::Ignored);
+    };
+    if !is_server || !valid_calendar(title, note, *start, *end, *color, audience) {
+        return Ok(Outcome::Ignored);
+    }
+    if let Some(early) = board_channel(tx, log, channel, is_server)? {
+        return Ok(early);
+    }
+    let owner = log_info(tx, log)?.and_then(|i| i.owner);
+    if owner.as_ref() != Some(author) {
+        return Ok(Outcome::Ignored);
+    }
+    let n = tx.execute(
+        "INSERT INTO calendar(id, log, channel, author, title, note, starts, ends, all_day, color, ts, secret, first)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT(id) DO UPDATE SET
+             title = excluded.title, note = excluded.note, starts = excluded.starts,
+             ends = excluded.ends, all_day = excluded.all_day, color = excluded.color,
+             ts = excluded.ts, secret = excluded.secret
+         WHERE calendar.log = excluded.log AND calendar.author = excluded.author
+           AND excluded.ts >= calendar.ts",
+        params![
+            id,
+            log,
+            channel,
+            author,
+            title,
+            note,
+            *start as i64,
+            *end as i64,
+            all_day,
+            color,
+            ts as i64,
+            secret,
+            event
+        ],
+    )?;
+    if n == 0 {
+        return Ok(Outcome::Ignored);
+    }
+    if let Some(secret) = secret {
+        for member in audience.iter().chain([author]) {
+            tx.execute(
+                "INSERT OR IGNORE INTO secret_members(log, secret, member) VALUES(?1, ?2, ?3)",
+                params![log, secret, member],
+            )?;
+        }
+    }
+    Ok(Outcome::Applied)
+}
+
 /// Aplica un evento de mensajería (mensaje, respuesta, edición, borrado o
 /// reacción) ya en claro.
 fn apply_content(
@@ -4643,6 +5155,9 @@ fn apply_content(
             Outcome::Ignored
         }
     };
+    if let Payload::Private { secret, data } = payload {
+        return apply_private(tx, log, author, id, secret, data, is_server, ts);
+    }
     static NO_TEXT: String = String::new();
     let mut sticker = None;
     let mut poll = None;
@@ -4848,6 +5363,20 @@ fn apply_content(
             for id in ids {
                 n += board_set(tx, log, channel, id, None, ts, author)?;
             }
+            return Ok(done(n));
+        }
+        put @ Payload::CalendarPut { audience, .. } => {
+            // Con público elegido solo vale dentro de un `Private`.
+            if !audience.is_empty() {
+                return Ok(Outcome::Ignored);
+            }
+            return calendar_put(tx, log, author, id, put, None, is_server, ts);
+        }
+        Payload::CalendarDelete { id: target } => {
+            let n = tx.execute(
+                "DELETE FROM calendar WHERE id = ?1 AND log = ?2 AND author = ?3",
+                params![target, log, author],
+            )?;
             return Ok(done(n));
         }
         Payload::TaskAdd {
@@ -5060,9 +5589,12 @@ fn apply_content(
     if !text_ok {
         return Ok(Outcome::Ignored);
     }
+    // Un archivo que hoy no cabe o que su autor no podía enviar se queda
+    // esperando: puede valer cuando llegue lo que el dueño decidió.
     if let Some(file) = file
         && sticker.is_none()
-        && file.size > file_limit_at(tx, log, is_server, ts)?
+        && (file.size > file_limit_at(tx, log, is_server, ts)?
+            || (is_server && !may_send_files(tx, log, author, ts)?))
     {
         return Ok(Outcome::TooBig);
     }

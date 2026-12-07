@@ -2325,6 +2325,210 @@ async fn el_dueno_decide_el_tamano_maximo_de_los_archivos() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn el_dueno_decide_quien_envia_archivos() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let b_id = b.me().unwrap().id;
+
+    let server = a.create_server("Empresa").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    eventually("Beto entra", || async { b.servers().unwrap().len() == 1 }).await;
+    assert!(b.servers().unwrap()[0].can_send_files);
+
+    let send = |n: &Node, mime: &str, text: &str| {
+        let upload = n.upload_begin().unwrap();
+        n.upload_append(&upload, text.as_bytes()).unwrap();
+        n.send_file(
+            &server,
+            Some(&general),
+            text,
+            None,
+            None,
+            Attachment {
+                upload: &upload,
+                name: "foto.png",
+                mime,
+                thumb: None,
+                width: 0,
+                height: 0,
+            },
+        )
+    };
+    let seen = |n: &Node| n.messages(&server, Some(&general), None, 10).unwrap();
+
+    // Recién llegado y sin ser contacto: su imagen no llega sola, aunque
+    // sea pequeña. La del dueño sí.
+    eventually("Beto envía la suya", || async { send(&b, "image/png", "de Beto").is_ok() }).await;
+    send(&a, "image/png", "de Ana").unwrap();
+    eventually("se ven las dos", || async { seen(&a).len() == 2 && seen(&b).len() == 2 }).await;
+    eventually("a Beto le llega sola la de Ana", || async {
+        seen(&b).iter().all(|m| m.file.as_ref().is_some_and(|f| f.trusted && f.ready))
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let beto = seen(&a).into_iter().find(|m| !m.mine).unwrap().file.unwrap();
+    assert!(!beto.trusted && !beto.ready);
+    // Pidiéndola, llega.
+    a.download(&beto.id).unwrap();
+    eventually("llega al pedirla", || async {
+        seen(&a).iter().all(|m| m.file.as_ref().is_some_and(|f| f.ready))
+    })
+    .await;
+    // Con el ajuste en «nadie», ni la del dueño.
+    assert!(b.set_auto_images("los martes").is_err());
+    b.set_auto_images("none").unwrap();
+    send(&a, "image/png", "otra de Ana").unwrap();
+    eventually("Beto ve la tercera", || async { seen(&b).len() == 3 }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let last = seen(&b).into_iter().find(|m| m.text == "otra de Ana").unwrap().file.unwrap();
+    assert!(!last.trusted && !last.ready);
+    // Al volver a aceptarlas se pide la que faltaba.
+    b.set_auto_images("all").unwrap();
+    eventually("llega la que faltaba", || async {
+        seen(&b).iter().all(|m| m.file.as_ref().is_some_and(|f| f.ready))
+    })
+    .await;
+
+    // Solo el dueño decide quién envía archivos.
+    assert!(b.set_server_files_open(&server, false).is_err());
+    a.set_server_files_open(&server, false).unwrap();
+    eventually("Beto ya no puede", || async { !b.servers().unwrap()[0].can_send_files }).await;
+    assert!(send(&b, "application/zip", "no puedo").is_err());
+    send(&a, "application/zip", "el dueño sí").unwrap();
+    eventually("llega el del dueño", || async { seen(&b).len() == 4 }).await;
+
+    // Un administrador sí puede.
+    a.set_admin(&server, &b_id, true).unwrap();
+    eventually("Beto es administrador", || async { b.servers().unwrap()[0].can_send_files }).await;
+    send(&b, "application/zip", "como administrador").unwrap();
+    eventually("llega el del administrador", || async { seen(&a).len() == 5 }).await;
+    a.set_admin(&server, &b_id, false).unwrap();
+    eventually("Beto deja de serlo", || async { !b.servers().unwrap()[0].can_send_files }).await;
+    assert!(send(&b, "application/zip", "ya no").is_err());
+
+    // Al abrirlo de nuevo, cualquiera.
+    a.set_server_files_open(&server, true).unwrap();
+    eventually("Beto puede otra vez", || async { b.servers().unwrap()[0].can_send_files }).await;
+    send(&b, "application/zip", "otra vez").unwrap();
+    eventually("llega", || async { seen(&a).len() == 6 }).await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn el_calendario_reserva_eventos_a_quien_elija_el_dueno() {
+    const HOUR: u64 = 3600 * 1000;
+    let dirs = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let c = start(&dirs[2], "Caro").await;
+    let (b_id, c_id) = (b.me().unwrap().id, c.me().unwrap().id);
+
+    let server = a.create_server("Empresa").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    for n in [&b, &c] {
+        let invite = a.create_invite(&server, None, None).await.unwrap();
+        n.join_server(&invite).await.unwrap();
+        eventually("entra", || async { n.channels(&server).is_ok_and(|c| !c.is_empty()) }).await;
+    }
+    eventually("Ana los ve", || async { a.members(&server).unwrap().len() == 3 }).await;
+
+    // Solo el dueño lo activa y lo lleva.
+    assert!(b.add_calendar(&server, Some(&general)).is_err());
+    a.add_calendar(&server, Some(&general)).unwrap();
+    let titles = |n: &Node| -> Vec<String> {
+        n.calendar(&server, Some(&general))
+            .unwrap()
+            .into_iter()
+            .map(|e| e.title)
+            .collect()
+    };
+    let put = |n: &Node, id: Option<&str>, title: &str, who: &[&String]| {
+        let who: Vec<String> = who.iter().map(|s| s.to_string()).collect();
+        n.calendar_put(&server, Some(&general), id, title, "", 10 * HOUR, 11 * HOUR, false, 2, &who)
+    };
+    assert!(put(&b, None, "de Beto", &[]).is_err());
+    assert!(put(&a, None, "  ", &[]).is_err());
+
+    // Uno para todos.
+    put(&a, None, "Reunión general", &[]).unwrap();
+    eventually("todos ven el general", || async {
+        titles(&b) == ["Reunión general"] && titles(&c) == ["Reunión general"]
+    })
+    .await;
+
+    // Uno solo para Beto: Caro lo recibe, pero no lo puede leer.
+    let secret = put(&a, None, "Revisión de Beto", &[&b_id]).unwrap();
+    eventually("Beto ve el suyo", || async { titles(&b).len() == 2 }).await;
+    let seen = b.calendar(&server, Some(&general)).unwrap();
+    let event = seen.iter().find(|e| e.title == "Revisión de Beto").unwrap();
+    assert!(event.private && event.audience.len() == 1 && event.audience[0].id == b_id);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(titles(&c), ["Reunión general"]);
+    assert_eq!(titles(&a).len(), 2);
+
+    // Cambiarlo sin tocar quién lo ve es el mismo evento.
+    let again = put(&a, Some(&secret), "Revisión de Beto (nueva hora)", &[&b_id]).unwrap();
+    assert_eq!(again, secret);
+    eventually("Beto ve el cambio", || async {
+        titles(&b).contains(&"Revisión de Beto (nueva hora)".to_string()) && titles(&b).len() == 2
+    })
+    .await;
+    assert_eq!(titles(&c).len(), 1);
+
+    // Al pasárselo a Caro, Beto lo pierde y Caro lo gana.
+    let moved = put(&a, Some(&secret), "Revisión de Caro", &[&c_id]).unwrap();
+    assert_ne!(moved, secret);
+    eventually("cambia de manos", || async {
+        titles(&b) == ["Reunión general"] && titles(&c).contains(&"Revisión de Caro".to_string())
+    })
+    .await;
+    assert_eq!(titles(&a).len(), 2);
+
+    // Quien no estaba conectado pide la clave al volver, y solo se le da
+    // si el evento es para él.
+    b.shutdown().await;
+    put(&a, None, "Para Beto, en su ausencia", &[&b_id]).unwrap();
+    put(&a, None, "Otro para Caro", &[&c_id]).unwrap();
+    eventually("Caro ve el suyo", || async { titles(&c).len() == 3 }).await;
+    let b = start(&dirs[1], "Beto").await;
+    eventually("Beto lo ve al volver", || async {
+        titles(&b).contains(&"Para Beto, en su ausencia".to_string())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(titles(&b).len(), 2);
+    assert!(!titles(&b).contains(&"Otro para Caro".to_string()));
+
+    // Al abrirlo a todos lo ve cualquiera, y al quitarlo desaparece.
+    let open = put(&a, Some(&moved), "Revisión abierta", &[]).unwrap();
+    eventually("lo ven todos", || async {
+        titles(&b).contains(&"Revisión abierta".to_string())
+            && titles(&c).contains(&"Revisión abierta".to_string())
+    })
+    .await;
+    assert!(b.calendar_delete(&server, &open).is_err());
+    a.calendar_delete(&server, &open).unwrap();
+    eventually("desaparece", || async {
+        !titles(&b).contains(&"Revisión abierta".to_string())
+            && !titles(&c).contains(&"Revisión abierta".to_string())
+    })
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn el_dueno_aloja_el_servidor_en_su_equipo() {
     let dirs = [
         TempDir::new().unwrap(),

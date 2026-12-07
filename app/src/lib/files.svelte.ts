@@ -118,8 +118,61 @@ export async function readBlob(file: FileInfo): Promise<Blob> {
   return new Blob(parts, { type });
 }
 
-/** Guarda el archivo donde el usuario elija. Devuelve si se guardó. */
+// ── Programas ─────────────────────────────────────────────────────────
+
+/** Extensiones de lo que el sistema ejecuta o instala al abrirlo. */
+const PROGRAMS = new Set([
+  // Windows
+  'exe', 'msi', 'msix', 'appx', 'bat', 'cmd', 'com', 'scr', 'pif', 'cpl', 'dll', 'ps1', 'vbs',
+  'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta', 'lnk', 'url', 'reg', 'chm',
+  // Linux y macOS
+  'sh', 'bash', 'run', 'bin', 'desktop', 'appimage', 'deb', 'rpm', 'flatpakref', 'command',
+  'app', 'dmg', 'pkg',
+  // Varios sistemas
+  'jar', 'py', 'pl', 'rb', 'apk',
+  // Documentos de Office que llevan macros, e imágenes de disco
+  'docm', 'xlsm', 'pptm', 'iso', 'img', 'vhd',
+]);
+
+/**
+ * El nombre partido en lo de delante y su extensión real: la última, sin los
+ * puntos y espacios de cola que Windows quita al guardar. Así `factura.pdf.exe`
+ * se ve como lo que es.
+ */
+export function splitName(name: string): { stem: string; ext: string } {
+  const clean = name.replace(/[. ]+$/, '');
+  const dot = clean.lastIndexOf('.');
+  if (dot <= 0 || dot === clean.length - 1) return { stem: name, ext: '' };
+  return { stem: clean.slice(0, dot), ext: clean.slice(dot + 1) };
+}
+
+/** Si al abrirlo, el sistema lo ejecutaría o lo instalaría. */
+export function isProgram(name: string): boolean {
+  return PROGRAMS.has(splitName(name).ext.toLowerCase());
+}
+
+/** El programa que se va a guardar, mientras se pregunta si de verdad. */
+export const saveCheck = $state<{ file: FileInfo | null }>({ file: null });
+let answer: ((ok: boolean) => void) | null = null;
+
+export function answerSaveCheck(ok: boolean) {
+  saveCheck.file = null;
+  answer?.(ok);
+  answer = null;
+}
+
+function confirmProgram(file: FileInfo): Promise<boolean> {
+  answer?.(false);
+  saveCheck.file = file;
+  return new Promise((resolve) => (answer = resolve));
+}
+
+/**
+ * Guarda el archivo donde el usuario elija. Devuelve si se guardó. Antes de
+ * guardar un programa se pregunta.
+ */
 export async function save(file: FileInfo): Promise<boolean> {
+  if (isProgram(file.name) && !(await confirmProgram(file))) return false;
   if (inTauri) {
     try {
       return await invoke<boolean>('save_file', { id: file.id, name: file.name });

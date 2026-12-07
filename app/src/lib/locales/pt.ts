@@ -979,6 +979,73 @@ const messages: Messages = {
     'uma tarefa precisa de um título de até 200 caracteres',
   'esa persona no está en el servidor': 'essa pessoa não está no servidor',
   'esa tarea no es tuya': 'essa tarefa não é sua',
+  'Programa': 'Programa',
+  '¿Guardar este programa?': 'Salvar este programa?',
+  '«{name}» es un programa o un instalador: al abrirlo puede hacer cualquier cosa en tu equipo. Guárdalo solo si confías en quien lo envió y esperabas recibirlo.':
+    '“{name}” é um programa ou um instalador: ao abri-lo, ele pode fazer qualquer coisa no seu computador. Salve-o só se você confia em quem enviou e estava esperando recebê-lo.',
+  'No guardar': 'Não salvar',
+  'Guardar de todos modos': 'Salvar mesmo assim',
+  'En este servidor solo el dueño y los administradores envían archivos.':
+    'Neste servidor, só o dono e os administradores enviam arquivos.',
+  'Descargar imágenes sin pedirlas': 'Baixar imagens sem pedir',
+  'De todos': 'De todos',
+  'Solo de mis contactos': 'Só dos meus contatos',
+  'De nadie': 'De ninguém',
+  'Las imágenes de hasta 10 MB se descargan y se muestran solas. Las de quien lleva menos de tres días en un servidor, y no es contacto tuyo ni lo gestiona, esperan siempre a que las pidas. Los demás archivos nunca se descargan sin pedirlos.':
+    'As imagens de até 10 MB são baixadas e exibidas sozinhas. As de quem está há menos de três dias em um servidor, e não é seu contato nem o administra, sempre esperam você pedir. Os demais arquivos nunca são baixados sem você pedir.',
+  'Solo el dueño y los administradores envían archivos':
+    'Só o dono e os administradores enviam arquivos',
+  'El resto de miembros sigue pudiendo escribir y enviar enlaces y stickers. Lo ya enviado se queda como está.':
+    'Os demais membros continuam podendo escrever e enviar links e stickers. O que já foi enviado fica como está.',
+  'Quien no tenga la última versión de friendzz seguirá viendo los archivos de cualquier miembro.':
+    'Quem não tiver a versão mais recente do friendzz continuará vendo os arquivos de qualquer membro.',
+  'Solo el dueño y los administradores envían archivos.':
+    'Só o dono e os administradores enviam arquivos.',
+  'en este servidor solo el dueño y los administradores envían archivos':
+    'neste servidor, só o dono e os administradores enviam arquivos',
+  'ese ajuste no vale': 'essa configuração não é válida',
+  'Arrastra la barra a otra orilla': 'Arraste a barra para outra borda',
+  'Mover la barra: arrástrala a otra orilla o usa las flechas':
+    'Mover a barra: arraste-a para outra borda ou use as setas',
+  'Calendario': 'Calendário',
+  'Abrir el calendario de este canal': 'Abrir o calendário deste canal',
+  'Eventos con fecha, para todos o para quien elijas':
+    'Eventos com data, para todos ou para quem você escolher',
+  '{name} te ha incluido en un evento: {title}': '{name} incluiu você em um evento: {title}',
+  'Todo el día': 'O dia todo',
+  'La hora de fin tiene que ser posterior a la de inicio.':
+    'A hora de término precisa ser depois da hora de início.',
+  'Mes anterior': 'Mês anterior',
+  'Mes siguiente': 'Próximo mês',
+  'Nuevo evento': 'Novo evento',
+  '{n} eventos': { one: '{n} evento', other: '{n} eventos' },
+  '{n} más': 'mais {n}',
+  'No hay eventos este día.': 'Não há eventos neste dia.',
+  'Añadir un evento': 'Adicionar um evento',
+  'Los eventos los pone quien lleva el servidor.':
+    'Quem administra o servidor é quem adiciona os eventos.',
+  'Solo para {names}': 'Só para {names}',
+  'Solo lo ven algunas personas': 'Só algumas pessoas veem',
+  'Cambiar evento': 'Alterar evento',
+  'Título': 'Título',
+  'Fecha': 'Data',
+  'Empieza': 'Começa',
+  'Acaba': 'Termina',
+  'Dura todo el día': 'Dura o dia todo',
+  'Quién lo ve': 'Quem vê',
+  'Todos los de este canal': 'Todos deste canal',
+  'Solo las personas que elija': 'Só as pessoas que eu escolher',
+  'Aún no hay nadie más en el servidor.': 'Ainda não há mais ninguém no servidor.',
+  'Va cifrado solo para ellas: el resto de miembros no puede leerlo. Si luego cambias quién lo ve, quien deje de verlo lo pierde.':
+    'Ele é criptografado só para elas: os demais membros não conseguem ler. Se depois você mudar quem vê, quem deixar de ver perde o evento.',
+  'Crear evento': 'Criar evento',
+  '¿Quitar este evento?': 'Remover este evento?',
+  'Se quitará «{title}» del calendario para todos los que lo ven. No se puede deshacer.':
+    '“{title}” será removido do calendário para todos que o veem. Não dá para desfazer.',
+  'Quitar evento': 'Remover evento',
+  'solo quien creó el servidor lleva el calendario': 'só quem criou o servidor cuida do calendário',
+  'un evento necesita un título de hasta 120 caracteres y no puede acabar antes de empezar':
+    'um evento precisa de um título de até 120 caracteres e não pode terminar antes de começar',
 };
 
 export default messages;
