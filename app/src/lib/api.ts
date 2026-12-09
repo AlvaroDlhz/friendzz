@@ -189,6 +189,15 @@ export interface Channel {
   kind: 'text' | 'voice';
 }
 /** Dónde estoy yo y quién hay en cada canal de voz. */
+/** Una pantalla del equipo que se puede compartir. */
+export interface ScreenInfo {
+  /** Nombre que le da el sistema; con él se elige. */
+  name: string;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
 export interface VoiceState {
   current: {
     server: string;
@@ -201,6 +210,10 @@ export interface VoiceState {
     video: boolean;
     /** Por qué se apagó la cámara, si falló. */
     videoError: string | null;
+    /** Si estoy compartiendo mi pantalla. */
+    screen: boolean;
+    /** Por qué se dejó de compartir, si falló. */
+    screenError: string | null;
   } | null;
   participants: VoiceParticipant[];
 }

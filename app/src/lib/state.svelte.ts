@@ -18,6 +18,7 @@ import {
   type Message,
   type NodeEvent,
   type BoardEntry,
+  type ScreenInfo,
   type VoiceState,
   type OwnStatus,
   type Player,
@@ -57,6 +58,7 @@ export type Dialog =
   | 'invite'
   | 'channel'
   | 'settings'
+  | 'screen'
   | 'serverSettings';
 
 /** Secciones de los ajustes de un servidor. */
@@ -104,6 +106,8 @@ class AppState {
   micLevel = $state(0);
   /** Nombres del canal de voz en el que estoy y de su servidor. */
   voiceLabel = $state<{ channel: string; server: string } | null>(null);
+  /** Las pantallas del equipo, mientras se elige cuál compartir. */
+  screens = $state<ScreenInfo[]>([]);
   members = $state<Member[]>([]);
 
   view = $state<View>({ kind: 'home' });
@@ -938,6 +942,10 @@ class AppState {
     if (failed && failed !== this.voice.current?.videoError) {
       this.notify(t('La cámara se apagó: {reason}', { reason: tError(failed) }), 'error');
     }
+    const cut = voice.current?.screenError;
+    if (cut && cut !== this.voice.current?.screenError) {
+      this.notify(t('Se dejó de compartir la pantalla: {reason}', { reason: tError(cut) }), 'error');
+    }
     this.voice = voice;
     this.speaking = Object.fromEntries(
       voice.participants.filter((p) => p.speaking).map((p) => [p.id, true]),
@@ -970,6 +978,26 @@ class AppState {
 
   async setVideo(on: boolean) {
     await call('videoSet', { on });
+    await this.#loadVoice();
+  }
+
+  /**
+   * Empieza a compartir la pantalla. Con un solo monitor, sin más; con
+   * varios, se pregunta cuál.
+   */
+  async shareScreen() {
+    const screens = await call<ScreenInfo[]>('screens');
+    if (screens.length > 1) {
+      this.screens = screens;
+      this.dialog = 'screen';
+      return;
+    }
+    await this.setScreen(true, screens[0]?.name);
+  }
+
+  /** Comparte la pantalla `name` (sin nombre, la principal) o deja de compartir. */
+  async setScreen(on: boolean, name?: string) {
+    await call('screenSet', { on, device: name });
     await this.#loadVoice();
   }
 

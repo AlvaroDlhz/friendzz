@@ -1,4 +1,5 @@
-//! De dónde salen las imágenes: la cámara del equipo o una imagen de prueba.
+//! De dónde salen las imágenes: una cámara del equipo, una de sus pantallas
+//! o una imagen de prueba.
 //!
 //! Todas se entregan en NV12 (un plano de luz y otro de color entrelazado),
 //! que es lo que come el compresor.
@@ -11,7 +12,7 @@ use std::{
 
 use ffmpeg_sys_next as ff;
 
-use crate::{Error, Result, encoder::check};
+use crate::{Error, Result, ScreenInfo, encoder::check};
 
 /// Nombre de dispositivo que da la imagen de prueba en vez de una cámara.
 pub const TEST_DEVICE: &str = "prueba";
@@ -21,7 +22,11 @@ pub struct SourceConfig {
     /// Cámara que abrir; `None` es la primera del equipo y [`TEST_DEVICE`],
     /// la imagen de prueba.
     pub device: Option<String>,
-    /// Lo que se pide. La cámara da lo más parecido que tenga.
+    /// En vez de una cámara, se mira una pantalla: `device` es su nombre
+    /// (`None`, la principal).
+    pub screen: bool,
+    /// Lo que se pide. La cámara da lo más parecido que tenga; la pantalla
+    /// se reduce, sin deformarla, hasta caber en ese tamaño.
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -36,6 +41,7 @@ impl Source {
     pub fn open(config: &SourceConfig) -> Result<Self> {
         match config.device.as_deref() {
             Some(TEST_DEVICE) => Ok(Source::Pattern(Pattern::new(config))),
+            screen if config.screen => Ok(Source::Camera(Camera::open_screen(screen, config)?)),
             device => Ok(Source::Camera(Camera::open(device, config)?)),
         }
     }
@@ -121,7 +127,7 @@ impl Pattern {
     }
 }
 
-/// Una cámara del equipo, leída con FFmpeg.
+/// Una cámara o una pantalla del equipo, leída con FFmpeg.
 pub struct Camera {
     input: *mut ff::AVFormatContext,
     decoder: *mut ff::AVCodecContext,
@@ -132,6 +138,8 @@ pub struct Camera {
     width: usize,
     height: usize,
     fps: u32,
+    /// Al cambiar de tamaño se cuida más el detalle: es texto.
+    sharp: bool,
     luma: Vec<u8>,
     chroma: Vec<u8>,
 }
@@ -169,12 +177,21 @@ fn default_device() -> Result<String> {
     Ok(if cfg!(target_os = "linux") { "/dev/video0" } else { "0" }.to_string())
 }
 
+/// Con qué lee FFmpeg la pantalla en este sistema, y cómo se llaman las
+/// opciones que dicen dónde empieza el trozo que se quiere.
+#[cfg(target_os = "linux")]
+const SCREEN: Option<(&CStr, &CStr, &CStr)> = Some((c"x11grab", c"grab_x", c"grab_y"));
+#[cfg(target_os = "windows")]
+const SCREEN: Option<(&CStr, &CStr, &CStr)> = Some((c"gdigrab", c"offset_x", c"offset_y"));
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+const SCREEN: Option<(&CStr, &CStr, &CStr)> = None;
+
 /// Imágenes rotas seguidas que se le perdonan a una cámara.
 const MAX_BROKEN: u32 = 60;
 
 impl Camera {
-    fn open(device: Option<&str>, config: &SourceConfig) -> Result<Self> {
-        let mut this = Camera {
+    fn empty(config: &SourceConfig) -> Self {
+        Camera {
             input: ptr::null_mut(),
             decoder: ptr::null_mut(),
             packet: ptr::null_mut(),
@@ -184,20 +201,86 @@ impl Camera {
             width: 0,
             height: 0,
             fps: config.fps.max(1),
+            sharp: false,
             luma: Vec::new(),
             chroma: Vec::new(),
-        };
-        // Si algo falla a medias, `Drop` libera lo que ya se había abierto.
-        // SAFETY: llamadas a FFmpeg con punteros recién creados y comprobados.
+        }
+    }
+
+    fn open(device: Option<&str>, config: &SourceConfig) -> Result<Self> {
+        let mut this = Self::empty(config);
         let device = match device {
             Some(device) => device.to_string(),
             None => default_device()?,
         };
-        unsafe { this.init(&device, config)? };
+        // Si algo falla a medias, `Drop` libera lo que ya se había abierto.
+        // SAFETY: llamadas a FFmpeg con punteros recién creados y comprobados.
+        unsafe {
+            this.open_camera(&device, config)?;
+            this.prepare(None)?;
+        }
         Ok(this)
     }
 
-    unsafe fn init(&mut self, device: &str, config: &SourceConfig) -> Result<()> {
+    /// Abre la pantalla `name` (`None`: la principal).
+    fn open_screen(name: Option<&str>, config: &SourceConfig) -> Result<Self> {
+        let screen = crate::screens::find(name)?;
+        let mut this = Self::empty(config);
+        this.sharp = true;
+        // SAFETY: como en `open`.
+        unsafe {
+            this.open_grab(&screen, config)?;
+            this.prepare(Some((config.width, config.height)))?;
+        }
+        Ok(this)
+    }
+
+    unsafe fn open_grab(&mut self, screen: &ScreenInfo, config: &SourceConfig) -> Result<()> {
+        let Some((name, left, top)) = SCREEN else {
+            return Err(Error::Unsupported(
+                "compartir pantalla todavía no funciona en este sistema".into(),
+            ));
+        };
+        unsafe {
+            ff::avdevice_register_all();
+            let format = ff::av_find_input_format(name.as_ptr());
+            if format.is_null() {
+                return Err(Error::Unsupported(
+                    "este FFmpeg no sabe leer la pantalla".into(),
+                ));
+            }
+            // En Linux se dice a qué servidor gráfico mirar; en Windows, que
+            // se quiere el escritorio.
+            let path = if cfg!(target_os = "linux") {
+                std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into())
+            } else {
+                "desktop".into()
+            };
+            let path = CString::new(path).map_err(|_| Error::Invalid("pantalla no válida"))?;
+            let text = |value: String| CString::new(value).unwrap();
+            let mut options: *mut ff::AVDictionary = ptr::null_mut();
+            for (key, value) in [
+                (c"video_size", text(format!("{}x{}", screen.width, screen.height))),
+                (c"framerate", text(config.fps.max(1).to_string())),
+                (left, text(screen.x.to_string())),
+                (top, text(screen.y.to_string())),
+            ] {
+                ff::av_dict_set(&mut options, key.as_ptr(), value.as_ptr(), 0);
+            }
+            let code =
+                ff::avformat_open_input(&mut self.input, path.as_ptr(), format, &mut options);
+            ff::av_dict_free(&mut options);
+            if code < 0 {
+                return Err(Error::Unsupported(format!(
+                    "no se pudo leer la pantalla ({})",
+                    crate::encoder::detail(code)
+                )));
+            }
+            Ok(())
+        }
+    }
+
+    unsafe fn open_camera(&mut self, device: &str, config: &SourceConfig) -> Result<()> {
         unsafe {
             ff::avdevice_register_all();
             let format = ff::av_find_input_format(INPUT_FORMAT.as_ptr());
@@ -239,10 +322,22 @@ impl Camera {
                     crate::encoder::detail(code)
                 )));
             }
-            check(
-                ff::avformat_find_stream_info(self.input, ptr::null_mut()),
-                "leer el formato de la cámara",
-            )?;
+            Ok(())
+        }
+    }
+
+    /// Lo que sigue a abrir la entrada, sea cámara o pantalla. Con `fit`,
+    /// las imágenes se reducen hasta caber en ese tamaño.
+    unsafe fn prepare(&mut self, fit: Option<(u32, u32)>) -> Result<()> {
+        unsafe {
+            // La pantalla dice su formato nada más abrirla; la cámara, tras
+            // leer alguna imagen.
+            if fit.is_none() {
+                check(
+                    ff::avformat_find_stream_info(self.input, ptr::null_mut()),
+                    "leer el formato de la cámara",
+                )?;
+            }
             self.stream = check(
                 ff::av_find_best_stream(
                     self.input,
@@ -274,8 +369,18 @@ impl Camera {
                 ff::avcodec_open2(self.decoder, codec, ptr::null_mut()),
                 "abrir el formato de la cámara",
             )?;
-            self.width = (params.width as usize) & !1;
-            self.height = (params.height as usize) & !1;
+            let (mut width, mut height) = (params.width as f64, params.height as f64);
+            if let Some((max_width, max_height)) = fit
+                && width > 0.0
+                && height > 0.0
+            {
+                let scale = (max_width as f64 / width)
+                    .min(max_height as f64 / height)
+                    .min(1.0);
+                (width, height) = ((width * scale).round(), (height * scale).round());
+            }
+            self.width = (width as usize) & !1;
+            self.height = (height as usize) & !1;
             if self.width == 0 || self.height == 0 {
                 return Err(Error::Unsupported("la cámara no dice su tamaño".into()));
             }
@@ -343,9 +448,9 @@ impl Camera {
                     self.width as c_int,
                     self.height as c_int,
                     ff::AVPixelFormat::AV_PIX_FMT_NV12,
-                    // SWS_BILINEAR; el nombre cambia de forma entre versiones
-                    // de FFmpeg, el valor no.
-                    2,
+                    // SWS_BICUBIC o SWS_BILINEAR; los nombres cambian de forma
+                    // entre versiones de FFmpeg, los valores no.
+                    if self.sharp { 4 } else { 2 },
                     ptr::null_mut(),
                     ptr::null_mut(),
                     ptr::null(),

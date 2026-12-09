@@ -37,13 +37,14 @@ use crate::{
     links,
     games::{self, ManualGame, Playing},
     proto::{
-        ACTIVITY_VERSION, ALPN, BATCH_BYTES, Msg, PROTO_VERSION, VIDEO_VERSION, handshake, read_msg,
+        ACTIVITY_VERSION, ALPN, BATCH_BYTES, Msg, PROTO_VERSION, SCREEN_VERSION, VIDEO_VERSION,
+        handshake, read_msg,
         write_msg,
     },
     store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, Ingest, OwnProfile, Store},
-    video::{self, Camera, MAX_FRAME_BYTES, Reorder, VideoFrame},
+    video::{self, Camera, Feed, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
-        ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, WikiArticleView, GameView, GamesView, CamerasView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
+        ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, WikiArticleView, GameView, GamesView, CamerasView, ScreenView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
         MediaCounts,
         MemberView, MessageView, NodeEvent, PersonView, PlayerView, Security, ServerView, StickerPackView, VoiceCurrent,
         VoiceParticipant,
@@ -149,7 +150,8 @@ struct Link {
     video_pending: AtomicUsize,
     /// La conexión no daba abasto y se dejaron de enviar imágenes: no se
     /// retoma hasta una completa. Así empieza también una recién abierta.
-    video_skip: AtomicBool,
+    /// La cámara y la pantalla llevan cada una su cuenta.
+    video_skip: [AtomicBool; 2],
 }
 
 /// Con cuántas imágenes en cola se da una conexión por saturada, y con
@@ -158,6 +160,9 @@ const VIDEO_MAX_PENDING: usize = 30;
 const VIDEO_RESUME: usize = 4;
 /// Marca de un flujo que trae una imagen de vídeo.
 const STREAM_VIDEO: u8 = 1;
+/// Marca de un flujo que trae una imagen de la pantalla de alguien. Quien no
+/// la conoce la descarta sin más.
+const STREAM_SCREEN: u8 = 2;
 
 /// Estado de la voz. No se guarda en disco: se pierde al cerrar.
 #[derive(Default)]
@@ -230,10 +235,13 @@ struct Inner {
     /// Mi cámara, si está encendida, y por qué se apagó si falló.
     camera: Mutex<Option<Camera>>,
     camera_error: Mutex<Option<String>>,
+    /// Mi pantalla, si la estoy compartiendo, y por qué se cortó si falló.
+    screen: Mutex<Option<Camera>>,
+    screen_error: Mutex<Option<String>>,
     /// Vídeo listo para la interfaz: el de los demás y el mío.
     video_tx: broadcast::Sender<Arc<VideoFrame>>,
     /// Orden de las imágenes que llegan de cada persona.
-    video_in: Mutex<HashMap<Id32, Reorder>>,
+    video_in: Mutex<HashMap<(Id32, bool), Reorder>>,
     /// Versión del protocolo que habla cada usuario conectado.
     versions: Mutex<HashMap<Id32, u32>>,
     /// Si este nodo mira a qué se juega en el equipo.
@@ -350,6 +358,8 @@ impl Node {
             voice: Mutex::new(Voice::default()),
             camera: Mutex::new(None),
             camera_error: Mutex::new(None),
+            screen: Mutex::new(None),
+            screen_error: Mutex::new(None),
             video_tx: broadcast::channel(256).0,
             video_in: Mutex::new(HashMap::new()),
             versions: Mutex::new(HashMap::new()),
@@ -2331,6 +2341,8 @@ impl Node {
                 error: c.error.clone(),
                 video: self.inner.camera.lock().unwrap().is_some(),
                 video_error: self.inner.camera_error.lock().unwrap().clone(),
+                screen: self.inner.screen.lock().unwrap().is_some(),
+                screen_error: self.inner.screen_error.lock().unwrap().clone(),
             }),
             participants,
         }
@@ -2339,7 +2351,7 @@ impl Node {
     /// Enciende o apaga mi cámara en la llamada. Usa la elegida en
     /// Ajustes, o la primera del equipo; `device` fuerza otra.
     pub fn video_set(&self, on: bool, device: Option<&str>) -> Result<()> {
-        self.inner.camera_off();
+        self.inner.capture_off(false);
         *self.inner.camera_error.lock().unwrap() = None;
         if on {
             if self.inner.voice.lock().unwrap().current.is_none() {
@@ -2358,24 +2370,59 @@ impl Node {
                         .map(|(_, device)| device.clone())
                 }
             };
-            let (sender, watcher) = (Arc::downgrade(&self.inner), Arc::downgrade(&self.inner));
-            let camera = Camera::start(
-                device,
-                move |frame| {
-                    if let Some(inner) = sender.upgrade() {
-                        inner.video_send(frame);
-                    }
-                },
-                move |error| {
-                    if let Some(inner) = watcher.upgrade() {
-                        *inner.camera_error.lock().unwrap() = Some(error);
-                        inner.camera_off();
-                    }
-                },
-            )?;
-            *self.inner.camera.lock().unwrap() = Some(camera);
+            self.capture_start(Feed::Camera(device))?;
         }
         self.inner.emit(NodeEvent::Voice);
+        Ok(())
+    }
+
+    /// Las pantallas de este equipo que se pueden compartir.
+    pub fn screens(&self) -> Result<Vec<ScreenView>> {
+        Ok(video::screens()?
+            .into_iter()
+            .map(|s| ScreenView {
+                name: s.name,
+                width: s.width,
+                height: s.height,
+                primary: s.primary,
+            })
+            .collect())
+    }
+
+    /// Empieza a compartir mi pantalla en la llamada, o deja de hacerlo.
+    /// `screen` es el nombre de la que se quiere; sin él, la principal.
+    pub fn screen_set(&self, on: bool, screen: Option<&str>) -> Result<()> {
+        self.inner.capture_off(true);
+        *self.inner.screen_error.lock().unwrap() = None;
+        if on {
+            if self.inner.voice.lock().unwrap().current.is_none() {
+                return Err(Error::Invalid("entra antes en un canal de voz"));
+            }
+            self.capture_start(Feed::Screen(screen.map(str::to_string)))?;
+        }
+        self.inner.emit(NodeEvent::Voice);
+        Ok(())
+    }
+
+    /// Pone en marcha mi cámara o mi pantalla y la deja en su sitio.
+    fn capture_start(&self, feed: Feed) -> Result<()> {
+        let screen = feed.is_screen();
+        let (sender, watcher) = (Arc::downgrade(&self.inner), Arc::downgrade(&self.inner));
+        let capture = Camera::start(
+            feed,
+            move |frame| {
+                if let Some(inner) = sender.upgrade() {
+                    inner.video_send(frame);
+                }
+            },
+            move |error| {
+                if let Some(inner) = watcher.upgrade() {
+                    *inner.capture_error(screen).lock().unwrap() = Some(error);
+                    inner.capture_off(screen);
+                }
+            },
+        )?;
+        *self.inner.capture(screen).lock().unwrap() = Some(capture);
         Ok(())
     }
 
@@ -3392,7 +3439,9 @@ impl Inner {
                 // Acaba de llegar: su vídeo empieza por una imagen completa.
                 if let Some(links) = self.conns.lock().unwrap().get(peer) {
                     for link in links {
-                        link.video_skip.store(true, Ordering::Relaxed);
+                        for skip in &link.video_skip {
+                            skip.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             } else {
@@ -3415,20 +3464,31 @@ impl Inner {
         }
     }
 
-    /// Apaga mi cámara, si estaba encendida, y avisa a quien la veía.
-    fn camera_off(&self) {
+    /// Dónde se guarda mi cámara encendida, o mi pantalla compartida.
+    fn capture(&self, screen: bool) -> &Mutex<Option<Camera>> {
+        if screen { &self.screen } else { &self.camera }
+    }
+
+    fn capture_error(&self, screen: bool) -> &Mutex<Option<String>> {
+        if screen { &self.screen_error } else { &self.camera_error }
+    }
+
+    /// Apaga mi cámara (o deja de compartir mi pantalla), si estaba
+    /// encendida, y avisa a quien la veía.
+    fn capture_off(&self, screen: bool) {
         // Se suelta fuera del cerrojo: parar espera a su hilo, que puede
         // estar entregando una imagen.
-        let camera = self.camera.lock().unwrap().take();
-        if camera.is_none() {
+        let capture = self.capture(screen).lock().unwrap().take();
+        if capture.is_none() {
             return;
         }
-        drop(camera);
+        drop(capture);
         self.video_send(VideoFrame {
             peer: [0; 32],
             seq: 0,
             key: false,
             end: true,
+            screen,
             width: 0,
             height: 0,
             data: Vec::new(),
@@ -3436,16 +3496,20 @@ impl Inner {
         self.emit(NodeEvent::Voice);
     }
 
-    /// Envía una imagen de mi cámara a cada persona del canal. Cada imagen
-    /// va por un flujo propio: llega entera o se reintenta sola, y una que
-    /// se retrasa no frena a las demás.
+    /// Envía una imagen de mi cámara o de mi pantalla a cada persona del
+    /// canal. Cada imagen va por un flujo propio: llega entera o se
+    /// reintenta sola, y una que se retrasa no frena a las demás.
     fn video_send(&self, mut frame: VideoFrame) {
         frame.peer = self.me;
-        let mut plain = vec![STREAM_VIDEO];
+        let (key, end, screen) = (frame.key, frame.end, frame.screen);
+        let mut plain = vec![if screen { STREAM_SCREEN } else { STREAM_VIDEO }];
         plain.extend(frame.to_wire());
-        let (key, end) = (frame.key, frame.end);
-        // Yo también me veo, con lo mismo que reciben los demás.
-        let _ = self.video_tx.send(Arc::new(frame));
+        // Yo también me veo, con lo mismo que reciben los demás. Mi pantalla
+        // no: ya la tengo delante, y verla dentro de sí misma marea.
+        if !screen {
+            let _ = self.video_tx.send(Arc::new(frame));
+        }
+        let needed = if screen { SCREEN_VERSION } else { VIDEO_VERSION };
 
         let targets: Vec<Id32> = {
             let voice = self.voice.lock().unwrap();
@@ -3459,7 +3523,7 @@ impl Inner {
                 .filter(|(id, p)| {
                     p.server == call.server
                         && p.channel == call.channel
-                        && versions.get(*id).is_some_and(|v| *v >= VIDEO_VERSION)
+                        && versions.get(*id).is_some_and(|v| *v >= needed)
                 })
                 .map(|(id, _)| *id)
                 .collect()
@@ -3472,16 +3536,17 @@ impl Inner {
                     continue;
                 };
                 let pending = link.video_pending.load(Ordering::Relaxed);
+                let skip = &link.video_skip[screen as usize];
                 if !end {
-                    if link.video_skip.load(Ordering::Relaxed) {
+                    if skip.load(Ordering::Relaxed) {
                         if key && pending <= VIDEO_RESUME {
-                            link.video_skip.store(false, Ordering::Relaxed);
+                            skip.store(false, Ordering::Relaxed);
                         } else {
                             want_key |= pending <= VIDEO_RESUME;
                             continue;
                         }
                     } else if pending >= VIDEO_MAX_PENDING {
-                        link.video_skip.store(true, Ordering::Relaxed);
+                        skip.store(true, Ordering::Relaxed);
                         continue;
                     }
                 }
@@ -3499,17 +3564,19 @@ impl Inner {
                 });
             }
         }
-        if want_key && let Some(camera) = self.camera.lock().unwrap().as_ref() {
-            camera.request_key();
+        if want_key && let Some(capture) = self.capture(screen).lock().unwrap().as_ref() {
+            capture.request_key();
         }
     }
 
     /// Una imagen de vídeo ya descifrada que llegó de `peer`.
     fn video_packet(&self, peer: &Id32, plain: &[u8]) {
-        let Some((&STREAM_VIDEO, wire)) = plain.split_first() else {
-            return;
+        let (screen, wire) = match plain.split_first() {
+            Some((&STREAM_VIDEO, wire)) => (false, wire),
+            Some((&STREAM_SCREEN, wire)) => (true, wire),
+            _ => return,
         };
-        let Some(frame) = VideoFrame::from_wire(*peer, wire) else {
+        let Some(frame) = VideoFrame::from_wire(*peer, screen, wire) else {
             return;
         };
         {
@@ -3528,7 +3595,7 @@ impl Inner {
             .video_in
             .lock()
             .unwrap()
-            .entry(*peer)
+            .entry((*peer, screen))
             .or_default()
             .push(frame);
         for frame in ready {
@@ -3538,7 +3605,7 @@ impl Inner {
 
     /// Salgo de la llamada: se acaba el vídeo de todos.
     fn video_clear(&self) {
-        let peers: Vec<Id32> = self.video_in.lock().unwrap().keys().copied().collect();
+        let peers: HashSet<Id32> = self.video_in.lock().unwrap().keys().map(|k| k.0).collect();
         for peer in peers {
             self.video_gone(&peer);
         }
@@ -3546,16 +3613,19 @@ impl Inner {
 
     /// `peer` ya no está en la llamada conmigo: su vídeo se acaba.
     fn video_gone(&self, peer: &Id32) {
-        if self.video_in.lock().unwrap().remove(peer).is_some() {
-            let _ = self.video_tx.send(Arc::new(VideoFrame {
-                peer: *peer,
-                seq: 0,
-                key: false,
-                end: true,
-                width: 0,
-                height: 0,
-                data: Vec::new(),
-            }));
+        for screen in [false, true] {
+            if self.video_in.lock().unwrap().remove(&(*peer, screen)).is_some() {
+                let _ = self.video_tx.send(Arc::new(VideoFrame {
+                    peer: *peer,
+                    seq: 0,
+                    key: false,
+                    end: true,
+                    screen,
+                    width: 0,
+                    height: 0,
+                    data: Vec::new(),
+                }));
+            }
         }
     }
 
@@ -3646,8 +3716,10 @@ impl Inner {
 
     /// Sale del canal de voz en el que esté.
     fn leave_voice(&self) -> Result<()> {
-        self.camera_off();
-        *self.camera_error.lock().unwrap() = None;
+        for screen in [false, true] {
+            self.capture_off(screen);
+            *self.capture_error(screen).lock().unwrap() = None;
+        }
         self.video_clear();
         let left = {
             let mut voice = self.voice.lock().unwrap();
@@ -5100,7 +5172,7 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
             voice_tx,
             sent: AtomicU64::new(0),
             video_pending: AtomicUsize::new(0),
-            video_skip: AtomicBool::new(true),
+            video_skip: [AtomicBool::new(true), AtomicBool::new(true)],
         }),
     );
     if let Err(e) = inner

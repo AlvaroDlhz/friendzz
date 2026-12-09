@@ -311,6 +311,8 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         "voiceSet" => json!(node.voice_set(a.muted, a.deafened)?),
         "videoSet" => json!(node.video_set(a.on.unwrap_or(false), a.device.as_deref())?),
         "videoDevices" => json!(node.video_devices()?),
+        "screens" => json!(node.screens()?),
+        "screenSet" => json!(node.screen_set(a.on.unwrap_or(false), a.device.as_deref())?),
         "setVideoDevice" => json!(node.set_video_device(a.device.as_deref())?),
         "audioDevices" => json!(node.audio_devices()?),
         "setAudioDevices" => {

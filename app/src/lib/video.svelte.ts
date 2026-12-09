@@ -1,5 +1,6 @@
 // Vídeo de la llamada: recibe del nodo las imágenes comprimidas de cada
-// persona (también las mías), las descomprime y las pinta en su recuadro.
+// persona (también las de mi cámara), las descomprime y las pinta en su
+// recuadro. Cada uno puede traer dos vídeos: su cámara y su pantalla.
 
 import { t } from './i18n.svelte';
 import { Channel, invoke } from '@tauri-apps/api/core';
@@ -7,6 +8,7 @@ import { devBase, inTauri } from './api';
 
 const FLAG_KEY = 1;
 const FLAG_END = 2;
+const FLAG_SCREEN = 4;
 /** Cabecera de cada imagen: quién (32), marcas, número, ancho y alto. */
 const HEAD = 32 + 1 + 4 + 2 + 2;
 /** Imágenes adelantadas que se guardan esperando a la que falta. */
@@ -232,14 +234,19 @@ function lengthPrefixed(data: Uint8Array): Uint8Array {
   return out;
 }
 
+/** Con qué nombre se guarda la pantalla que comparte alguien. */
+export const screenKey = (peer: string) => `${peer}:screen`;
+
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 class CallVideo {
   /** Quién tiene la cámara encendida, por orden de llegada. */
   peers = $state<string[]>([]);
-  /** Por qué no se ve el vídeo de alguien, si falla. */
+  /** Quién comparte su pantalla (sin contarme a mí), por orden de llegada. */
+  screens = $state<string[]>([]);
+  /** Por qué no se ve el vídeo de alguien, si falla. Las pantallas, por su [`screenKey`]. */
   problems = $state<Record<string, string>>({});
-  /** Proporción (ancho entre alto) de la imagen de cada persona. */
+  /** Proporción (ancho entre alto) de la imagen de cada persona o pantalla. */
   ratios = $state<Record<string, number>>({});
   #feeds = new Map<string, Feed>();
   #started = false;
@@ -294,17 +301,19 @@ class CallVideo {
     if (record.length < HEAD) return;
     const peer = hex(record.subarray(0, 32));
     const flags = record[32];
-    if (flags & FLAG_END) return this.#end(peer);
-    let feed = this.#feeds.get(peer);
+    const screen = (flags & FLAG_SCREEN) !== 0;
+    const key = screen ? screenKey(peer) : peer;
+    if (flags & FLAG_END) return this.#end(key);
+    let feed = this.#feeds.get(key);
     if (!feed) {
       feed = new Feed(
         (reason) => {
-          if (this.problems[peer] !== reason) this.problems[peer] = reason;
+          if (this.problems[key] !== reason) this.problems[key] = reason;
         },
-        (ratio) => (this.ratios[peer] = ratio),
+        (ratio) => (this.ratios[key] = ratio),
       );
-      this.#feeds.set(peer, feed);
-      this.peers.push(peer);
+      this.#feeds.set(key, feed);
+      (screen ? this.screens : this.peers).push(peer);
     }
     feed.push({
       seq: new DataView(record.buffer, record.byteOffset).getUint32(33, true),
@@ -313,16 +322,17 @@ class CallVideo {
     });
   }
 
-  #end(peer: string) {
-    this.#feeds.get(peer)?.end();
-    this.#feeds.delete(peer);
-    this.peers = this.peers.filter((p) => p !== peer);
-    delete this.problems[peer];
-    delete this.ratios[peer];
+  #end(key: string) {
+    this.#feeds.get(key)?.end();
+    this.#feeds.delete(key);
+    this.peers = this.peers.filter((p) => p !== key);
+    this.screens = this.screens.filter((p) => screenKey(p) !== key);
+    delete this.problems[key];
+    delete this.ratios[key];
   }
 
   #clear() {
-    for (const peer of [...this.#feeds.keys()]) this.#end(peer);
+    for (const key of [...this.#feeds.keys()]) this.#end(key);
   }
 
   /** Deja de recibir: solo hace falta al sustituir el módulo en desarrollo. */
@@ -331,9 +341,9 @@ class CallVideo {
     this.#clear();
   }
 
-  /** Une el recuadro de una persona con su vídeo. */
-  attach(peer: string, canvas: HTMLCanvasElement | null) {
-    this.#feeds.get(peer)?.attach(canvas);
+  /** Une un recuadro con el vídeo de una persona, o con su pantalla por su [`screenKey`]. */
+  attach(key: string, canvas: HTMLCanvasElement | null) {
+    this.#feeds.get(key)?.attach(canvas);
   }
 }
 

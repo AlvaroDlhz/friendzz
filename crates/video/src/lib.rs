@@ -1,4 +1,4 @@
-//! Vídeo de friendzz: leer la cámara y comprimir H.264 con la gráfica del
+//! Vídeo de friendzz: leer la cámara o la pantalla y comprimir H.264 con la gráfica del
 //! equipo. Enviarlo y mostrarlo es cosa del núcleo y de la interfaz.
 //!
 //! Todo va sobre FFmpeg, que es quien sabe hablar con cada gráfica: aquí
@@ -7,11 +7,13 @@
 mod devices;
 mod encoder;
 mod rate;
+mod screens;
 mod source;
 
 pub use devices::{CameraInfo, cameras};
 pub use encoder::{Encoder, EncoderConfig, Packet};
 pub use rate::RateControl;
+pub use screens::{ScreenInfo, screens};
 pub use source::{Source, SourceConfig, TEST_DEVICE};
 
 #[derive(Debug, thiserror::Error)]

@@ -1,8 +1,9 @@
 // Elementos del tablero: qué son, cómo se dibujan y cómo se tocan. El nodo
 // los guarda y reparte como JSON sin mirarlos; su forma solo se decide aquí.
 
-export type Shape = 'pen' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'text';
-export type Tool = 'select' | 'hand' | Shape;
+export type Shape = 'pen' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'text' | 'image';
+/** Las imágenes no se dibujan con una herramienta: se pegan o se sueltan. */
+export type Tool = 'select' | 'hand' | Exclude<Shape, 'image'>;
 
 export interface Item {
   id: string;
@@ -18,6 +19,8 @@ export interface Item {
   /** Trazo a mano: puntos x,y seguidos, relativos a `x`,`y`. */
   pts?: number[];
   text?: string;
+  /** Imagen: va entera dentro del elemento, ya reducida para caber. */
+  src?: string;
   color: string;
   /** Grosor del trazo o, en un texto, tamaño de letra. */
   size: number;
@@ -48,7 +51,13 @@ export const STROKES = [2, 4, 8];
 export const FONTS = [16, 24, 40];
 export const LINE_HEIGHT = 1.25;
 
-const SHAPES: Shape[] = ['pen', 'rect', 'ellipse', 'line', 'arrow', 'text'];
+const SHAPES: Shape[] = ['pen', 'rect', 'ellipse', 'line', 'arrow', 'text', 'image'];
+/** Solo fotos y capturas: nada que pueda llevar código dentro, como un SVG. */
+const IMAGE_SRC = /^data:image\/(?:webp|jpeg|png);base64,[A-Za-z0-9+/]+=*$/;
+/** Lo que puede ocupar una imagen escrita para que su elemento quepa en el chat. */
+const MAX_IMAGE_SRC = 47_000;
+/** El lado más largo con el que se guarda una imagen, como mucho. */
+const MAX_IMAGE_SIDE = 1280;
 const MAX_POINTS = 4000;
 const MAX_TEXT = 2000;
 
@@ -73,6 +82,7 @@ export function serialize(item: Item): string {
   };
   if (item.pts) out.pts = item.pts.map((n) => Math.round(n * 10) / 10);
   if (item.text !== undefined) out.text = item.text;
+  if (item.src !== undefined) out.src = item.src;
   return JSON.stringify(out);
 }
 
@@ -108,6 +118,12 @@ export function parse(id: string, data: string | object): Item | null {
   if (t === 'text') {
     if (typeof raw.text !== 'string' || !raw.text || raw.text.length > MAX_TEXT) return null;
     item.text = raw.text;
+  }
+  if (t === 'image') {
+    const src = raw.src;
+    if (typeof src !== 'string' || src.length > MAX_IMAGE_SRC || !IMAGE_SRC.test(src)) return null;
+    if (w <= 0 || h <= 0) return null;
+    item.src = src;
   }
   return item;
 }
@@ -148,6 +164,7 @@ export function hit(item: Item, px: number, py: number, tolerance: number): bool
   }
   switch (item.t) {
     case 'text':
+    case 'image':
       return true;
     case 'line':
     case 'arrow':
@@ -188,6 +205,75 @@ export function measureText(ctx: CanvasRenderingContext2D, text: string, size: n
   return { w: Math.ceil(w), h: Math.ceil(lines.length * size * LINE_HEIGHT) };
 }
 
+// ── Imágenes ──────────────────────────────────────────────────────────
+
+const pictures = new Map<string, HTMLImageElement>();
+let repaint = () => {};
+
+/** A quién avisar cuando una imagen termina de cargarse y ya se puede pintar. */
+export function onPictureReady(notify: () => void) {
+  repaint = notify;
+}
+
+/** La imagen lista para pintar, o `null` mientras se carga. */
+function picture(src: string): HTMLImageElement | null {
+  let image = pictures.get(src);
+  if (!image) {
+    // Las que ya no están en ningún tablero abierto no se guardan para siempre.
+    if (pictures.size >= 300) pictures.delete(pictures.keys().next().value!);
+    image = new Image();
+    image.onload = () => repaint();
+    image.src = src;
+    pictures.set(src, image);
+  }
+  return image.complete && image.naturalWidth > 0 ? image : null;
+}
+
+/**
+ * Prepara una imagen para el tablero: la encoge y comprime hasta que cabe en
+ * un elemento. Devuelve también su tamaño original, o `null` si no se pudo leer.
+ */
+export async function toPicture(
+  file: Blob,
+): Promise<{ src: string; w: number; h: number } | null> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  const c = canvas.getContext('2d');
+  if (!c || bitmap.width === 0 || bitmap.height === 0) return null;
+  // WebP guarda la transparencia; donde no se pueda escribir, JPEG sobre blanco.
+  canvas.width = canvas.height = 1;
+  const webp = canvas.toDataURL('image/webp').startsWith('data:image/webp');
+  const type = webp ? 'image/webp' : 'image/jpeg';
+  const longest = Math.max(bitmap.width, bitmap.height);
+  try {
+    for (let side = Math.min(MAX_IMAGE_SIDE, longest); side >= 32; side = Math.floor(side * 0.8)) {
+      const scale = side / longest;
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      if (!webp) {
+        c.fillStyle = '#ffffff';
+        c.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      c.imageSmoothingQuality = 'high';
+      c.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      for (const quality of [0.8, 0.6]) {
+        const src = canvas.toDataURL(type, quality);
+        if (src.length <= MAX_IMAGE_SRC && IMAGE_SRC.test(src)) {
+          return { src, w: bitmap.width, h: bitmap.height };
+        }
+      }
+    }
+    return null;
+  } finally {
+    bitmap.close();
+  }
+}
+
 /** Dibuja un elemento en coordenadas del tablero. */
 export function draw(ctx: CanvasRenderingContext2D, item: Item, font: string) {
   ctx.strokeStyle = item.color;
@@ -196,6 +282,18 @@ export function draw(ctx: CanvasRenderingContext2D, item: Item, font: string) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   switch (item.t) {
+    case 'image': {
+      const box = bounds(item);
+      const image = picture(item.src ?? '');
+      if (image) {
+        ctx.drawImage(image, box.x, box.y, box.w, box.h);
+      } else {
+        // Mientras se carga, el hueco que ocupará.
+        ctx.fillStyle = 'rgba(147, 160, 172, 0.16)';
+        ctx.fillRect(box.x, box.y, box.w, box.h);
+      }
+      return;
+    }
     case 'pen': {
       const pts = item.pts ?? [];
       ctx.beginPath();

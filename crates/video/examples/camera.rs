@@ -1,7 +1,9 @@
 //! Abre la cámara (o la imagen de prueba), la comprime un par de segundos y
 //! dice qué da. No guarda ni enseña ninguna imagen.
 //!
-//!     cargo run -p friendzz-video --release --example camera -- [dispositivo|prueba] [segundos]
+//!     cargo run -p friendzz-video --release --example camera -- [dispositivo|prueba|pantalla] [segundos]
+//!
+//! Con `pantalla` lista los monitores y comprime el principal.
 
 use std::time::Instant;
 
@@ -12,11 +14,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let device = args.first().cloned();
     let seconds: f64 = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(2.0);
 
+    let screen = device.as_deref() == Some("pantalla");
+    if screen {
+        for s in friendzz_video::screens()? {
+            let main = if s.primary { " (principal)" } else { "" };
+            println!("pantalla {}: {}x{} en {},{}{main}", s.name, s.width, s.height, s.x, s.y);
+        }
+    }
     let mut source = Source::open(&SourceConfig {
-        device,
+        device: device.filter(|_| !screen),
+        screen,
         width: 1920,
         height: 1080,
-        fps: 60,
+        fps: if screen { 30 } else { 60 },
     })?;
     let ((width, height), fps) = (source.size(), source.fps());
     println!("fuente: {width}x{height} a {fps} fps");

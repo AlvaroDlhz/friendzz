@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Compila el FFmpeg que va dentro de los instaladores de Linux: solo lo que
-# usa friendzz (leer la cámara y comprimir H.264 con la gráfica), bajo LGPL
+# usa friendzz (leer la cámara y la pantalla, y comprimir H.264 con la
+# gráfica), bajo LGPL
 # y sin depender del FFmpeg que tenga cada distribución.
 #
 #     scripts/ffmpeg-linux.sh <carpeta de destino>
@@ -10,7 +11,8 @@
 # bibliotecas que se copian al instalador.
 #
 # Necesita: gcc, make, pkg-config, meson, ninja, nasm, curl y las cabeceras
-# de libdrm (libdrm-dev).
+# de libdrm (libdrm-dev) y de X11 para leer la pantalla (libxcb1-dev,
+# libxcb-shm0-dev y libxcb-xfixes0-dev).
 set -euo pipefail
 
 FFMPEG=8.1.3
@@ -57,7 +59,8 @@ cd "$work/ffmpeg"
     --disable-autodetect --disable-everything --disable-network \
     --disable-avfilter --disable-swresample \
     --enable-avdevice --enable-swscale \
-    --enable-indev=v4l2 \
+    --enable-indev=v4l2,xcbgrab \
+    --enable-libxcb --enable-libxcb-shm --enable-libxcb-xfixes \
     --enable-decoder=mjpeg,rawvideo \
     --enable-vaapi --enable-ffnvcodec --enable-nvenc \
     --enable-encoder=h264_vaapi,h264_nvenc

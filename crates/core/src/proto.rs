@@ -21,11 +21,13 @@ pub const ALPN: &[u8] = b"friendzz/1";
 /// Versión del protocolo que habla este programa. Sube en uno cada vez que
 /// se añade un mensaje o un tipo de evento, para que quien se quedó atrás
 /// sepa que le conviene actualizar.
-pub const PROTO_VERSION: u32 = 3;
+pub const PROTO_VERSION: u32 = 4;
 /// Primera versión que sabe recibir vídeo.
 pub const VIDEO_VERSION: u32 = 2;
 /// Primera versión que entiende a qué juega cada uno.
 pub const ACTIVITY_VERSION: u32 = 3;
+/// Primera versión que sabe recibir la pantalla de otro.
+pub const SCREEN_VERSION: u32 = 4;
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 /// Tamaño orientativo de cada lote de eventos al sincronizar.

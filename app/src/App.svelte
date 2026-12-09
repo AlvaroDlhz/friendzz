@@ -38,7 +38,10 @@
   // El corrector sigue a sus ajustes y, sin idiomas elegidos, al de la app.
   $effect(() => spell.apply());
 
-  const hasVideo = $derived(callVideo.peers.length > 0);
+  // También cuenta mi pantalla: no me la veo, pero se avisa de que va.
+  const hasVideo = $derived(
+    callVideo.peers.length > 0 || callVideo.screens.length > 0 || !!app.voice.current?.screen,
+  );
   let videoExpanded = $state(false);
 
   /**

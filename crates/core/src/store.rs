@@ -4268,6 +4268,8 @@ fn wiki_excerpt(body: &str, term: Option<&str>) -> String {
     // Cada línea sin lo que la hace título, cita o elemento de una lista.
     let plain: Vec<char> = body
         .lines()
+        // La raya que separa la cabecera de una tabla no dice nada.
+        .filter(|line| !line.contains("---") || line.contains(char::is_alphanumeric))
         .map(|line| {
             let line = line.trim().trim_start_matches(['#', '>', '-', '*', '•']);
             let numbered = line.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -4275,7 +4277,36 @@ fn wiki_excerpt(body: &str, term: Option<&str>) -> String {
                 Some(rest) if numbered.len() < line.len() => rest,
                 _ => line,
             };
-            line.replace(['*', '`', '[', ']'], "")
+            // La casilla de una lista de tareas.
+            let line = line.trim_start();
+            let line = ["[ ]", "[x]", "[X]"]
+                .iter()
+                .find_map(|mark| line.strip_prefix(mark))
+                .unwrap_or(line);
+            // Las marcas de color, tamaño o alineación, como `{c=#f07178}`.
+            let mut text = String::with_capacity(line.len());
+            let mut rest = line;
+            while let Some(open) = rest.find('{') {
+                let close = rest[open..].find('}').filter(|len| *len <= 40);
+                match close {
+                    Some(len) if !rest[..open].ends_with('\\') => {
+                        text.push_str(&rest[..open]);
+                        rest = &rest[open + len + 1..];
+                    }
+                    _ => {
+                        text.push_str(&rest[..=open]);
+                        rest = &rest[open + 1..];
+                    }
+                }
+            }
+            text.push_str(rest);
+            // Una nota al pie queda como un inciso.
+            text.replace("^[", " ")
+                .replace(['*', '`', '[', ']', '\\', '{', '}'], "")
+                .replace('|', " ")
+                .replace("~~", "")
+                .replace("==", "")
+                .replace("__", "")
         })
         .flat_map(|line| line.split_whitespace().map(String::from).collect::<Vec<_>>())
         .collect::<Vec<_>>()

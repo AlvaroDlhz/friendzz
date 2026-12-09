@@ -8,9 +8,11 @@
   import { t, tn } from '../lib/i18n.svelte';
   import { spell } from '../lib/spell.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
-  import { blocks, titleKey, type Inline } from '../lib/wiki';
+  import '../lib/wiki.css';
+  import { blocks, FONTS, titleKey, type Block, type List, type Para, type Span } from '../lib/wiki';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
+  import WikiEditor from './WikiEditor.svelte';
 
   type Status = WikiArticle['status'];
   const MAX_BODY = 20000;
@@ -96,19 +98,16 @@
   let editing = $state<WikiArticle | 'new' | null>(null);
   let title = $state('');
   let body = $state('');
-  let preview = $state(false);
   let busy = $state(false);
   let error = $state('');
   let deleting = $state<WikiArticle | null>(null);
   const ready = $derived(
     title.trim() !== '' && body.trim() !== '' && body.trim().length <= MAX_BODY,
   );
-  const draft = $derived(preview ? blocks(body) : []);
 
   function startNew(withTitle = '') {
     title = withTitle;
     body = '';
-    preview = false;
     error = '';
     editing = 'new';
   }
@@ -116,13 +115,11 @@
   function startEdit(target: WikiArticle) {
     title = target.title;
     body = target.body;
-    preview = false;
     error = '';
     editing = target;
   }
 
-  async function submit(e: SubmitEvent) {
-    e.preventDefault();
+  async function save() {
     if (!ready || busy || !editing) return;
     busy = true;
     error = '';
@@ -135,6 +132,78 @@
     } finally {
       busy = false;
     }
+  }
+
+  /** Del título, Intro lleva al texto en vez de guardar. */
+  function titleKeys(e: KeyboardEvent) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const sheet = (e.currentTarget as HTMLElement).closest('.editor');
+    sheet?.querySelector<HTMLElement>('.ProseMirror')?.focus();
+  }
+
+  /** Las clases que pintan el formato de un trozo de texto. */
+  function look(item: Span): string {
+    return [
+      item.strong && 'b',
+      item.em && 'i',
+      item.under && 'u',
+      item.strike && 's',
+      (item.mark || item.bg) && 'hl',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  /** Color, tamaño y tipo de letra de un trozo. El formato ya los validó. */
+  function css(item: Span): string | undefined {
+    const out: string[] = [];
+    if (item.color) out.push(`color: ${item.color}`);
+    if (item.bg) out.push(`--hl: ${item.bg}`);
+    if (item.size) out.push(`font-size: ${item.size}px`);
+    if (item.font && FONTS[item.font]) out.push(`font-family: ${FONTS[item.font]}`);
+    return out.length > 0 ? out.join('; ') : undefined;
+  }
+
+  /** Cómo se coloca un párrafo: alineación e interlineado. */
+  function place(para: Para): string | undefined {
+    const out: string[] = [];
+    if (para.align) out.push(`text-align: ${para.align}`);
+    if (para.lh) out.push(`line-height: ${para.lh}`);
+    return out.length > 0 ? out.join('; ') : undefined;
+  }
+
+  /** Todos los trozos de texto del artículo, en el orden en que se leen. */
+  function* everySpan(all: Block[]): Generator<Span> {
+    function* inList(list: List): Generator<Span> {
+      for (const item of list.items) {
+        yield* item.spans;
+        for (const inner of item.lists) yield* inList(inner);
+      }
+    }
+    for (const block of all) {
+      if (block.kind === 'heading' || block.kind === 'para') yield* block.spans;
+      else if (block.kind === 'list') yield* inList(block);
+      else if (block.kind === 'quote') for (const para of block.paras) yield* para.spans;
+      else if (block.kind === 'table') {
+        for (const row of block.rows) for (const cell of row) yield* cell.spans;
+      }
+    }
+  }
+  const notes = $derived(
+    [...everySpan(content)].flatMap((item) => (item.note !== undefined ? [item.note] : [])),
+  );
+  /** Los títulos de dentro del artículo, para el índice. */
+  const outline = $derived(
+    content.flatMap((block, at) =>
+      block.kind === 'heading'
+        ? [{ at, level: block.level, text: block.spans.map((s) => s.text).join('') }]
+        : [],
+    ),
+  );
+  let reader = $state<HTMLElement>();
+  function jump(at: number) {
+    reader?.querySelector(`[data-at="${at}"]`)?.scrollIntoView({ block: 'start' });
   }
 
   async function remove() {
@@ -158,131 +227,166 @@
   </span>
 {/snippet}
 
-{#snippet spans(items: Inline[])}
-  {#each items as item, i (i)}{#if item.kind === 'strong'}<strong>{item.text}</strong
-      >{:else if item.kind === 'em'}<em>{item.text}</em>{:else if item.kind === 'code'}<code
-        >{item.text}</code
-      >{:else if item.kind === 'link'}<a
-        href={item.url}
-        onclick={(e) => {
-          e.preventDefault();
-          openLink(item.url);
-        }}>{item.text}</a
-      >{:else if item.kind === 'wiki'}<button
-        type="button"
-        class="wikilink"
-        class:missing={!byTitle.has(titleKey(item.title))}
-        title={byTitle.has(titleKey(item.title))
-          ? t('Abrir «{title}»', { title: item.title })
-          : t('Aún no existe. Pulsa para escribirlo.')}
-        onclick={() => follow(item.title)}>{item.text}</button
-      >{:else}{item.text}{/if}{/each}
+{#snippet piece(item: Span)}
+  {#if item.code}<code style={css(item)}>{item.text}</code>{:else if item.url !== undefined}<a
+      class={look(item)}
+      style={css(item)}
+      href={item.url}
+      onclick={(e) => {
+        e.preventDefault();
+        openLink(item.url!);
+      }}>{item.text}</a
+    >{:else if item.wiki !== undefined}<button
+      type="button"
+      class="wikilink {look(item)}"
+      class:missing={!byTitle.has(titleKey(item.wiki))}
+      style={css(item)}
+      title={byTitle.has(titleKey(item.wiki))
+        ? t('Abrir «{title}»', { title: item.wiki })
+        : t('Aún no existe. Pulsa para escribirlo.')}
+      onclick={() => follow(item.wiki!)}>{item.text}</button
+    >{:else if look(item) || css(item)}<span class={look(item)} style={css(item)}>{item.text}</span
+    >{:else}{item.text}{/if}
 {/snippet}
 
-{#snippet rendered(list: ReturnType<typeof blocks>)}
-  <div class="prose">
-    {#each list as block, i (i)}
+{#snippet spans(all: Span[])}
+  {#each all as item, i (i)}{#if item.note !== undefined}<sup
+        class="wiki-note"
+        title={item.note}
+        aria-label={t('Nota al pie: {text}', { text: item.note })}
+      ></sup>{:else if item.pos === 'sub'}<sub>{@render piece(item)}</sub
+      >{:else if item.pos === 'sup'}<sup>{@render piece(item)}</sup>{:else}{@render piece(
+        item,
+      )}{/if}{/each}
+{/snippet}
+
+{#snippet items(list: List)}
+  {#each list.items as item, i (i)}
+    <li data-checked={list.style === 'task' ? String(item.checked) : undefined}>
+      {#if list.style === 'task'}<span class="state">{item.checked ? t('Hecho') : t('Por hacer')}:</span
+        >{/if}{@render spans(item.spans)}{#each item.lists as inner, j (j)}{@render listing(inner)}{/each}
+    </li>
+  {/each}
+{/snippet}
+
+{#snippet listing(list: List)}
+  {#if list.style === 'ordered'}
+    <ol>{@render items(list)}</ol>
+  {:else}
+    <ul class:tasks={list.style === 'task'}>{@render items(list)}</ul>
+  {/if}
+{/snippet}
+
+{#snippet rendered(all: Block[])}
+  <div class="wiki-prose" bind:this={reader}>
+    {#each all as block, i (i)}
       {#if block.kind === 'heading'}
-        {#if block.level === 1}<h2>{@render spans(block.items)}</h2>
-        {:else if block.level === 2}<h3>{@render spans(block.items)}</h3>
-        {:else}<h4>{@render spans(block.items)}</h4>{/if}
+        <svelte:element this={`h${block.level + 1}`} data-at={i} style={place(block)}>
+          {@render spans(block.spans)}
+        </svelte:element>
       {:else if block.kind === 'para'}
-        <p>{@render spans(block.items)}</p>
+        <p style={place(block)}>{@render spans(block.spans)}</p>
       {:else if block.kind === 'list'}
-        {#if block.ordered}
-          <ol>
-            {#each block.rows as row, j (j)}<li>{@render spans(row)}</li>{/each}
-          </ol>
-        {:else}
-          <ul>
-            {#each block.rows as row, j (j)}<li>{@render spans(row)}</li>{/each}
-          </ul>
-        {/if}
+        {@render listing(block)}
       {:else if block.kind === 'quote'}
-        <blockquote>{@render spans(block.items)}</blockquote>
+        <blockquote>
+          {#each block.paras as para, j (j)}<p style={place(para)}>{@render spans(para.spans)}</p>{/each}
+        </blockquote>
       {:else if block.kind === 'code'}
         <pre>{block.text}</pre>
+      {:else if block.kind === 'toc'}
+        <nav class="wiki-toc" aria-label={t('Índice')}>
+          <p class="toc-title">{t('Índice')}</p>
+          {#if outline.length === 0}
+            <p class="toc-empty">{t('Este artículo no tiene títulos.')}</p>
+          {:else}
+            <ol>
+              {#each outline as heading (heading.at)}
+                <li class="lvl{heading.level}">
+                  <button type="button" onclick={() => jump(heading.at)}>{heading.text}</button>
+                </li>
+              {/each}
+            </ol>
+          {/if}
+        </nav>
+      {:else if block.kind === 'table'}
+        <table>
+          <tbody>
+            {#each block.rows as row, j (j)}
+              <tr>
+                {#each row as cell, k (k)}
+                  <td colspan={cell.colspan} rowspan={cell.rowspan}>
+                    <p style={place(cell)}>{@render spans(cell.spans)}</p>
+                  </td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
       {:else}
         <hr />
       {/if}
     {/each}
   </div>
+  {#if notes.length > 0}
+    <ol class="notes" aria-label={t('Notas al pie')}>
+      {#each notes as note, i (i)}<li>{note}</li>{/each}
+    </ol>
+  {/if}
 {/snippet}
 
-<section class="wiki">
-  <div class="inner">
-    {#if editing}
-      <!-- Escribir o cambiar un artículo -->
-      <form class="editor" onsubmit={submit}>
-        <div class="bar">
-          <button type="button" class="back" onclick={() => (editing = null)}>
-            <Icon name="chevronLeft" size={16} />
-            {t('Cancelar')}
-          </button>
-          <span class="grow"></span>
-          <div class="filter" role="group" aria-label={t('Cómo ver el artículo')}>
-            <button type="button" aria-pressed={!preview} onclick={() => (preview = false)}>
-              {t('Escribir')}
-            </button>
-            <button type="button" aria-pressed={preview} onclick={() => (preview = true)}>
-              {t('Vista previa')}
-            </button>
-          </div>
-        </div>
-        <!-- svelte-ignore a11y_autofocus -->
-        <input
-          class="title-input"
-          aria-label={t('Título del artículo')}
-          placeholder={t('Título del artículo')}
-          spellcheck={spell.on}
-          bind:value={title}
-          maxlength="120"
-          autocomplete="off"
-          autofocus={editing === 'new'}
-        />
-        {#if preview}
-          <div class="preview">
-            {#if body.trim() === ''}
-              <p class="hint">{t('Aún no has escrito nada.')}</p>
-            {:else}
-              {@render rendered(draft)}
-            {/if}
-          </div>
-        {:else}
-          <textarea
-            class="input body-input"
-            aria-label={t('Texto del artículo')}
-            placeholder={t('Escribe aquí lo que sabes…')}
-            spellcheck={spell.on}
-            bind:value={body}
-          ></textarea>
-          <p class="hint format">
-            {t('Formato')}: <code># {t('Título')}</code> <code>**{t('negrita')}**</code>
-            <code>*{t('cursiva')}*</code> <code>- {t('lista')}</code>
-            <code>[[{t('Otro artículo')}]]</code>
-          </p>
-        {/if}
-        {#if body.trim().length > MAX_BODY}
-          <p class="error" role="alert">
-            {t('El artículo es demasiado largo: sobran {n} caracteres.', {
+<section class="wiki" class:writing={editing !== null}>
+  {#if editing}
+    <!-- Escribir o cambiar un artículo -->
+    <div class="editor">
+      <div class="bar top">
+        <button type="button" class="back" onclick={() => (editing = null)}>
+          <Icon name="chevronLeft" size={16} />
+          {t('Cancelar')}
+        </button>
+        <span class="grow"></span>
+        <button class="btn primary" type="button" disabled={!ready || busy} onclick={save}>
+          {editing === 'new' ? t('Publicar artículo') : t('Guardar cambios')}
+        </button>
+      </div>
+      {#if error || body.trim().length > MAX_BODY}
+        <p class="strip error" role="alert">
+          {error ||
+            t('El artículo es demasiado largo: sobran {n} caracteres.', {
               n: body.trim().length - MAX_BODY,
             })}
-          </p>
-        {/if}
-        {#if editing !== 'new' && (editing.up > 0 || editing.down > 0)}
-          <p class="notice">
-            <Icon name="alert" size={16} />
-            {t('Al guardar, el artículo vuelve a estar sin validar: los votos eran para el texto anterior.')}
-          </p>
-        {/if}
-        {#if error}<p class="error" role="alert">{error}</p>{/if}
-        <div class="actions">
-          <button class="btn primary" type="submit" disabled={!ready || busy}>
-            {editing === 'new' ? t('Publicar artículo') : t('Guardar cambios')}
-          </button>
-        </div>
-      </form>
-    {:else if article}
+        </p>
+      {:else if editing !== 'new' && (editing.up > 0 || editing.down > 0)}
+        <p class="strip notice">
+          <Icon name="alert" size={16} />
+          {t('Al guardar, el artículo vuelve a estar sin validar: los votos eran para el texto anterior.')}
+        </p>
+      {/if}
+      <WikiEditor
+        value={body}
+        onchange={(text) => (body = text)}
+        titles={app.wiki.filter((w) => w !== editing).map((w) => w.title)}
+        limit={MAX_BODY}
+      >
+        {#snippet heading()}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input
+            class="title-input"
+            aria-label={t('Título del artículo')}
+            placeholder={t('Título del artículo')}
+            spellcheck={spell.on}
+            bind:value={title}
+            onkeydown={titleKeys}
+            maxlength="120"
+            autocomplete="off"
+            autofocus={editing === 'new'}
+          />
+        {/snippet}
+      </WikiEditor>
+    </div>
+  {:else}
+  <div class="inner">
+    {#if article}
       <!-- Leer un artículo -->
       <div class="bar">
         <button class="back" onclick={() => app.closeWikiArticle()}>
@@ -474,6 +578,7 @@
       {/if}
     {/if}
   </div>
+  {/if}
 </section>
 
 {#if deleting}
@@ -498,6 +603,11 @@
     min-width: 0;
     min-height: 0;
     overflow-y: auto;
+  }
+  .wiki.writing {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
   .inner {
     width: 100%;
@@ -868,115 +978,52 @@
     color: var(--danger);
   }
 
-  /* Texto del artículo */
-  .prose {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-3);
-    max-width: 68ch;
-    color: var(--n-7);
-    line-height: 1.6;
-    overflow-wrap: anywhere;
+  /* En las casillas, lo que dice si está hecha solo se lee en voz alta. */
+  .state {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
-  .prose :global(*) {
-    margin: 0;
-  }
-  .prose h2 {
-    margin-top: var(--s-3);
-    font-size: var(--t-lg);
-    font-weight: 700;
-    line-height: 1.25;
-    color: var(--n-8);
-  }
-  .prose h3 {
-    margin-top: var(--s-2);
-    font-size: var(--t-md);
-    font-weight: 700;
-    color: var(--n-8);
-  }
-  .prose h4 {
-    font-size: var(--t-sm);
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+
+  /* Notas al pie, bajo el artículo */
+  .notes {
+    margin: var(--s-2) 0 0;
+    padding: var(--s-3) 0 0 var(--s-5);
+    border-top: 1px solid var(--n-3);
     color: var(--n-6);
-  }
-  .prose p,
-  .prose blockquote {
-    white-space: pre-line;
-  }
-  .prose strong {
-    color: var(--n-8);
-    font-weight: 600;
-  }
-  .prose ul,
-  .prose ol {
-    padding-left: var(--s-5);
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-1);
-  }
-  .prose blockquote {
-    padding-left: var(--s-3);
-    border-left: 3px solid var(--n-4);
-    color: var(--n-6);
-  }
-  .prose code,
-  .format code {
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: var(--n-3);
-    font-family: var(--mono);
-    font-size: 0.9em;
-  }
-  .prose pre {
-    padding: var(--s-3);
-    border-radius: var(--r-sm);
-    background: var(--n-1);
-    border: 1px solid var(--n-3);
-    font-family: var(--mono);
     font-size: var(--t-sm);
     line-height: 1.5;
-    overflow-x: auto;
-    white-space: pre;
-  }
-  .prose hr {
-    border: none;
-    border-top: 1px solid var(--n-3);
-  }
-  .prose a,
-  .wikilink {
-    color: var(--accent);
-    text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
-    text-underline-offset: 2px;
-  }
-  .prose a:hover,
-  .wikilink:hover {
-    color: var(--accent-hover);
-    text-decoration-color: currentColor;
-  }
-  .wikilink {
-    display: inline;
-    font: inherit;
-    text-align: left;
-    border-radius: 3px;
-  }
-  .wikilink.missing {
-    color: var(--n-6);
-    text-decoration-style: dashed;
-    text-decoration-color: var(--n-5);
+    overflow-wrap: anywhere;
   }
 
   /* Editor */
   .editor {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--s-3);
+  }
+  .bar.top {
+    flex: none;
+    padding: var(--s-2) var(--s-4);
+    border-bottom: 1px solid var(--n-3);
+  }
+  .bar.top .btn {
+    height: 32px;
+    padding: 0 var(--s-3);
+    font-size: var(--t-sm);
+  }
+  .strip {
+    flex: none;
+    padding: var(--s-2) var(--s-4);
+    border-bottom: 1px solid var(--n-3);
   }
   .title-input {
     width: 100%;
-    padding: var(--s-2) 0;
+    padding: 0 0 var(--s-2);
     background: none;
     border: none;
     border-bottom: 1px solid var(--n-3);
@@ -985,6 +1032,7 @@
     font: inherit;
     font-size: var(--t-xl);
     font-weight: 700;
+    line-height: 1.2;
     transition: border-color var(--fast);
   }
   .title-input:focus {
@@ -993,33 +1041,11 @@
   .title-input::placeholder {
     color: var(--n-5);
   }
-  .body-input {
-    width: 100%;
-    min-height: 320px;
-    resize: vertical;
-    line-height: 1.6;
-  }
-  .preview {
-    min-height: 320px;
-    padding: var(--s-3) var(--s-4);
-    border: 1px solid var(--n-3);
-    border-radius: var(--r-sm);
-    background: var(--n-1);
-  }
-  .format {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--s-1) var(--s-2);
-    font-size: var(--t-xs);
-  }
   .notice {
     display: flex;
     align-items: flex-start;
     gap: var(--s-2);
     margin: 0;
-    padding: var(--s-2) var(--s-3);
-    border-radius: var(--r-sm);
     background: color-mix(in srgb, var(--warning) 12%, transparent);
     color: var(--warning);
     font-size: var(--t-sm);

@@ -10,7 +10,9 @@
   // del chat, como los mensajes; los cursores y lo que alguien tiene a medio
   // dibujar viajan aparte y no se guardan.
   import { onMount, tick } from 'svelte';
-  import { call, type BoardEntry } from '../lib/api';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import { call, inTauri, type BoardEntry } from '../lib/api';
+  import { fromDroppedPath } from '../lib/files.svelte';
   import {
     COLORS,
     FONTS,
@@ -22,8 +24,10 @@
     intersects,
     measureText,
     newId,
+    onPictureReady,
     parse,
     serialize,
+    toPicture,
     type Box,
     type Item,
     type Shape,
@@ -51,6 +55,8 @@
   const HEARTBEAT_MS = 2500;
   /** Sin noticias de alguien durante este tiempo, se da por ido. */
   const PEER_TTL_MS = 7000;
+  /** Lo que pesa, como mucho, cada envío de elementos al chat. */
+  const BATCH_BYTES = 150_000;
 
   const target = app.target!;
   const key = app.chatKey!;
@@ -409,13 +415,22 @@
     syncFlags();
     invalidate();
     try {
-      // En tandas, por si son muchos elementos a la vez.
-      for (let i = 0; i < puts.length; i += 100) {
-        await call('boardPut', {
-          ...target,
-          items: puts.slice(i, i + 100).map((item) => ({ id: item.id, data: serialize(item) })),
-        });
+      // En tandas, por si son muchos elementos a la vez o pesan mucho, como
+      // las imágenes: cada envío tiene un tope de elementos y de tamaño.
+      let batch: { id: string; data: string }[] = [];
+      let weight = 0;
+      const send = async () => {
+        if (batch.length > 0) await call('boardPut', { ...target, items: batch });
+        batch = [];
+        weight = 0;
+      };
+      for (const item of puts) {
+        const data = serialize(item);
+        if (batch.length >= 100 || weight + data.length > BATCH_BYTES) await send();
+        batch.push({ id: item.id, data });
+        weight += data.length;
       }
+      await send();
       for (let i = 0; i < dels.length; i += 200) {
         await call('boardDel', { ...target, ids: dels.slice(i, i + 200) });
       }
@@ -934,6 +949,148 @@
     updateCursor();
   }
 
+  // ── Imágenes: pegadas, soltadas o elegidas ──────────────────────────
+
+  /** Cuántas imágenes se ponen de una vez, como mucho. */
+  const MAX_IMAGES = 8;
+  let filePicker = $state<HTMLInputElement>();
+  let dropping = $state(false);
+  let adding = $state(false);
+
+  /** Pone imágenes en el tablero, centradas en `at` o en lo que se ve. */
+  async function addImages(files: File[], at?: { x: number; y: number }) {
+    const images = files.filter((file) => file.type.startsWith('image/'));
+    if (images.length === 0) {
+      if (files.length > 0) app.notify(t('Al tablero solo se pueden añadir imágenes.'), 'error');
+      return;
+    }
+    if (images.length > MAX_IMAGES) {
+      app.notify(
+        t('Se pueden añadir hasta {max} imágenes a la vez.', { max: MAX_IMAGES }),
+        'error',
+      );
+    }
+    finishText();
+    adding = true;
+    const center = at ?? toWorld(width / 2, height / 2);
+    const after = new Map<string, Item | null>();
+    let z = topZ();
+    let failed = 0;
+    try {
+      for (const file of images.slice(0, MAX_IMAGES)) {
+        const made = await toPicture(file);
+        if (!made) {
+          failed++;
+          continue;
+        }
+        // A su tamaño, salvo que no quepa en lo que se ve.
+        const scale = Math.min(
+          1,
+          (width * 0.7) / camera.zoom / made.w,
+          (height * 0.7) / camera.zoom / made.h,
+        );
+        const w = made.w * scale;
+        const h = made.h * scale;
+        // Varias a la vez quedan escalonadas, para que se vean todas.
+        const shift = (after.size * 24) / camera.zoom;
+        const id = newId();
+        after.set(id, {
+          id,
+          t: 'image',
+          x: center.x - w / 2 + shift,
+          y: center.y - h / 2 + shift,
+          w,
+          h,
+          src: made.src,
+          color: COLORS[0],
+          size: 1,
+          z: z++,
+        });
+      }
+    } finally {
+      adding = false;
+    }
+    if (failed > 0) {
+      app.notify(
+        failed === 1
+          ? t('No se pudo leer una imagen.')
+          : t('No se pudieron leer {n} imágenes.', { n: failed }),
+        'error',
+      );
+    }
+    if (after.size === 0) return;
+    commit(after);
+    // Quedan seleccionadas, listas para moverlas a su sitio.
+    tool = 'select';
+    selected.clear();
+    for (const id of after.keys()) selected.add(id);
+    syncFlags();
+    updateCursor();
+    invalidate();
+  }
+
+  function onPaste(e: ClipboardEvent) {
+    const el = e.target as HTMLElement | null;
+    const writing =
+      !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+    if (app.dialog || writing) return;
+    const pasted = Array.from(e.clipboardData?.files ?? []);
+    if (!pasted.some((file) => file.type.startsWith('image/'))) return;
+    e.preventDefault();
+    void addImages(pasted, pointer ?? undefined);
+  }
+
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+
+  function onDrop(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dropping = false;
+    const { sx, sy } = local(e);
+    void addImages(Array.from(e.dataTransfer?.files ?? []), toWorld(sx, sy));
+  }
+
+  // En la app, quien ve los archivos arrastrados es la ventana, no la página.
+  onMount(() => {
+    if (!inTauri) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void getCurrentWebview()
+      .onDragDropEvent(async (event) => {
+        const drag = event.payload;
+        if (drag.type === 'enter' || drag.type === 'over') {
+          dropping = true;
+          return;
+        }
+        dropping = false;
+        if (drag.type !== 'drop' || drag.paths.length === 0) return;
+        // La ventana da el punto en píxeles de pantalla; la página, en los suyos.
+        const ratio = window.devicePixelRatio || 1;
+        const rect = canvas!.getBoundingClientRect();
+        const sx = drag.position.x / ratio - rect.left;
+        const sy = drag.position.y / ratio - rect.top;
+        const inside = sx >= 0 && sy >= 0 && sx <= rect.width && sy <= rect.height;
+        const read: File[] = [];
+        for (const path of drag.paths.slice(0, MAX_IMAGES + 1)) {
+          try {
+            read.push(await fromDroppedPath(path));
+          } catch (e) {
+            app.notify(errorText(e), 'error');
+          }
+        }
+        void addImages(read, inside ? toWorld(sx, sy) : undefined);
+      })
+      .then((unlisten) => {
+        if (gone) unlisten();
+        else stop = unlisten;
+      });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  });
+
   function onKeyUp(e: KeyboardEvent) {
     if (e.key === ' ') {
       spaceHeld = false;
@@ -951,6 +1108,7 @@
 
   onMount(() => {
     ctx = canvas!.getContext('2d');
+    onPictureReady(invalidate);
     font = getComputedStyle(document.body).fontFamily || 'sans-serif';
 
     const resize = new ResizeObserver(() => {
@@ -1022,9 +1180,35 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeyDown} onkeyup={onKeyUp} />
+<svelte:window onkeydown={onKeyDown} onkeyup={onKeyUp} onpaste={onPaste} />
 
-<div class="board" data-bar={edge} bind:this={host}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="board"
+  class:dropping
+  data-bar={edge}
+  bind:this={host}
+  ondragenter={(e) => hasFiles(e) && (dropping = true)}
+  ondragover={(e) => hasFiles(e) && e.preventDefault()}
+  ondragleave={(e) => {
+    if (!host?.contains(e.relatedTarget as Node | null)) dropping = false;
+  }}
+  ondrop={onDrop}
+>
+  <input
+    class="file"
+    type="file"
+    accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp"
+    multiple
+    tabindex="-1"
+    aria-hidden="true"
+    bind:this={filePicker}
+    onchange={(e) => {
+      const chosen = Array.from(e.currentTarget.files ?? []);
+      e.currentTarget.value = '';
+      void addImages(chosen);
+    }}
+  />
   <canvas
     bind:this={canvas}
     style:cursor={cursorStyle}
@@ -1113,6 +1297,15 @@
           <Icon name={entry.icon} size={18} />
         </button>
       {/each}
+      <button
+        class="tool"
+        onclick={() => filePicker?.click()}
+        disabled={adding}
+        title={t('Añadir imagen (también puedes pegarla o soltarla aquí)')}
+        aria-label={t('Añadir imagen')}
+      >
+        <Icon name="image" size={18} />
+      </button>
     </div>
     <span class="rule"></span>
     <div class="swatches" role="group" aria-label={t('Color')}>
@@ -1192,6 +1385,19 @@
     min-height: 0;
     overflow: hidden;
     background: var(--n-1);
+  }
+  .file {
+    display: none;
+  }
+  /* Algo arrastrado encima: el borde dice que aquí se puede soltar. */
+  .board.dropping::after {
+    content: '';
+    position: absolute;
+    inset: var(--s-2);
+    border: 2px dashed var(--accent);
+    border-radius: var(--r-md);
+    background: var(--accent-soft);
+    pointer-events: none;
   }
   canvas {
     position: absolute;

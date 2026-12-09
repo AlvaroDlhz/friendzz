@@ -48,6 +48,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Con `camara-prueba` la cámara es una imagen inventada: sirve para
     // probar con varios nodos en un equipo, que solo tiene una de verdad.
     let fake_camera = rest.iter().any(|a| a == "camara-prueba");
+    // Con `pantalla-prueba`, lo mismo al compartir pantalla.
+    let fake_screen = rest.iter().any(|a| a == "pantalla-prueba");
 
     let db_key = Some(DbKey::from_file(&data_dir)?);
     let node = Node::start(Config {
@@ -67,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let (stream, _) = accepted?;
                 let node = node.clone();
                 tokio::spawn(async move {
-                    let _ = serve(stream, node, fake_camera).await;
+                    let _ = serve(stream, node, fake_camera, fake_screen).await;
                 });
             }
             _ = tokio::signal::ctrl_c() => break,
@@ -77,7 +79,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn serve(stream: TcpStream, node: Node, fake_camera: bool) -> std::io::Result<()> {
+async fn serve(
+    stream: TcpStream,
+    node: Node,
+    fake_camera: bool,
+    fake_screen: bool,
+) -> std::io::Result<()> {
     let mut stream = BufReader::new(stream);
     let mut line = String::new();
     stream.read_line(&mut line).await?;
@@ -203,7 +210,7 @@ async fn serve(stream: TcpStream, node: Node, fake_camera: bool) -> std::io::Res
             let mut raw = vec![0u8; length];
             stream.read_exact(&mut raw).await?;
             let mut args: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-            if fake_camera && cmd == "videoSet" {
+            if (fake_camera && cmd == "videoSet") || (fake_screen && cmd == "screenSet") {
                 args["device"] = json!("prueba");
             }
             match api::call(&node, cmd, args).await {

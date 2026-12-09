@@ -355,6 +355,38 @@
       </button>
     </form>
   </Modal>
+{:else if app.dialog === 'screen'}
+  <Modal title={t('Compartir pantalla')} onclose={close}>
+    <p class="hint">{t('Elige qué pantalla verán los demás en la llamada.')}</p>
+    <ul class="screens">
+      {#each app.screens as screen, n (screen.name)}
+        <li>
+          <button
+            disabled={busy}
+            onclick={async () => {
+              busy = true;
+              error = '';
+              try {
+                await app.setScreen(true, screen.name);
+                close();
+              } catch (e) {
+                error = errorText(e);
+                busy = false;
+              }
+            }}
+          >
+            <Icon name="screenShare" size={20} />
+            <span class="screen-name">
+              {t('Pantalla {n}', { n: n + 1 })}
+              {#if screen.primary}<span class="tag">{t('Principal')}</span>{/if}
+            </span>
+            <span class="hint">{screen.width} × {screen.height} · {screen.name}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+    {#if error}<p class="error">{error}</p>{/if}
+  </Modal>
 {:else if app.dialog === 'settings'}
   <Settings onclose={close} />
 {:else if app.dialog === 'serverSettings' && app.server !== undefined}
@@ -381,6 +413,61 @@
 {/if}
 
 <style>
+  .screens {
+    margin: var(--s-3) 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .screens button {
+    width: 100%;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--s-3);
+    row-gap: 2px;
+    align-items: center;
+    padding: var(--s-3);
+    border: 1px solid var(--n-4);
+    border-radius: var(--r-md);
+    text-align: left;
+    color: var(--n-8);
+    transition:
+      background var(--fast),
+      border-color var(--fast);
+  }
+  .screens button :global(svg) {
+    grid-row: span 2;
+    color: var(--n-6);
+  }
+  .screens button:hover:not(:disabled),
+  .screens button:focus-visible {
+    background: var(--n-3);
+    border-color: var(--accent);
+  }
+  .screens button:disabled {
+    opacity: 0.6;
+  }
+  .screen-name {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    font-weight: 600;
+  }
+  .screens .tag {
+    padding: 1px var(--s-2);
+    border-radius: var(--r-full);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: var(--t-xs);
+    font-weight: 600;
+  }
+  .screens .hint {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .save-check {
     display: flex;
     flex-direction: column;

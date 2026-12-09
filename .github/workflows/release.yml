@@ -47,9 +47,11 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev \
             libxdo-dev libasound2-dev patchelf \
-            libdrm-dev libclang-dev meson ninja-build nasm
+            libdrm-dev libclang-dev meson ninja-build nasm \
+            libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev
 
-      # El FFmpeg que va dentro de los instaladores: el vídeo de la cámara.
+      # El FFmpeg que va dentro de los instaladores: el vídeo de la cámara y
+      # de la pantalla.
       - name: FFmpeg ya preparado
         id: ffmpeg
         uses: actions/cache@v4

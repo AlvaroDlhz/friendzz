@@ -230,6 +230,10 @@ pub struct VoiceCurrent {
     pub video: bool,
     /// Por qué se apagó la cámara, si falló.
     pub video_error: Option<String>,
+    /// Si estoy compartiendo mi pantalla.
+    pub screen: bool,
+    /// Por qué se dejó de compartir, si falló.
+    pub screen_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,6 +255,17 @@ pub struct AudioView {
     /// Elegidos por el usuario; `None` usa los del sistema.
     pub input: Option<String>,
     pub output: Option<String>,
+}
+
+/// Una pantalla del equipo que se puede compartir.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenView {
+    /// Nombre que le da el sistema; con él se elige.
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

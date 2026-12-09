@@ -1,4 +1,5 @@
-//! Vídeo de una llamada: de la cámara a la red y de la red a la interfaz.
+//! Vídeo de una llamada: de la cámara o la pantalla a la red y de la red a
+//! la interfaz.
 //!
 //! Las imágenes se comprimen aquí (con `friendzz-video`, si esta compilación
 //! lo incluye) y viajan ya comprimidas; quien las recibe se las pasa tal
@@ -30,9 +31,58 @@ pub fn cameras() -> Vec<(String, String)> {
     Vec::new()
 }
 
+/// Una pantalla del equipo que se puede compartir.
+#[derive(Debug, Clone)]
+pub struct Screen {
+    /// Nombre que le da el sistema; con él se elige.
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+
+/// Las pantallas del equipo, la principal primero. Falla si este equipo no
+/// deja compartirlas.
+pub fn screens() -> Result<Vec<Screen>> {
+    #[cfg(feature = "video")]
+    {
+        Ok(friendzz_video::screens()
+            .map_err(|e| Error::Net(e.to_string()))?
+            .into_iter()
+            .map(|s| Screen {
+                name: s.name,
+                width: s.width,
+                height: s.height,
+                primary: s.primary,
+            })
+            .collect())
+    }
+    #[cfg(not(feature = "video"))]
+    Err(Error::Invalid("esta versión no incluye vídeo"))
+}
+
+/// De dónde sale un vídeo mío.
+#[derive(Debug, Clone)]
+pub enum Feed {
+    /// Una cámara (`None`: la primera).
+    Camera(Option<String>),
+    /// Una pantalla, por su nombre (`None`: la principal).
+    Screen(Option<String>),
+}
+
+impl Feed {
+    pub fn is_screen(&self) -> bool {
+        matches!(self, Feed::Screen(_))
+    }
+}
+
 /// Lo que se pide a la cámara; da lo más parecido que tenga.
 #[cfg(feature = "video")]
 const WANT: (u32, u32, u32) = (1920, 1080, 60);
+/// La pantalla se reduce hasta caber aquí. Va más despacio que la cámara:
+/// lo que importa es que el texto se lea.
+#[cfg(feature = "video")]
+const WANT_SCREEN: (u32, u32, u32) = (1920, 1080, 30);
 /// Caudal de partida, en bits por píxel y segundo, y sus límites.
 #[cfg(feature = "video")]
 const BITS_PER_PIXEL: f64 = 0.1;
@@ -54,23 +104,28 @@ pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 const FLAG_KEY: u8 = 1;
 const FLAG_END: u8 = 2;
+const FLAG_SCREEN: u8 = 4;
 
-/// Una imagen comprimida (H.264, formato Annex B) de la cámara de alguien.
+/// Una imagen comprimida (H.264, formato Annex B) de la cámara o de la
+/// pantalla de alguien.
 #[derive(Debug, Clone)]
 pub struct VideoFrame {
     pub peer: Id32,
     pub seq: u32,
     /// Se entiende sin las anteriores.
     pub key: bool,
-    /// No trae imagen: esa persona apagó la cámara.
+    /// No trae imagen: esa persona apagó la cámara o dejó de compartir.
     pub end: bool,
+    /// Es de su pantalla, no de su cámara.
+    pub screen: bool,
     pub width: u16,
     pub height: u16,
     pub data: Vec<u8>,
 }
 
 impl VideoFrame {
-    /// Como viaja por la red, sin decir de quién es: eso lo da la conexión.
+    /// Como viaja por la red, sin decir de quién es (eso lo da la conexión)
+    /// ni si es su pantalla (eso lo dice la marca del flujo).
     pub fn to_wire(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(10 + self.data.len());
         out.push(self.flags());
@@ -81,20 +136,22 @@ impl VideoFrame {
         out
     }
 
-    pub fn from_wire(peer: Id32, wire: &[u8]) -> Option<Self> {
+    pub fn from_wire(peer: Id32, screen: bool, wire: &[u8]) -> Option<Self> {
         let (head, data) = wire.split_first_chunk::<9>()?;
         Some(VideoFrame {
             peer,
             seq: u32::from_le_bytes(head[1..5].try_into().ok()?),
             key: head[0] & FLAG_KEY != 0,
             end: head[0] & FLAG_END != 0,
+            screen,
             width: u16::from_le_bytes([head[5], head[6]]),
             height: u16::from_le_bytes([head[7], head[8]]),
             data: data.to_vec(),
         })
     }
 
-    /// Como se entrega a la interfaz: quién, y después lo mismo que por la red.
+    /// Como se entrega a la interfaz: quién, y después lo mismo que por la
+    /// red; las marcas dicen si es su pantalla.
     pub fn to_ui(&self) -> Vec<u8> {
         let mut out = self.peer.to_vec();
         out.extend(self.to_wire());
@@ -102,7 +159,9 @@ impl VideoFrame {
     }
 
     fn flags(&self) -> u8 {
-        (self.key as u8 * FLAG_KEY) | (self.end as u8 * FLAG_END)
+        (self.key as u8 * FLAG_KEY)
+            | (self.end as u8 * FLAG_END)
+            | (self.screen as u8 * FLAG_SCREEN)
     }
 }
 
@@ -161,8 +220,8 @@ impl Reorder {
     }
 }
 
-/// La cámara encendida: un hilo que lee, comprime y entrega. Al soltarlo,
-/// para.
+/// La cámara encendida o la pantalla que se comparte: un hilo que lee,
+/// comprime y entrega. Al soltarlo, para.
 pub struct Camera {
     stop: Arc<AtomicBool>,
     key: Arc<AtomicBool>,
@@ -176,19 +235,23 @@ impl Camera {
         self.key.store(true, Ordering::Relaxed);
     }
 
-    /// Enciende la cámara `device` (`None`: la primera). `send` recibe cada
-    /// imagen comprimida, con `peer` sin rellenar; `failed`, el motivo si la
-    /// cámara deja de funcionar a medias.
+    /// Enciende la cámara o empieza a mirar la pantalla. `send` recibe cada
+    /// imagen comprimida, con `peer` sin rellenar; `failed`, el motivo si
+    /// deja de funcionar a medias.
     #[cfg(feature = "video")]
     pub fn start(
-        device: Option<String>,
+        feed: Feed,
         send: impl Fn(VideoFrame) + Send + 'static,
         failed: impl FnOnce(String) + Send + 'static,
     ) -> Result<Camera> {
         use friendzz_video::{Encoder, EncoderConfig, RateControl, Source, SourceConfig};
         use std::time::Instant;
 
-        const START_QUALITY: u32 = 28;
+        let screen = feed.is_screen();
+        // La pantalla parte de más calidad y no baja tanto: es texto.
+        let (start_quality, quality_range) = if screen { (24, (16, 42)) } else { (28, (18, 46)) };
+        let want = if screen { WANT_SCREEN } else { WANT };
+        let (Feed::Camera(device) | Feed::Screen(device)) = feed;
         let stop = Arc::new(AtomicBool::new(false));
         let key = Arc::new(AtomicBool::new(false));
         let (ready, opened) = std::sync::mpsc::sync_channel::<Result<()>>(1);
@@ -201,16 +264,17 @@ impl Camera {
                 let open = || -> std::result::Result<_, friendzz_video::Error> {
                     let source = Source::open(&SourceConfig {
                         device,
-                        width: WANT.0,
-                        height: WANT.1,
-                        fps: WANT.2,
+                        screen,
+                        width: want.0,
+                        height: want.1,
+                        fps: want.2,
                     })?;
                     let ((width, height), fps) = (source.size(), source.fps());
                     let encoder = Encoder::open(&EncoderConfig {
                         width,
                         height,
                         fps,
-                        quality: START_QUALITY,
+                        quality: start_quality,
                         bitrate: bitrate_for(width, height, fps),
                         keyframe_every: fps * 4,
                         device: None,
@@ -229,7 +293,7 @@ impl Camera {
                 };
                 let ((width, height), fps) = (source.size(), source.fps());
                 let bitrate = bitrate_for(width, height, fps);
-                let mut rate = RateControl::new(bitrate, fps, START_QUALITY, (18, 46));
+                let mut rate = RateControl::new(bitrate, fps, start_quality, quality_range);
                 let mut seq = 0u32;
                 let mut last_key = Instant::now();
                 let mut step = || -> std::result::Result<(), friendzz_video::Error> {
@@ -247,6 +311,7 @@ impl Camera {
                             seq,
                             key: packet.key,
                             end: false,
+                            screen,
                             width: width as u16,
                             height: height as u16,
                             data: packet.data,
@@ -265,7 +330,7 @@ impl Camera {
             .map_err(Error::Io)?;
         opened
             .recv()
-            .map_err(|_| Error::Net("la cámara no respondió".into()))??;
+            .map_err(|_| Error::Net("el vídeo no respondió".into()))??;
         Ok(Camera {
             stop,
             key,
@@ -275,7 +340,7 @@ impl Camera {
 
     #[cfg(not(feature = "video"))]
     pub fn start(
-        _device: Option<String>,
+        _feed: Feed,
         _send: impl Fn(VideoFrame) + Send + 'static,
         _failed: impl FnOnce(String) + Send + 'static,
     ) -> Result<Camera> {
@@ -304,6 +369,7 @@ mod tests {
             seq,
             key,
             end: false,
+            screen: false,
             width: 640,
             height: 480,
             data: vec![seq as u8; 3],
@@ -339,13 +405,17 @@ mod tests {
             key: true,
             ..frame(70_000, false)
         };
-        let back = VideoFrame::from_wire([7; 32], &sent.to_wire()).unwrap();
+        let back = VideoFrame::from_wire([7; 32], false, &sent.to_wire()).unwrap();
         assert_eq!((back.seq, back.key, back.end), (70_000, true, false));
+        // Que sea una pantalla lo dice quien la recibe, y así llega a la interfaz.
+        let shared = VideoFrame::from_wire([7; 32], true, &sent.to_wire()).unwrap();
+        assert_eq!((shared.screen, shared.to_ui()[32] & 4), (true, 4));
+        assert_eq!(sent.to_ui()[32] & 4, 0);
         assert_eq!(
             (back.width, back.height, &back.data),
             (640, 480, &sent.data)
         );
         assert_eq!(&sent.to_ui()[..32], &[7; 32]);
-        assert!(VideoFrame::from_wire([7; 32], &[1, 2, 3]).is_none());
+        assert!(VideoFrame::from_wire([7; 32], false, &[1, 2, 3]).is_none());
     }
 }

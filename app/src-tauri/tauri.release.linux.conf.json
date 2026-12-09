@@ -2,6 +2,7 @@
   "bundle": {
     "linux": {
       "deb": {
+        "depends": ["libxcb1", "libxcb-shm0", "libxcb-xfixes0"],
         "files": {
           "/usr/lib/friendzz": "../../vendor/ffmpeg/dist"
         }

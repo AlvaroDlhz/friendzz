@@ -237,6 +237,15 @@
             <Icon name={call.video ? 'video' : 'videoOff'} size={18} />
           </button>
           <button
+            class:on={call.screen}
+            onclick={() => act(call.screen ? app.setScreen(false) : app.shareScreen())}
+            aria-pressed={call.screen}
+            title={call.screen ? t('Dejar de compartir la pantalla') : t('Compartir pantalla')}
+            aria-label={call.screen ? t('Dejar de compartir la pantalla') : t('Compartir pantalla')}
+          >
+            <Icon name="screenShare" size={18} />
+          </button>
+          <button
             class="leave"
             onclick={() => act(app.leaveVoice())}
             title={t('Salir del canal de voz')}
