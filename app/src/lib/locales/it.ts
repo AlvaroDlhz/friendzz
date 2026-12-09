@@ -1265,6 +1265,14 @@ const messages: Messages = {
   'No se pudieron leer {n} imágenes.': 'Impossibile leggere {n} immagini.',
   'Añadir imagen (también puedes pegarla o soltarla aquí)': 'Aggiungi immagine (puoi anche incollarla o trascinarla qui)',
   'Añadir imagen': 'Aggiungi immagine',
+  'Borrador': 'Gomma',
+  'Tamaño del borrador': 'Dimensione della gomma',
+  'Duplicar (Ctrl+D)': 'Duplica (Ctrl+D)',
+  'Duplicar': 'Duplica',
+  'Traer al frente (])': 'Porta in primo piano (])',
+  'Traer al frente': 'Porta in primo piano',
+  'Enviar al fondo ([)': 'Porta in secondo piano ([)',
+  'Enviar al fondo': 'Porta in secondo piano',
 };
 
 export default messages;

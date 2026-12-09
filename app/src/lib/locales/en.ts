@@ -1251,6 +1251,14 @@ const messages: Messages = {
   'No se pudieron leer {n} imágenes.': 'Couldn\'t read {n} images.',
   'Añadir imagen (también puedes pegarla o soltarla aquí)': 'Add image (you can also paste or drop it here)',
   'Añadir imagen': 'Add image',
+  'Borrador': 'Eraser',
+  'Tamaño del borrador': 'Eraser size',
+  'Duplicar (Ctrl+D)': 'Duplicate (Ctrl+D)',
+  'Duplicar': 'Duplicate',
+  'Traer al frente (])': 'Bring to front (])',
+  'Traer al frente': 'Bring to front',
+  'Enviar al fondo ([)': 'Send to back ([)',
+  'Enviar al fondo': 'Send to back',
 };
 
 export default messages;

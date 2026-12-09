@@ -3,7 +3,7 @@
 
 export type Shape = 'pen' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'text' | 'image';
 /** Las imágenes no se dibujan con una herramienta: se pegan o se sueltan. */
-export type Tool = 'select' | 'hand' | Exclude<Shape, 'image'>;
+export type Tool = 'select' | 'hand' | 'eraser' | Exclude<Shape, 'image'>;
 
 export interface Item {
   id: string;
@@ -26,6 +26,20 @@ export interface Item {
   size: number;
   /** Orden de apilado: lo mayor queda encima. */
   z: number;
+  /**
+   * Giro en radianes alrededor de su centro. Solo lo llevan rectángulos,
+   * elipses, textos e imágenes: en trazos y líneas el giro va ya en los puntos.
+   */
+  r?: number;
+}
+
+/** Un recuadro girado: su centro, su tamaño y su ángulo. */
+export interface Frame {
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  r: number;
 }
 
 export interface Box {
@@ -59,6 +73,8 @@ const MAX_IMAGE_SRC = 47_000;
 /** El lado más largo con el que se guarda una imagen, como mucho. */
 const MAX_IMAGE_SIDE = 1280;
 const MAX_POINTS = 4000;
+/** Los que guardan su giro aparte en vez de llevarlo en los puntos. */
+const TURNS: Shape[] = ['rect', 'ellipse', 'text', 'image'];
 const MAX_TEXT = 2000;
 
 export function newId(): string {
@@ -83,6 +99,7 @@ export function serialize(item: Item): string {
   if (item.pts) out.pts = item.pts.map((n) => Math.round(n * 10) / 10);
   if (item.text !== undefined) out.text = item.text;
   if (item.src !== undefined) out.src = item.src;
+  if (item.r) out.r = Math.round(item.r * 10000) / 10000;
   return JSON.stringify(out);
 }
 
@@ -125,6 +142,10 @@ export function parse(id: string, data: string | object): Item | null {
     if (w <= 0 || h <= 0) return null;
     item.src = src;
   }
+  if (TURNS.includes(t)) {
+    const r = num(raw.r);
+    if (r) item.r = r;
+  }
   return item;
 }
 
@@ -137,6 +158,315 @@ export function bounds(item: Item): Box {
     h: Math.abs(item.h),
   };
 }
+
+/** Gira un punto alrededor de otro. */
+export function spin(px: number, py: number, cx: number, cy: number, angle: number) {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const dx = px - cx;
+  const dy = py - cy;
+  return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+}
+
+/** El recuadro del elemento, con su giro. */
+export function frameOf(item: Item): Frame {
+  const box = bounds(item);
+  return { cx: box.x + box.w / 2, cy: box.y + box.h / 2, w: box.w, h: box.h, r: item.r ?? 0 };
+}
+
+/** El rectángulo derecho que lo envuelve, también cuando está girado. */
+export function outer(item: Item): Box {
+  const box = bounds(item);
+  if (!item.r) return box;
+  const cos = Math.abs(Math.cos(item.r));
+  const sin = Math.abs(Math.sin(item.r));
+  const w = box.w * cos + box.h * sin;
+  const h = box.w * sin + box.h * cos;
+  return { x: box.x + box.w / 2 - w / 2, y: box.y + box.h / 2 - h / 2, w, h };
+}
+
+/** Coloca un trazo a partir de sus puntos en el tablero: x,y seguidos. */
+export function penBox(points: number[]) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < points.length; i += 2) {
+    minX = Math.min(minX, points[i]);
+    maxX = Math.max(maxX, points[i]);
+    minY = Math.min(minY, points[i + 1]);
+    maxY = Math.max(maxY, points[i + 1]);
+  }
+  return {
+    x: minX,
+    y: minY,
+    w: maxX - minX,
+    h: maxY - minY,
+    pts: points.map((n, i) => n - (i % 2 ? minY : minX)),
+  };
+}
+
+/** Los puntos de un trazo, en coordenadas del tablero. */
+function penPoints(item: Item): number[] {
+  return (item.pts ?? []).map((n, i) => n + (i % 2 ? item.y : item.x));
+}
+
+const TEXT_MIN = 6;
+const TEXT_MAX = 400;
+
+/**
+ * El elemento estirado desde un punto fijo. `sx` y `sy` van a lo largo de los
+ * ejes de un recuadro girado `angle`; si son distintos, el elemento tiene que
+ * estar girado igual que el recuadro (o no girar, como los trazos).
+ */
+export function scaled(
+  item: Item,
+  ax: number,
+  ay: number,
+  sx: number,
+  sy: number,
+  angle: number,
+): Item {
+  const map = (px: number, py: number) => {
+    const local = spin(px, py, ax, ay, -angle);
+    return spin(ax + (local.x - ax) * sx, ay + (local.y - ay) * sy, ax, ay, angle);
+  };
+  if (item.t === 'pen') {
+    const points = penPoints(item);
+    for (let i = 0; i < points.length; i += 2) {
+      const to = map(points[i], points[i + 1]);
+      points[i] = to.x;
+      points[i + 1] = to.y;
+    }
+    return { ...item, ...penBox(points) };
+  }
+  if (item.t === 'line' || item.t === 'arrow') {
+    const from = map(item.x, item.y);
+    const to = map(item.x + item.w, item.y + item.h);
+    return { ...item, x: from.x, y: from.y, w: to.x - from.x, h: to.y - from.y };
+  }
+  const box = bounds(item);
+  const center = map(box.x + box.w / 2, box.y + box.h / 2);
+  let w = Math.max(Math.abs(box.w * sx), 1);
+  let h = Math.max(Math.abs(box.h * sy), 1);
+  const next = { ...item };
+  if (item.t === 'text') {
+    // En un texto lo que cambia es el tamaño de la letra, dentro de lo legible.
+    next.size = Math.min(TEXT_MAX, Math.max(TEXT_MIN, item.size * Math.abs(sx)));
+    w = (box.w * next.size) / item.size;
+    h = (box.h * next.size) / item.size;
+  }
+  return { ...next, x: center.x - w / 2, y: center.y - h / 2, w, h };
+}
+
+/** El elemento girado `delta` radianes alrededor de un punto. */
+export function turned(item: Item, cx: number, cy: number, delta: number): Item {
+  if (item.t === 'pen') {
+    const points = penPoints(item);
+    for (let i = 0; i < points.length; i += 2) {
+      const to = spin(points[i], points[i + 1], cx, cy, delta);
+      points[i] = to.x;
+      points[i + 1] = to.y;
+    }
+    return { ...item, ...penBox(points) };
+  }
+  if (item.t === 'line' || item.t === 'arrow') {
+    const from = spin(item.x, item.y, cx, cy, delta);
+    const to = spin(item.x + item.w, item.y + item.h, cx, cy, delta);
+    return { ...item, x: from.x, y: from.y, w: to.x - from.x, h: to.y - from.y };
+  }
+  const box = bounds(item);
+  const center = spin(box.x + box.w / 2, box.y + box.h / 2, cx, cy, delta);
+  // El ángulo se guarda entre -π y π.
+  const r = Math.atan2(Math.sin((item.r ?? 0) + delta), Math.cos((item.r ?? 0) + delta));
+  const next: Item = { ...item, x: center.x - box.w / 2, y: center.y - box.h / 2, w: box.w, h: box.h };
+  if (Math.abs(r) < 1e-4) delete next.r;
+  else next.r = r;
+  return next;
+}
+
+// ── Borrador ──────────────────────────────────────────────────────────
+
+/** Las puntas de la flecha: a cada lado del final. */
+function arrowHead(item: Item) {
+  const ex = item.x + item.w;
+  const ey = item.y + item.h;
+  const length = Math.hypot(item.w, item.h);
+  const head = Math.min(Math.max(12, item.size * 4), Math.max(length * 0.5, 1));
+  const angle = Math.atan2(item.h, item.w);
+  return [-1, 1].map((side) => ({
+    x: ex - head * Math.cos(angle + side * 0.45),
+    y: ey - head * Math.sin(angle + side * 0.45),
+  }));
+}
+
+/**
+ * El contorno de un elemento como líneas de puntos, que es lo que el borrador
+ * sabe cortar. Un punto repetido deja una esquina viva al dibujarlo como trazo.
+ * `null` en textos e imágenes, que no se cortan.
+ */
+function outlines(item: Item): { points: number[]; closed: boolean }[] | null {
+  switch (item.t) {
+    case 'pen':
+      return [{ points: penPoints(item), closed: false }];
+    case 'line':
+      return [{ points: [item.x, item.y, item.x + item.w, item.y + item.h], closed: false }];
+    case 'arrow': {
+      const ex = item.x + item.w;
+      const ey = item.y + item.h;
+      const [left, right] = arrowHead(item);
+      return [
+        { points: [item.x, item.y, ex, ey], closed: false },
+        { points: [left.x, left.y, ex, ey, ex, ey, right.x, right.y], closed: false },
+      ];
+    }
+    case 'rect':
+    case 'ellipse': {
+      const box = bounds(item);
+      const cx = box.x + box.w / 2;
+      const cy = box.y + box.h / 2;
+      const local: number[] = [];
+      if (item.t === 'ellipse') {
+        const rx = box.w / 2;
+        const ry = box.h / 2;
+        const steps = Math.round(Math.min(160, Math.max(24, (rx + ry) / 3)));
+        for (let i = 0; i <= steps; i++) {
+          const a = (i / steps) * Math.PI * 2;
+          local.push(cx + rx * Math.cos(a), cy + ry * Math.sin(a));
+        }
+      } else {
+        const radius = Math.min(8, box.w / 4, box.h / 4);
+        // Cada esquina: su centro y el ángulo en que empieza el arco.
+        const corners = [
+          [box.x + box.w - radius, box.y + radius, -Math.PI / 2],
+          [box.x + box.w - radius, box.y + box.h - radius, 0],
+          [box.x + radius, box.y + box.h - radius, Math.PI / 2],
+          [box.x + radius, box.y + radius, Math.PI],
+        ];
+        for (const [ox, oy, start] of corners) {
+          for (let i = 0; i <= 4; i++) {
+            const a = start + (i / 4) * (Math.PI / 2);
+            const x = ox + radius * Math.cos(a);
+            const y = oy + radius * Math.sin(a);
+            local.push(x, y);
+            // Los lados rectos empiezan y acaban en esquina viva.
+            if (i === 0 || i === 4) local.push(x, y);
+          }
+        }
+        local.push(local[0], local[1]);
+      }
+      if (item.r) {
+        for (let i = 0; i < local.length; i += 2) {
+          const to = spin(local[i], local[i + 1], cx, cy, item.r);
+          local[i] = to.x;
+          local[i + 1] = to.y;
+        }
+      }
+      return [{ points: local, closed: true }];
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Pasa el borrador de `(ax, ay)` a `(bx, by)` sobre un elemento y devuelve lo
+ * que queda de él, como trazos: varios si lo parte, ninguno si lo borra entero.
+ * `null` si no lo toca. El primer trozo conserva el identificador.
+ */
+export function erase(
+  item: Item,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  radius: number,
+): Item[] | null {
+  const shapes = outlines(item);
+  if (!shapes) return null;
+  const box = outer(item);
+  const reach = radius + item.size / 2;
+  if (
+    Math.max(ax, bx) < box.x - reach ||
+    Math.min(ax, bx) > box.x + box.w + reach ||
+    Math.max(ay, by) < box.y - reach ||
+    Math.min(ay, by) > box.y + box.h + reach
+  ) {
+    return null;
+  }
+  const gone = (px: number, py: number) => toSegment(px, py, ax, ay, bx, by) <= radius;
+  // Solo se miran de cerca los tramos que pasan junto al borrador.
+  const near = (x1: number, y1: number, x2: number, y2: number) =>
+    Math.min(x1, x2) <= Math.max(ax, bx) + radius &&
+    Math.max(x1, x2) >= Math.min(ax, bx) - radius &&
+    Math.min(y1, y2) <= Math.max(ay, by) + radius &&
+    Math.max(y1, y2) >= Math.min(ay, by) - radius;
+  const step = Math.max(radius / 4, 0.5);
+
+  let touched = false;
+  const pieces: number[][] = [];
+  for (const shape of shapes) {
+    const points = shape.points;
+    const runs: number[][] = [];
+    let run: number[] = [];
+    const visit = (x: number, y: number) => {
+      if (gone(x, y)) {
+        touched = true;
+        if (run.length > 0) runs.push(run);
+        run = [];
+      } else {
+        run.push(x, y);
+      }
+    };
+    visit(points[0], points[1]);
+    for (let i = 2; i < points.length; i += 2) {
+      const x1 = points[i - 2];
+      const y1 = points[i - 1];
+      const x2 = points[i];
+      const y2 = points[i + 1];
+      const length = Math.hypot(x2 - x1, y2 - y1);
+      if (length > step && near(x1, y1, x2, y2)) {
+        // El tramo se recorre a pasos cortos para cortar justo por el borde.
+        const parts = Math.min(Math.ceil(length / step), 2000);
+        const inside: boolean[] = [];
+        for (let k = 1; k < parts; k++) {
+          inside.push(gone(x1 + ((x2 - x1) * k) / parts, y1 + ((y2 - y1) * k) / parts));
+        }
+        // Si el borrador no lo toca, se queda con sus dos puntos de siempre.
+        if (inside.includes(true)) {
+          inside.forEach((_, k) =>
+            visit(x1 + ((x2 - x1) * (k + 1)) / parts, y1 + ((y2 - y1) * (k + 1)) / parts),
+          );
+        }
+      }
+      visit(x2, y2);
+    }
+    if (run.length > 0) runs.push(run);
+    // En una figura cerrada, el final y el principio son el mismo trozo.
+    if (shape.closed && runs.length > 1 && !gone(points[0], points[1])) {
+      const first = runs.shift()!;
+      runs[runs.length - 1].push(...first.slice(2));
+    }
+    pieces.push(...runs);
+  }
+  if (!touched) return null;
+
+  const out: Item[] = [];
+  const base = { t: 'pen' as const, color: item.color, size: item.size, z: item.z };
+  for (const piece of pieces) {
+    // Un punto suelto solo cuenta si el trazo ya era un punto.
+    if (piece.length < 4 && points(item) > 1) continue;
+    // Los trozos muy largos se reparten para no pasar del tope de puntos.
+    for (let from = 0; from < piece.length; from += (MAX_POINTS - 2) * 2) {
+      const part = piece.slice(from, from + MAX_POINTS * 2);
+      if (part.length < 4 && from > 0) break;
+      out.push({ id: out.length === 0 ? item.id : newId(), ...base, ...penBox(part) });
+    }
+  }
+  return out;
+}
+
+const points = (item: Item) => (item.t === 'pen' ? (item.pts?.length ?? 0) / 2 : 2);
 
 export function intersects(a: Box, b: Box): boolean {
   return a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
@@ -154,6 +484,12 @@ function toSegment(px: number, py: number, ax: number, ay: number, bx: number, b
 export function hit(item: Item, px: number, py: number, tolerance: number): boolean {
   const reach = tolerance + item.size / 2;
   const box = bounds(item);
+  if (item.r) {
+    // Se mira como si el elemento estuviera derecho y el punto, girado al revés.
+    const at = spin(px, py, box.x + box.w / 2, box.y + box.h / 2, -item.r);
+    px = at.x;
+    py = at.y;
+  }
   if (
     px < box.x - reach ||
     py < box.y - reach ||
@@ -276,6 +612,19 @@ export async function toPicture(
 
 /** Dibuja un elemento en coordenadas del tablero. */
 export function draw(ctx: CanvasRenderingContext2D, item: Item, font: string) {
+  if (!item.r) return paint(ctx, item, font);
+  const box = bounds(item);
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(item.r);
+  ctx.translate(-cx, -cy);
+  paint(ctx, item, font);
+  ctx.restore();
+}
+
+function paint(ctx: CanvasRenderingContext2D, item: Item, font: string) {
   ctx.strokeStyle = item.color;
   ctx.fillStyle = item.color;
   ctx.lineWidth = item.size;
@@ -335,15 +684,9 @@ export function draw(ctx: CanvasRenderingContext2D, item: Item, font: string) {
       ctx.moveTo(item.x, item.y);
       ctx.lineTo(ex, ey);
       if (item.t === 'arrow') {
-        const length = Math.hypot(item.w, item.h);
-        const head = Math.min(Math.max(12, item.size * 4), Math.max(length * 0.5, 1));
-        const angle = Math.atan2(item.h, item.w);
-        for (const side of [-1, 1]) {
+        for (const tip of arrowHead(item)) {
           ctx.moveTo(ex, ey);
-          ctx.lineTo(
-            ex - head * Math.cos(angle + side * 0.45),
-            ey - head * Math.sin(angle + side * 0.45),
-          );
+          ctx.lineTo(tip.x, tip.y);
         }
       }
       ctx.stroke();

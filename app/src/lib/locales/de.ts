@@ -1274,6 +1274,14 @@ const messages: Messages = {
   'No se pudieron leer {n} imágenes.': '{n} Bilder konnten nicht gelesen werden.',
   'Añadir imagen (también puedes pegarla o soltarla aquí)': 'Bild hinzufügen (du kannst es auch hier einfügen oder ablegen)',
   'Añadir imagen': 'Bild hinzufügen',
+  'Borrador': 'Radierer',
+  'Tamaño del borrador': 'Radierergröße',
+  'Duplicar (Ctrl+D)': 'Duplizieren (Strg+D)',
+  'Duplicar': 'Duplizieren',
+  'Traer al frente (])': 'In den Vordergrund (])',
+  'Traer al frente': 'In den Vordergrund',
+  'Enviar al fondo ([)': 'In den Hintergrund ([)',
+  'Enviar al fondo': 'In den Hintergrund',
 };
 
 export default messages;

@@ -1,6 +1,13 @@
 <script lang="ts" module>
+  import type { Item as Copied } from '../lib/board';
+
   /** Dónde se dejó la vista de cada tablero, para volver al mismo sitio. */
   const cameras = new Map<string, { x: number; y: number; zoom: number }>();
+  /**
+   * Lo último que se copió en un tablero. `token` es lo que se deja en el
+   * portapapeles del sistema: si al pegar sigue ahí, es que toca pegar esto.
+   */
+  let clip: { token: string; items: Copied[] } | null = null;
 </script>
 
 <script lang="ts">
@@ -20,15 +27,23 @@
     STROKES,
     bounds,
     draw,
+    erase,
+    frameOf,
     hit,
     intersects,
     measureText,
     newId,
     onPictureReady,
+    outer,
     parse,
+    penBox,
+    scaled,
     serialize,
+    spin,
     toPicture,
+    turned,
     type Box,
+    type Frame,
     type Item,
     type Shape,
     type Tool,
@@ -46,7 +61,12 @@
     { id: 'line', icon: 'line', label: () => t('Línea'), key: 'L' },
     { id: 'arrow', icon: 'arrow', label: () => t('Flecha'), key: 'A' },
     { id: 'text', icon: 'type', label: () => t('Texto'), key: 'T' },
+    { id: 'eraser', icon: 'eraser', label: () => t('Borrador'), key: 'E' },
   ];
+  /** Radio del borrador en pantalla, para cada tamaño. */
+  const ERASERS = [6, 12, 24];
+  /** Cada cuánto se envía lo que el borrador lleva cortado, como mucho. */
+  const ERASE_MS = 150;
   const SIZE_NAMES = [() => t('Fino'), () => t('Medio'), () => t('Grueso')];
   const MIN_ZOOM = 0.1;
   const MAX_ZOOM = 8;
@@ -182,12 +202,43 @@
   const undoStack: Change[] = [];
   const redoStack: Change[] = [];
 
+  /** Un tirador del recuadro de selección. `hx`,`hy` dicen de qué lado tira. */
+  type Handle =
+    | { kind: 'scale'; hx: number; hy: number }
+    | { kind: 'rotate' }
+    | { kind: 'end'; which: 0 | 1 };
   type Gesture =
     | { kind: 'pan'; sx: number; sy: number; cx: number; cy: number }
     | { kind: 'draw'; item: Item; ox: number; oy: number; points: number[] }
     | { kind: 'move'; ox: number; oy: number; originals: Item[]; moved: boolean }
+    | {
+        kind: 'scale';
+        hx: number;
+        hy: number;
+        frame: Frame;
+        /** Lo que separa el puntero del tirador al agarrarlo. */
+        grab: { x: number; y: number };
+        /** Lo seleccionado solo se puede estirar por igual a lo ancho y a lo alto. */
+        even: boolean;
+        originals: Item[];
+        moved: boolean;
+      }
+    | { kind: 'rotate'; frame: Frame; from: number; single: boolean; originals: Item[]; moved: boolean }
+    | { kind: 'end'; which: 0 | 1; originals: Item[]; moved: boolean }
+    | {
+        kind: 'erase';
+        x: number;
+        y: number;
+        before: Map<string, Item | null>;
+        after: Map<string, Item | null>;
+        /** Lo cortado que aún no se ha enviado. */
+        pending: Map<string, Item | null>;
+        timer: ReturnType<typeof setTimeout> | undefined;
+      }
     | { kind: 'marquee'; ox: number; oy: number; box: Box; keep: Set<string> };
   let gesture: Gesture | null = null;
+  /** El tirador que hay bajo el puntero, para poner su cursor. */
+  let hover: Handle | null = null;
 
   interface Peer {
     x: number | null;
@@ -231,7 +282,7 @@
   function fit() {
     let box: Box | null = null;
     for (const item of items.values()) {
-      const b = bounds(item);
+      const b = outer(item);
       if (!box) box = { ...b };
       else {
         const x2 = Math.max(box.x + box.w, b.x + b.w);
@@ -307,7 +358,7 @@
       if (editing?.id === item.id) continue;
       const at = carried.get(item.id);
       const shown = at ? { ...item, x: at.x, y: at.y } : item;
-      const box = bounds(shown);
+      const box = outer(shown);
       const pad = shown.size;
       if (!intersects({ x: box.x - pad, y: box.y - pad, w: box.w + pad * 2, h: box.h + pad * 2 }, view)) {
         continue;
@@ -324,12 +375,52 @@
     ctx.lineWidth = 1.5 * px;
     ctx.strokeStyle = '#9fd0ab';
     ctx.setLineDash([]);
+    const many = selected.size > 1;
     for (const id of selected) {
       const item = items.get(id);
-      if (!item) continue;
-      const box = bounds(item);
-      const pad = item.size / 2 + 5 * px;
-      ctx.strokeRect(box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2);
+      if (!item || item.t === 'line' || item.t === 'arrow') continue;
+      const f = frameOf(item);
+      const pad = PAD * px;
+      ctx.save();
+      ctx.translate(f.cx, f.cy);
+      ctx.rotate(f.r);
+      if (many) ctx.globalAlpha = 0.5;
+      ctx.strokeRect(-f.w / 2 - pad, -f.h / 2 - pad, f.w + pad * 2, f.h + pad * 2);
+      ctx.restore();
+    }
+    // Los tiradores, salvo mientras se está transformando algo.
+    const busy = gesture?.kind === 'scale' || gesture?.kind === 'rotate';
+    if (tool === 'select' && !busy && !editing) {
+      const f = selectionFrame();
+      const knob = (x: number, y: number, round = false) => {
+        ctx!.beginPath();
+        if (round) ctx!.arc(x, y, 4.5 * px, 0, Math.PI * 2);
+        else ctx!.rect(x - 4 * px, y - 4 * px, 8 * px, 8 * px);
+        ctx!.fill();
+        ctx!.stroke();
+      };
+      ctx.fillStyle = '#14181b';
+      if (f) {
+        ctx.save();
+        ctx.translate(f.cx, f.cy);
+        ctx.rotate(f.r);
+        const pad = PAD * px;
+        if (many) ctx.strokeRect(-f.w / 2 - pad, -f.h / 2 - pad, f.w + pad * 2, f.h + pad * 2);
+        const top = -f.h / 2 - pad;
+        ctx.beginPath();
+        ctx.moveTo(0, top);
+        ctx.lineTo(0, top - STEM * px);
+        ctx.stroke();
+        knob(0, top - STEM * px, true);
+        for (const h of scaleHandles()) knob(h.hx * (f.w / 2 + pad), h.hy * (f.h / 2 + pad));
+        ctx.restore();
+      } else {
+        const line = onlyLine();
+        if (line) {
+          knob(line.x, line.y, true);
+          knob(line.x + line.w, line.y + line.h, true);
+        }
+      }
     }
     if (gesture?.kind === 'marquee') {
       const box = gesture.box;
@@ -338,6 +429,17 @@
       ctx.setLineDash([4 * px, 4 * px]);
       ctx.strokeRect(box.x, box.y, box.w, box.h);
       ctx.setLineDash([]);
+    }
+
+    // El borrador: un círculo con lo que va a borrar.
+    if (tool === 'eraser' && pointer && !spaceHeld && gesture?.kind !== 'pan') {
+      ctx.beginPath();
+      ctx.arc(pointer.x, pointer.y, eraserRadius(), 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(241, 244, 247, 0.12)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(241, 244, 247, 0.8)';
+      ctx.lineWidth = 1.25 * px;
+      ctx.stroke();
     }
 
     // Cursores de los demás, en tamaño de pantalla.
@@ -398,45 +500,52 @@
     canRedo = redoStack.length > 0;
   }
 
+  /** Los envíos van de uno en uno, para que lleguen en el orden en que se hicieron. */
+  let sending: Promise<void> = Promise.resolve();
+
+  /** Envía al chat un conjunto de cambios ya aplicados aquí: `null` es quitar. */
+  function transmit(after: Map<string, Item | null>) {
+    const puts = [...after.values()].filter((item) => item !== null);
+    const dels = [...after].filter(([, item]) => item === null).map(([id]) => id);
+    sending = sending.then(async () => {
+      try {
+        // En tandas, por si son muchos elementos a la vez o pesan mucho, como
+        // las imágenes: cada envío tiene un tope de elementos y de tamaño.
+        let batch: { id: string; data: string }[] = [];
+        let weight = 0;
+        const send = async () => {
+          if (batch.length > 0) await call('boardPut', { ...target, items: batch });
+          batch = [];
+          weight = 0;
+        };
+        for (const item of puts) {
+          const data = serialize(item);
+          if (batch.length >= 100 || weight + data.length > BATCH_BYTES) await send();
+          batch.push({ id: item.id, data });
+          weight += data.length;
+        }
+        await send();
+        for (let i = 0; i < dels.length; i += 200) {
+          await call('boardDel', { ...target, ids: dels.slice(i, i + 200) });
+        }
+      } catch (e) {
+        app.notify(errorText(e), 'error');
+      }
+    });
+  }
+
   /** Aplica aquí y envía al chat un conjunto de cambios: `null` es quitar. */
-  async function push(after: Map<string, Item | null>) {
-    const puts: Item[] = [];
-    const dels: string[] = [];
+  function push(after: Map<string, Item | null>) {
     for (const [id, item] of after) {
-      if (item) {
-        items.set(id, item);
-        puts.push(item);
-      } else {
+      if (item) items.set(id, item);
+      else {
         items.delete(id);
         selected.delete(id);
-        dels.push(id);
       }
     }
     syncFlags();
     invalidate();
-    try {
-      // En tandas, por si son muchos elementos a la vez o pesan mucho, como
-      // las imágenes: cada envío tiene un tope de elementos y de tamaño.
-      let batch: { id: string; data: string }[] = [];
-      let weight = 0;
-      const send = async () => {
-        if (batch.length > 0) await call('boardPut', { ...target, items: batch });
-        batch = [];
-        weight = 0;
-      };
-      for (const item of puts) {
-        const data = serialize(item);
-        if (batch.length >= 100 || weight + data.length > BATCH_BYTES) await send();
-        batch.push({ id: item.id, data });
-        weight += data.length;
-      }
-      await send();
-      for (let i = 0; i < dels.length; i += 200) {
-        await call('boardDel', { ...target, ids: dels.slice(i, i + 200) });
-      }
-    } catch (e) {
-      app.notify(errorText(e), 'error');
-    }
+    transmit(after);
   }
 
   /** Un cambio hecho por mí: se aplica y queda apuntado para poder deshacerlo. */
@@ -446,7 +555,7 @@
     undoStack.push({ before, after });
     if (undoStack.length > 200) undoStack.shift();
     redoStack.length = 0;
-    void push(after);
+    push(after);
   }
 
   function undo() {
@@ -454,7 +563,7 @@
     if (!change) return;
     redoStack.push(change);
     selected.clear();
-    void push(change.before);
+    push(change.before);
   }
 
   function redo() {
@@ -462,12 +571,198 @@
     if (!change) return;
     undoStack.push(change);
     selected.clear();
-    void push(change.after);
+    push(change.after);
   }
 
   function removeSelected() {
     if (selected.size === 0) return;
     commit(new Map([...selected].map((id) => [id, null])));
+  }
+
+  // ── Selección: recuadro, tiradores y lo que se hace con ella ─────────
+
+  /** Lo que el recuadro de selección sobresale de lo seleccionado, en pantalla. */
+  const PAD = 6;
+  /** Lo que el tirador de girar se separa del recuadro, en pantalla. */
+  const STEM = 22;
+
+  function chosen(): Item[] {
+    return [...selected].flatMap((id) => {
+      const item = items.get(id);
+      return item ? [item] : [];
+    });
+  }
+
+  /** La única línea o flecha seleccionada: esas se agarran por las puntas. */
+  function onlyLine(): Item | null {
+    if (selected.size !== 1) return null;
+    const item = chosen()[0];
+    return item && (item.t === 'line' || item.t === 'arrow') ? item : null;
+  }
+
+  /** El recuadro que envuelve lo seleccionado, girado si es un solo elemento. */
+  function selectionFrame(): Frame | null {
+    const list = chosen();
+    if (list.length === 0 || onlyLine()) return null;
+    if (list.length === 1) return frameOf(list[0]);
+    let x1 = Infinity;
+    let y1 = Infinity;
+    let x2 = -Infinity;
+    let y2 = -Infinity;
+    for (const item of list) {
+      const box = outer(item);
+      x1 = Math.min(x1, box.x);
+      y1 = Math.min(y1, box.y);
+      x2 = Math.max(x2, box.x + box.w);
+      y2 = Math.max(y2, box.y + box.h);
+    }
+    return { cx: (x1 + x2) / 2, cy: (y1 + y2) / 2, w: x2 - x1, h: y2 - y1, r: 0 };
+  }
+
+  /** Solo por igual a lo ancho y a lo alto: imágenes, textos y grupos. */
+  function evenOnly(): boolean {
+    const list = chosen();
+    return list.length !== 1 || list[0].t === 'image' || list[0].t === 'text';
+  }
+
+  function scaleHandles(): { hx: number; hy: number }[] {
+    const corners = [
+      { hx: -1, hy: -1 },
+      { hx: 1, hy: -1 },
+      { hx: 1, hy: 1 },
+      { hx: -1, hy: 1 },
+    ];
+    if (evenOnly()) return corners;
+    return [...corners, { hx: 0, hy: -1 }, { hx: 1, hy: 0 }, { hx: 0, hy: 1 }, { hx: -1, hy: 0 }];
+  }
+
+  /** El tirador que hay en ese punto del tablero, si hay alguno. */
+  function handleAt(x: number, y: number): Handle | null {
+    if (tool !== 'select' || editing) return null;
+    const px = 1 / camera.zoom;
+    const reach = 8 * px;
+    const line = onlyLine();
+    if (line) {
+      if (Math.hypot(x - line.x - line.w, y - line.y - line.h) <= reach) return { kind: 'end', which: 1 };
+      if (Math.hypot(x - line.x, y - line.y) <= reach) return { kind: 'end', which: 0 };
+      return null;
+    }
+    const f = selectionFrame();
+    if (!f) return null;
+    const at = spin(x, y, f.cx, f.cy, -f.r);
+    const lx = at.x - f.cx;
+    const ly = at.y - f.cy;
+    const pad = PAD * px;
+    if (Math.hypot(lx, ly + f.h / 2 + pad + STEM * px) <= reach) return { kind: 'rotate' };
+    for (const h of scaleHandles()) {
+      if (Math.hypot(lx - h.hx * (f.w / 2 + pad), ly - h.hy * (f.h / 2 + pad)) <= reach) {
+        return { kind: 'scale', ...h };
+      }
+    }
+    return null;
+  }
+
+  /** Las copias de lo seleccionado, tal como están ahora. */
+  const copies = () => chosen().map((item) => ({ ...item }));
+
+  /** Pone copias en el tablero: centradas en `at`, o un poco corridas. */
+  function addCopies(list: Item[], at?: { x: number; y: number }) {
+    if (list.length === 0) return;
+    finishText();
+    let dx = 16 / camera.zoom;
+    let dy = dx;
+    if (at) {
+      let x1 = Infinity;
+      let y1 = Infinity;
+      let x2 = -Infinity;
+      let y2 = -Infinity;
+      for (const item of list) {
+        const box = outer(item);
+        x1 = Math.min(x1, box.x);
+        y1 = Math.min(y1, box.y);
+        x2 = Math.max(x2, box.x + box.w);
+        y2 = Math.max(y2, box.y + box.h);
+      }
+      dx = at.x - (x1 + x2) / 2;
+      dy = at.y - (y1 + y2) / 2;
+    }
+    const after = new Map<string, Item | null>();
+    let z = topZ();
+    for (const item of [...list].sort((a, b) => a.z - b.z)) {
+      const id = newId();
+      after.set(id, { ...item, id, x: item.x + dx, y: item.y + dy, z: z++ });
+    }
+    commit(after);
+    tool = 'select';
+    selected.clear();
+    for (const id of after.keys()) selected.add(id);
+    syncFlags();
+    updateCursor();
+    invalidate();
+  }
+
+  function duplicate() {
+    addCopies(copies());
+  }
+
+  /** Sube lo seleccionado encima de todo, o lo baja debajo de todo. */
+  function restack(front: boolean) {
+    const list = chosen().sort((a, b) => a.z - b.z);
+    if (list.length === 0) return;
+    let z = front ? topZ() : Math.min(...[...items.values()].map((item) => item.z)) - list.length;
+    commit(new Map(list.map((item) => [item.id, { ...item, z: z++ }])));
+  }
+
+  function nudge(dx: number, dy: number) {
+    const list = chosen();
+    if (list.length === 0) return;
+    commit(new Map(list.map((item) => [item.id, { ...item, x: item.x + dx, y: item.y + dy }])));
+  }
+
+  function onCopy(e: ClipboardEvent, cut = false) {
+    if (app.dialog || writing(e) || selected.size === 0) return;
+    // Si hay texto marcado en otra parte, se copia eso y no lo del tablero.
+    if (window.getSelection()?.toString()) return;
+    clip = { token: `friendzz-tablero:${newId()}`, items: copies() };
+    e.clipboardData?.setData('text/plain', clip.token);
+    e.preventDefault();
+    if (cut) removeSelected();
+  }
+
+  // ── Borrador ────────────────────────────────────────────────────────
+
+  const eraserRadius = () => ERASERS[sizeIndex] / camera.zoom;
+
+  /** Pasa el borrador desde donde estaba hasta `(x, y)`. */
+  function eraseTo(g: Extract<Gesture, { kind: 'erase' }>, x: number, y: number) {
+    const radius = eraserRadius();
+    for (const item of [...items.values()]) {
+      const left = erase(item, g.x, g.y, x, y, radius);
+      if (!left) continue;
+      const change = new Map<string, Item | null>(left.map((piece) => [piece.id, piece]));
+      if (!change.has(item.id)) change.set(item.id, null);
+      for (const [id, piece] of change) {
+        if (!g.before.has(id)) g.before.set(id, items.get(id) ?? null);
+        g.after.set(id, piece);
+        g.pending.set(id, piece);
+        if (piece) items.set(id, piece);
+        else items.delete(id);
+      }
+    }
+    g.x = x;
+    g.y = y;
+    if (g.pending.size > 0 && g.timer === undefined) {
+      g.timer = setTimeout(() => flushErase(g), ERASE_MS);
+    }
+  }
+
+  /** Envía lo que el borrador lleva cortado, para que los demás lo vean ya. */
+  function flushErase(g: Extract<Gesture, { kind: 'erase' }>) {
+    clearTimeout(g.timer);
+    g.timer = undefined;
+    if (g.pending.size === 0) return;
+    transmit(new Map(g.pending));
+    g.pending.clear();
   }
 
   function topZ(): number {
@@ -497,7 +792,7 @@
         if (item.t === 'text') {
           next.size = FONTS[change.sizeIndex];
           Object.assign(next, measureText(ctx!, item.text ?? '', next.size, font));
-        } else {
+        } else if (item.t !== 'image') {
           next.size = STROKES[change.sizeIndex];
         }
       }
@@ -656,6 +951,7 @@
       size: edit.size,
       z: previous?.z ?? topZ(),
     };
+    if (previous?.r) item.r = previous.r;
     if (previous && previous.text === item.text && previous.size === item.size && previous.color === item.color) {
       return;
     }
@@ -676,7 +972,22 @@
   function updateCursor() {
     if (gesture?.kind === 'pan') cursorStyle = 'grabbing';
     else if (tool === 'hand' || spaceHeld) cursorStyle = 'grab';
-    else if (tool === 'select') cursorStyle = gesture?.kind === 'move' ? 'move' : 'default';
+    else if (tool === 'eraser') cursorStyle = 'none';
+    else if (tool === 'select') {
+      const g = gesture;
+      const held: Handle | null =
+        g?.kind === 'scale' || g?.kind === 'rotate' || g?.kind === 'end' ? g : hover;
+      if (g?.kind === 'move') cursorStyle = 'move';
+      else if (held?.kind === 'rotate') cursorStyle = g ? 'grabbing' : 'grab';
+      else if (held?.kind === 'end') cursorStyle = 'crosshair';
+      else if (held?.kind === 'scale') {
+        // La flecha del cursor sigue al tirador, también con el recuadro girado.
+        const turn = g?.kind === 'scale' ? g.frame.r : (selectionFrame()?.r ?? 0);
+        const angle = Math.atan2(held.hy, held.hx) + turn;
+        const names = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'];
+        cursorStyle = names[((Math.round(angle / (Math.PI / 4)) % 4) + 4) % 4];
+      } else cursorStyle = 'default';
+    }
     else if (tool === 'text') cursorStyle = 'text';
     else cursorStyle = 'crosshair';
   }
@@ -695,6 +1006,51 @@
       gesture = { kind: 'pan', sx, sy, cx: camera.x, cy: camera.y };
     } else if (e.button !== 0) {
       return;
+    } else if (tool === 'eraser') {
+      selected.clear();
+      syncFlags();
+      const g: Gesture = {
+        kind: 'erase',
+        x: at.x,
+        y: at.y,
+        before: new Map(),
+        after: new Map(),
+        pending: new Map(),
+        timer: undefined,
+      };
+      gesture = g;
+      eraseTo(g, at.x, at.y);
+    } else if (tool === 'select' && !e.shiftKey && handleAt(at.x, at.y)) {
+      const handle = handleAt(at.x, at.y)!;
+      const originals = copies();
+      const f = selectionFrame();
+      if (handle.kind === 'end') {
+        gesture = { kind: 'end', which: handle.which, originals, moved: false };
+      } else if (handle.kind === 'rotate' && f) {
+        gesture = {
+          kind: 'rotate',
+          frame: f,
+          from: Math.atan2(at.y - f.cy, at.x - f.cx),
+          single: originals.length === 1,
+          originals,
+          moved: false,
+        };
+      } else if (handle.kind === 'scale' && f) {
+        const q = spin(at.x, at.y, f.cx, f.cy, -f.r);
+        gesture = {
+          kind: 'scale',
+          hx: handle.hx,
+          hy: handle.hy,
+          frame: f,
+          grab: {
+            x: q.x - f.cx - (handle.hx * f.w) / 2,
+            y: q.y - f.cy - (handle.hy * f.h) / 2,
+          },
+          even: evenOnly(),
+          originals,
+          moved: false,
+        };
+      }
     } else if (tool === 'select') {
       const item = pick(at.x, at.y);
       if (item) {
@@ -787,6 +1143,64 @@
       for (const original of g.originals) {
         items.set(original.id, { ...original, x: original.x + dx, y: original.y + dy });
       }
+    } else if (g?.kind === 'scale') {
+      const f = g.frame;
+      const q = spin(at.x, at.y, f.cx, f.cy, -f.r);
+      const qx = q.x - f.cx - g.grab.x;
+      const qy = q.y - f.cy - g.grab.y;
+      // El lado contrario al tirador se queda donde está.
+      const ax = (-g.hx * f.w) / 2;
+      const ay = (-g.hy * f.h) / 2;
+      const flatX = f.w < 1e-6;
+      const flatY = f.h < 1e-6;
+      let sx = g.hx && !flatX ? (qx - ax) / (g.hx * f.w) : 1;
+      let sy = g.hy && !flatY ? (qy - ay) / (g.hy * f.h) : 1;
+      if (g.even || e.shiftKey) {
+        const both = g.hx !== 0 && g.hy !== 0 && !flatX && !flatY;
+        const s = Math.max(both ? Math.max(sx, sy) : g.hx && !flatX ? sx : sy, 0.02);
+        sx = sy = s;
+      } else {
+        // Se puede cruzar al otro lado, pero no dejarlo en nada.
+        if (Math.abs(sx) < 0.02) sx = sx < 0 ? -0.02 : 0.02;
+        if (Math.abs(sy) < 0.02) sy = sy < 0 ? -0.02 : 0.02;
+      }
+      const anchor = spin(f.cx + ax, f.cy + ay, f.cx, f.cy, f.r);
+      g.moved = true;
+      for (const original of g.originals) {
+        items.set(original.id, scaled(original, anchor.x, anchor.y, sx, sy, f.r));
+      }
+    } else if (g?.kind === 'rotate') {
+      const f = g.frame;
+      let delta = Math.atan2(at.y - f.cy, at.x - f.cx) - g.from;
+      if (e.shiftKey) {
+        // Con Mayús, de 15 en 15 grados: un elemento solo cuadra con la vertical.
+        const step = Math.PI / 12;
+        delta = g.single
+          ? Math.round((f.r + delta) / step) * step - f.r
+          : Math.round(delta / step) * step;
+      }
+      g.moved = true;
+      for (const original of g.originals) {
+        items.set(original.id, turned(original, f.cx, f.cy, delta));
+      }
+    } else if (g?.kind === 'end') {
+      const original = g.originals[0];
+      // La punta que no se agarra se queda quieta.
+      const fixed =
+        g.which === 1
+          ? { x: original.x, y: original.y }
+          : { x: original.x + original.w, y: original.y + original.h };
+      const vector = { ...original, w: at.x - fixed.x, h: at.y - fixed.y };
+      if (e.shiftKey) snapAngle(vector);
+      g.moved = true;
+      items.set(
+        original.id,
+        g.which === 1
+          ? { ...original, w: vector.w, h: vector.h }
+          : { ...original, x: fixed.x + vector.w, y: fixed.y + vector.h, w: -vector.w, h: -vector.h },
+      );
+    } else if (g?.kind === 'erase') {
+      eraseTo(g, at.x, at.y);
     } else if (g?.kind === 'marquee') {
       g.box = {
         x: Math.min(g.ox, at.x),
@@ -797,34 +1211,27 @@
       selected.clear();
       for (const id of g.keep) selected.add(id);
       for (const item of items.values()) {
-        if (intersects(bounds(item), g.box)) selected.add(item.id);
+        if (intersects(outer(item), g.box)) selected.add(item.id);
       }
       selectedCount = selected.size;
     }
-    if (g) invalidate();
+    if (!g && tool === 'select') {
+      const now = handleAt(at.x, at.y);
+      if (JSON.stringify(now) !== JSON.stringify(hover)) {
+        hover = now;
+        updateCursor();
+      }
+    }
+    if (g || tool === 'eraser') invalidate();
     live();
   }
 
   function layoutPen(item: Item, points: number[]) {
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < points.length; i += 2) {
-      minX = Math.min(minX, points[i]);
-      maxX = Math.max(maxX, points[i]);
-      minY = Math.min(minY, points[i + 1]);
-      maxY = Math.max(maxY, points[i + 1]);
-    }
-    item.x = minX;
-    item.y = minY;
-    item.w = maxX - minX;
-    item.h = maxY - minY;
-    item.pts = points.map((n, i) => n - (i % 2 ? minY : minX));
+    Object.assign(item, penBox(points));
   }
 
   /** Con Mayús, las líneas van en ángulos de 15 grados. */
-  function snapAngle(item: Item) {
+  function snapAngle(item: { w: number; h: number }) {
     const length = Math.hypot(item.w, item.h);
     const step = Math.PI / 12;
     const angle = Math.round(Math.atan2(item.h, item.w) / step) * step;
@@ -850,7 +1257,25 @@
           syncFlags();
         }
       }
-    } else if (g.kind === 'move' && g.moved) {
+    } else if (g.kind === 'erase') {
+      flushErase(g);
+      // Lo que nació y murió en la misma pasada no cuenta como cambio.
+      for (const [id, item] of g.after) {
+        if (item === null && g.before.get(id) === null) {
+          g.after.delete(id);
+          g.before.delete(id);
+        }
+      }
+      if (g.after.size > 0) {
+        undoStack.push({ before: g.before, after: g.after });
+        if (undoStack.length > 200) undoStack.shift();
+        redoStack.length = 0;
+      }
+      syncFlags();
+    } else if (
+      (g.kind === 'move' || g.kind === 'scale' || g.kind === 'rotate' || g.kind === 'end') &&
+      g.moved
+    ) {
       const after = new Map<string, Item | null>();
       const before = new Map<string, Item | null>();
       for (const original of g.originals) {
@@ -861,7 +1286,7 @@
       }
       undoStack.push({ before, after });
       redoStack.length = 0;
-      void push(after);
+      push(after);
     }
     updateCursor();
     invalidate();
@@ -905,13 +1330,14 @@
 
   // ── Teclado ─────────────────────────────────────────────────────────
 
-  function typing(e: KeyboardEvent): boolean {
+  /** Se está escribiendo en un cuadro de texto: las teclas son suyas. */
+  function writing(e: Event): boolean {
     const el = e.target as HTMLElement | null;
     return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    if (app.dialog || typing(e)) return;
+    if (app.dialog || writing(e)) return;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (mod && k === 'z') {
@@ -928,8 +1354,22 @@
       for (const id of items.keys()) selected.add(id);
       syncFlags();
       invalidate();
+    } else if (mod && k === 'd') {
+      e.preventDefault();
+      duplicate();
     } else if (mod) {
       return;
+    } else if (e.key.startsWith('Arrow') && selected.size > 0) {
+      e.preventDefault();
+      // De punto en punto de pantalla; con Mayús, de diez en diez.
+      const step = (e.shiftKey ? 10 : 1) / camera.zoom;
+      nudge(
+        e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0,
+        e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0,
+      );
+    } else if ((e.key === ']' || e.key === '[') && selected.size > 0) {
+      e.preventDefault();
+      restack(e.key === ']');
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
       removeSelected();
@@ -945,8 +1385,14 @@
       const match = TOOLS.find((entry) => entry.key.toLowerCase() === k);
       if (!match) return;
       tool = match.id;
+      if (tool === 'eraser') {
+        selected.clear();
+        syncFlags();
+      }
     }
+    hover = null;
     updateCursor();
+    invalidate();
   }
 
   // ── Imágenes: pegadas, soltadas o elegidas ──────────────────────────
@@ -1030,14 +1476,16 @@
   }
 
   function onPaste(e: ClipboardEvent) {
-    const el = e.target as HTMLElement | null;
-    const writing =
-      !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
-    if (app.dialog || writing) return;
+    if (app.dialog || writing(e)) return;
     const pasted = Array.from(e.clipboardData?.files ?? []);
-    if (!pasted.some((file) => file.type.startsWith('image/'))) return;
-    e.preventDefault();
-    void addImages(pasted, pointer ?? undefined);
+    if (pasted.some((file) => file.type.startsWith('image/'))) {
+      e.preventDefault();
+      void addImages(pasted, pointer ?? undefined);
+    } else if (clip && e.clipboardData?.getData('text/plain') === clip.token) {
+      // Lo copiado en un tablero: cae bajo el cursor, o junto al original.
+      e.preventDefault();
+      addCopies(clip.items, pointer ?? undefined);
+    }
   }
 
   const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
@@ -1101,7 +1549,13 @@
   function chooseTool(next: Tool) {
     finishText();
     tool = next;
+    hover = null;
+    if (next === 'eraser') {
+      selected.clear();
+      syncFlags();
+    }
     updateCursor();
+    invalidate();
   }
 
   // ── Vida del tablero ────────────────────────────────────────────────
@@ -1180,7 +1634,13 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeyDown} onkeyup={onKeyUp} onpaste={onPaste} />
+<svelte:window
+  onkeydown={onKeyDown}
+  onkeyup={onKeyUp}
+  onpaste={onPaste}
+  oncopy={(e) => onCopy(e)}
+  oncut={(e) => onCopy(e, true)}
+/>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -1219,6 +1679,8 @@
     onpointerleave={() => {
       if (gesture) return;
       pointer = null;
+      hover = null;
+      invalidate();
       if (peers.size) sendLive();
     }}
     onclick={onClick}
@@ -1321,7 +1783,7 @@
       {/each}
     </div>
     <span class="rule"></span>
-    <div class="sizes" role="group" aria-label={t('Grosor')}>
+    <div class="sizes" role="group" aria-label={tool === 'eraser' ? t('Tamaño del borrador') : t('Grosor')}>
       {#each SIZE_NAMES as sizeName, i (i)}
         {@const name = sizeName()}
         <button
@@ -1338,6 +1800,27 @@
     </div>
     {#if selectedCount > 0}
       <span class="rule"></span>
+      <div class="tools">
+        <button class="tool" onclick={duplicate} title={t('Duplicar (Ctrl+D)')} aria-label={t('Duplicar')}>
+          <Icon name="copy" size={18} />
+        </button>
+        <button
+          class="tool"
+          onclick={() => restack(true)}
+          title={t('Traer al frente (])')}
+          aria-label={t('Traer al frente')}
+        >
+          <Icon name="toFront" size={18} />
+        </button>
+        <button
+          class="tool"
+          onclick={() => restack(false)}
+          title={t('Enviar al fondo ([)')}
+          aria-label={t('Enviar al fondo')}
+        >
+          <Icon name="toBack" size={18} />
+        </button>
+      </div>
       <button class="tool danger" onclick={removeSelected} title={t('Eliminar (Supr)')} aria-label={t('Eliminar')}>
         <Icon name="trash" size={18} />
       </button>
