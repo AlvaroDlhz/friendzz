@@ -12,6 +12,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_family = "wasm"))]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Lo más largo que puede ser el nombre de un juego.
@@ -191,18 +192,21 @@ pub fn apps(procs: &[Proc]) -> Vec<String> {
 }
 
 /// Los programas en marcha de este equipo.
+#[derive(Default)]
 pub struct Watcher {
+    #[cfg(not(target_family = "wasm"))]
     system: System,
 }
 
-impl Default for Watcher {
-    fn default() -> Self {
-        Watcher {
-            system: System::new(),
-        }
+#[cfg(target_family = "wasm")]
+impl Watcher {
+    /// El navegador no deja ver los programas del equipo.
+    pub fn procs(&mut self) -> Vec<Proc> {
+        Vec::new()
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Watcher {
     pub fn procs(&mut self) -> Vec<Proc> {
         self.system.refresh_processes_specifics(
@@ -241,6 +245,9 @@ fn home() -> Option<PathBuf> {
 
 /// Los juegos que las tiendas tienen instalados en este equipo.
 pub fn installed() -> Vec<Installed> {
+    if cfg!(target_family = "wasm") {
+        return Vec::new();
+    }
     let mut games = Vec::new();
     let mut libraries = HashSet::new();
     for root in steam_roots() {

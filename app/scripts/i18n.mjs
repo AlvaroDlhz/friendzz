@@ -48,6 +48,8 @@ const RUST = [
   String.raw`\b(?:Failed|Unsupported|Config)\(\s*(?:format!\(\s*)?`,
   String.raw`let lost = \|\| `,
   String.raw`\bformat!\(\s*`,
+  // Errores del nodo del navegador (crates/web).
+  String.raw`\bjs_err\(\s*`,
 ];
 const rustString = new RegExp(`(?:${RUST.join('|')})"((?:[^"\\\\]|\\\\[\\s\\S])*)"`, 'g');
 const rustFiles = [

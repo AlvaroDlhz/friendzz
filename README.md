@@ -81,6 +81,23 @@ siga funcionando con una nueva:
   actualizar y lo aplica al arrancar la versión nueva.
 - Al añadir cualquiera de los dos, se sube `PROTO_VERSION`.
 
+## Versión del navegador
+
+El mismo nodo, compilado a WebAssembly (`crates/web`), funciona en Chrome y
+Edge de escritorio: <https://friendzz-gamma.vercel.app>. Habla con la app de
+escritorio. Guarda la base cifrada en el almacenamiento privado del sitio
+(OPFS) y se conecta siempre a través del relay.
+
+Necesita `clang`, `lld`, `llvm` y `wasm-bindgen-cli` (la misma versión que
+`wasm-bindgen` en `Cargo.lock`):
+
+```bash
+rustup target add wasm32-unknown-unknown
+app/scripts/build-wasm.sh --dev     # el nodo a WebAssembly
+pnpm --dir app dev                  # http://localhost:5173
+app/scripts/deploy-web.sh --prod    # compilar y publicar en Vercel
+```
+
 ## Pruebas
 
 ```bash
@@ -174,3 +191,16 @@ las combina **no ha sido auditado por terceros**.
   SmartScreen al instalar. No hay versión para macOS.
 - Lo que una versión anterior descartó porque dependía de algo que no
   entendía no siempre se recupera al actualizar.
+
+## Contribuir
+
+Las contribuciones son bienvenidas, en español o en inglés. Lee
+[CONTRIBUTING.md](CONTRIBUTING.md) antes de tu primer pull request, y
+[SECURITY.md](SECURITY.md) para avisar de un fallo de seguridad (nunca en un
+issue público). Quien participa acepta el
+[código de conducta](CODE_OF_CONDUCT.md).
+
+## Licencia
+
+MIT o Apache 2.0, a tu elección: [LICENSE-MIT](LICENSE-MIT) y
+[LICENSE-APACHE](LICENSE-APACHE).

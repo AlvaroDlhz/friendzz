@@ -1,0 +1,78 @@
+# Comprueba cada pull request y cada cambio en main: las pruebas del nodo, que
+# compile para el navegador, los tipos de la interfaz y las traducciones.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Un pull request con un cambio nuevo cancela la comprobación anterior.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  nodo:
+    name: Nodo (pruebas)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Librerías de sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpulse-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p friendzz-core
+      # Todavía hay avisos antiguos: se muestran, pero no hacen fallar.
+      - run: cargo clippy -p friendzz-core
+
+  web:
+    name: Navegador e interfaz
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilador para wasm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm
+      # Tiene que coincidir con la versión de wasm-bindgen de Cargo.lock.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - run: app/scripts/build-wasm.sh --dev
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: app
+      - name: Tipos
+        run: pnpm check
+        working-directory: app
+      - name: Traducciones
+        run: pnpm i18n
+        working-directory: app
+      - name: Compila la web
+        run: pnpm build
+        working-directory: app

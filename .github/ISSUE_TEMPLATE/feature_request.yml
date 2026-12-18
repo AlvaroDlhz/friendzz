@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest something new or a change to how something works.
+labels: ["enhancement", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search the existing issues first, and add a 👍 to one that matches instead of opening a new one.
+        Keep in mind that friendzz has **no central server**: every idea has to work between people's own computers.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+      description: Tell us what you're trying to do, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I'd like to work on this myself.

@@ -4,6 +4,7 @@
 import { t } from './i18n.svelte';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { webCall, webEvents } from './web/client';
 
 /** Estado que elijo yo. */
 export type OwnStatus = 'online' | 'away' | 'dnd' | 'invisible';
@@ -81,7 +82,7 @@ export interface Mention {
 }
 export interface Security {
   /** Dónde está la clave que cifra la base; `none` si no está cifrada. */
-  keyStore: 'keyring' | 'file' | 'none';
+  keyStore: 'keyring' | 'file' | 'browser' | 'none';
   /** Ajuste guardado de no usar conexiones directas. */
   relayOnly: boolean;
   /** Si se sacan vistas previas de los enlaces que envío. */
@@ -492,7 +493,14 @@ export type NodeEvent =
     };
 
 export const inTauri = '__TAURI_INTERNALS__' in window;
-const devPort = new URLSearchParams(location.search).get('api') ?? '7701';
+const params = new URLSearchParams(location.search);
+/**
+ * El nodo corre dentro de esta misma página (WebAssembly), sin app ni
+ * servidor de desarrollo. Con `?api=<puerto>` se usa el servidor de
+ * desarrollo en su lugar.
+ */
+export const inWeb = !inTauri && !params.has('api');
+const devPort = params.get('api') ?? '7701';
 export const devBase = `http://127.0.0.1:${devPort}`;
 
 /**
@@ -500,7 +508,10 @@ export const devBase = `http://127.0.0.1:${devPort}`;
  * El nodo lo sirve por tramos, así que un vídeo no se carga entero.
  */
 export function fileUrl(id: string): string {
-  return inTauri ? convertFileSrc(id, 'media') : `${devBase}/file/${id}`;
+  if (inTauri) return convertFileSrc(id, 'media');
+  // En el navegador lo sirve `public/sw.js`.
+  if (inWeb) return `${import.meta.env.BASE_URL}archivo/${id}`;
+  return `${devBase}/file/${id}`;
 }
 
 /** Abre un enlace web en el navegador del equipo. */
@@ -518,6 +529,7 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
       throw new Error(String(e));
     }
   }
+  if (inWeb) return webCall<T>(cmd, args);
   let res: Response;
   try {
     res = await fetch(`${devBase}/call/${cmd}`, { method: 'POST', body: JSON.stringify(args) });
@@ -532,6 +544,8 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
 export function onEvent(handler: (event: NodeEvent) => void): void {
   if (inTauri) {
     void listen<NodeEvent>('node', (e) => handler(e.payload));
+  } else if (inWeb) {
+    webEvents((data) => handler(JSON.parse(data)));
   } else {
     const source = new EventSource(`${devBase}/events`);
     source.onmessage = (e) => handler(JSON.parse(e.data));

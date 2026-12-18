@@ -181,6 +181,11 @@ const messages: Messages = {
     'You\'ll stop seeing it and receiving anything from it. To come back you\'ll need another invite.',
   'demasiados archivos preparándose a la vez': 'too many files being prepared at once',
   'demasiados canales': 'too many channels',
+  'En el navegador siempre está activado: una página no puede conectarse directamente con otros equipos.': 'It\'s always on in the browser: a web page can\'t connect directly to other computers.',
+  'No disponible en el navegador: no deja leer páginas de otros sitios.': 'Not available in the browser: it doesn\'t allow reading pages from other sites.',
+  'Cifrados. La clave está en el almacenamiento de este sitio en el navegador: protege si alguien copia los datos, no si usa este navegador con tu sesión abierta.': 'Encrypted. The key is in this site\'s browser storage: it protects you if someone copies the data, not if they use this browser while you\'re signed in to your computer.',
+  'no se pudo abrir el almacenamiento del navegador (¿friendzz está abierto en otra pestaña?)': 'couldn\'t open the browser\'s storage (is friendzz open in another tab?)',
+  'la clave debe tener 32 bytes': 'the key must be 32 bytes',
   'Desactivada mientras ocultas tu dirección IP.': 'Turned off while you hide your IP address.',
   'Descargando {name}': 'Downloading {name}',
   'Descargando la versión nueva · {percent} %. friendzz se reiniciará solo.':

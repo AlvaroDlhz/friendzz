@@ -8,17 +8,17 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{
-        Arc,
-        mpsc::{self, RecvTimeoutError},
-    },
-    thread,
-    time::{Duration, Instant},
+    sync::{Arc, mpsc},
+    time::Duration,
 };
+
+#[cfg(not(target_family = "wasm"))]
+use std::thread;
 
 use opus_pure::{Application, OpusDecoder, OpusEncoder};
 
 use crate::event::Id32;
+use crate::rt::Instant;
 
 pub const SAMPLE_RATE: usize = 48_000;
 /// Muestras de una trama de 20 ms.
@@ -162,6 +162,9 @@ pub enum EngineEvent {
     Error(String),
 }
 
+/// Quien recibe cada paquete de voz listo para enviar, con su número.
+pub type SendVoice = Box<dyn Fn(u32, &[u8]) + Send>;
+
 pub struct EngineConfig {
     pub host: Arc<dyn AudioHost>,
     pub input: Option<String>,
@@ -171,7 +174,7 @@ pub struct EngineConfig {
     pub muted: bool,
     pub deafened: bool,
     /// Recibe cada paquete de voz listo para enviar, con su número.
-    pub send: Box<dyn Fn(u32, &[u8]) + Send>,
+    pub send: SendVoice,
     pub events: Box<dyn Fn(EngineEvent) + Send>,
 }
 
@@ -196,10 +199,28 @@ pub struct Engine {
 impl Engine {
     pub fn start(config: EngineConfig) -> Engine {
         let (tx, rx) = mpsc::channel();
+        #[cfg(not(target_family = "wasm"))]
         thread::Builder::new()
             .name("friendzz-voz".into())
             .spawn(move || run(config, rx))
             .expect("crear el hilo de voz");
+        // En el navegador no hay hilos: el motor es una tarea que despierta
+        // cada `TICK`, en el mismo worker que el nodo.
+        #[cfg(target_family = "wasm")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut voice = Voice::new(config);
+            loop {
+                loop {
+                    match rx.try_recv() {
+                        Ok(cmd) => voice.command(cmd),
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => return,
+                    }
+                }
+                voice.step();
+                crate::rt::sleep(TICK).await;
+            }
+        });
         Engine { tx }
     }
 
@@ -220,67 +241,124 @@ impl Engine {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn run(config: EngineConfig, rx: mpsc::Receiver<Cmd>) {
-    let EngineConfig {
-        host,
-        input,
-        output,
-        test,
-        mut muted,
-        mut deafened,
-        send,
-        events,
-    } = config;
-    let mut io = host.open(input.as_deref(), output.as_deref(), !test);
-    if let Some(error) = io.error.take() {
-        events(EngineEvent::Error(error));
-    }
-    let mut encoder = new_encoder();
-    let mut streams: HashMap<Id32, PeerStream> = HashMap::new();
-    let mut captured: Vec<f32> = Vec::new();
-    let mut packet = vec![0u8; MAX_PACKET];
-    let mut seq: u32 = 0;
-    let mut me = Speaking::default();
-    let mut last_level = Instant::now();
-    let mut peak = 0f32;
-    // Sin altavoces, las colas de los demás se vacían al ritmo del reloj.
-    let mut clock = Paced::new();
-
+    let mut voice = Voice::new(config);
     loop {
         match rx.recv_timeout(TICK) {
             Ok(cmd) => {
-                let mut next = Some(cmd);
-                while let Some(cmd) = next {
-                    match cmd {
-                        Cmd::Packet { peer, seq, data } => {
-                            if let Some(stream) = streams.get_mut(&peer) {
-                                stream.push(seq, data);
-                            }
-                        }
-                        Cmd::Peers(peers) => {
-                            for (gone, _) in streams.extract_if(|p, _| !peers.contains(p)) {
-                                events(EngineEvent::Speaking {
-                                    peer: Some(gone),
-                                    on: false,
-                                });
-                            }
-                            for peer in peers {
-                                streams.entry(peer).or_insert_with(PeerStream::new);
-                            }
-                        }
-                        Cmd::Mute(on) => muted = on,
-                        Cmd::Deafen(on) => deafened = on,
-                    }
-                    next = rx.try_recv().ok();
+                voice.command(cmd);
+                while let Ok(cmd) = rx.try_recv() {
+                    voice.command(cmd);
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
+        voice.step();
+    }
+}
 
+/// El estado del motor entre una vuelta y la siguiente.
+struct Voice {
+    test: bool,
+    muted: bool,
+    deafened: bool,
+    send: SendVoice,
+    events: Box<dyn Fn(EngineEvent) + Send>,
+    io: AudioIo,
+    encoder: Option<OpusEncoder>,
+    streams: HashMap<Id32, PeerStream>,
+    captured: Vec<f32>,
+    packet: Vec<u8>,
+    seq: u32,
+    me: Speaking,
+    last_level: Instant,
+    peak: f32,
+    /// Sin altavoces, las colas de los demás se vacían al ritmo del reloj.
+    clock: Paced,
+}
+
+impl Voice {
+    fn new(config: EngineConfig) -> Voice {
+        let EngineConfig {
+            host,
+            input,
+            output,
+            test,
+            muted,
+            deafened,
+            send,
+            events,
+        } = config;
+        let mut io = host.open(input.as_deref(), output.as_deref(), !test);
+        if let Some(error) = io.error.take() {
+            events(EngineEvent::Error(error));
+        }
+        Voice {
+            test,
+            muted,
+            deafened,
+            send,
+            events,
+            io,
+            encoder: new_encoder(),
+            streams: HashMap::new(),
+            captured: Vec::new(),
+            packet: vec![0u8; MAX_PACKET],
+            seq: 0,
+            me: Speaking::default(),
+            last_level: Instant::now(),
+            peak: 0.0,
+            clock: Paced::new(),
+        }
+    }
+
+    fn command(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Packet { peer, seq, data } => {
+                if let Some(stream) = self.streams.get_mut(&peer) {
+                    stream.push(seq, data);
+                }
+            }
+            Cmd::Peers(peers) => {
+                for (gone, _) in self.streams.extract_if(|p, _| !peers.contains(p)) {
+                    (self.events)(EngineEvent::Speaking {
+                        peer: Some(gone),
+                        on: false,
+                    });
+                }
+                for peer in peers {
+                    self.streams.entry(peer).or_insert_with(PeerStream::new);
+                }
+            }
+            Cmd::Mute(on) => self.muted = on,
+            Cmd::Deafen(on) => self.deafened = on,
+        }
+    }
+
+    fn step(&mut self) {
+        let Voice {
+            test,
+            muted,
+            deafened,
+            send,
+            events,
+            io,
+            encoder,
+            streams,
+            captured,
+            packet,
+            seq,
+            me,
+            last_level,
+            peak,
+            clock,
+        } = self;
+        let (test, muted, deafened) = (*test, *muted, *deafened);
         // Micrófono → red.
         if let Some(capture) = io.capture.as_mut() {
-            capture.read(&mut captured);
+            capture.read(captured);
         }
         // Si el hilo se retrasó, lo viejo ya no interesa.
         if captured.len() > SAMPLE_RATE / 2 {
@@ -292,7 +370,7 @@ fn run(config: EngineConfig, rx: mpsc::Receiver<Cmd>) {
             let frame = &captured[used..used + FRAME];
             used += FRAME;
             let level = rms(frame);
-            peak = peak.max(level);
+            *peak = peak.max(level);
             let silent = muted || deafened || test;
             if let Some(on) = me.update(!silent && level > SPEAKING_LEVEL) {
                 events(EngineEvent::Speaking { peer: None, on });
@@ -302,11 +380,11 @@ fn run(config: EngineConfig, rx: mpsc::Receiver<Cmd>) {
             }
             match encoder
                 .as_mut()
-                .map(|e| e.encode(frame, FRAME, &mut packet))
+                .map(|e| e.encode(frame, FRAME, packet))
             {
                 Some(Ok(n)) => {
-                    send(seq, &packet[..n]);
-                    seq = seq.wrapping_add(1);
+                    send(*seq, &packet[..n]);
+                    *seq = seq.wrapping_add(1);
                 }
                 Some(Err(e)) => tracing::debug!("no se pudo codificar la voz: {e}"),
                 None => {}
@@ -317,8 +395,8 @@ fn run(config: EngineConfig, rx: mpsc::Receiver<Cmd>) {
             // Escala perceptual: −60 dBFS → 0, 0 dBFS → 1.
             let db = 20.0 * peak.max(1e-6).log10();
             events(EngineEvent::Level(((db + 60.0) / 60.0).clamp(0.0, 1.0)));
-            last_level = Instant::now();
-            peak = 0.0;
+            *last_level = Instant::now();
+            *peak = 0.0;
         }
 
         // Red → altavoces.
