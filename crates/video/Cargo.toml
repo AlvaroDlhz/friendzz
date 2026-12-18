@@ -19,4 +19,4 @@ thiserror = "2"
 
 # Solo para preguntar al servidor gráfico qué monitores hay.
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13", default-features = false, features = ["randr"] }
+x11rb = { version = "0.14", default-features = false, features = ["randr"] }
