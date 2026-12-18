@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/video", "app/src-tauri"]
+members = ["crates/core", "crates/video", "crates/web", "app/src-tauri"]
 # La app necesita las librerías de sistema de Tauri; el núcleo no.
 default-members = ["crates/core"]
 

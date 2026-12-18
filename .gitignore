@@ -11,3 +11,5 @@ dist/
 *.key
 # Configuración local de Claude Code.
 .claude/
+# Nodo compilado a WebAssembly (app/scripts/build-wasm.sh).
+app/src/lib/web/pkg/

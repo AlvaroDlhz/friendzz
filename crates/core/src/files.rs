@@ -12,7 +12,6 @@
 
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
@@ -21,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     crypto::{self, Key},
+    disk::{self, DiskFile},
     error::{Error, Result},
     event::{Id32, MAX_IMAGE_BYTES, hex, image_mime, unhex},
 };
@@ -229,11 +229,11 @@ pub struct FileStore {
 
 impl FileStore {
     pub fn open(dir: PathBuf) -> Result<Self> {
-        fs::create_dir_all(&dir)?;
+        disk::create_dir_all(&dir)?;
         // Restos de envíos que no llegaron a terminar.
-        for entry in fs::read_dir(&dir)?.flatten() {
-            if entry.file_name().to_string_lossy().ends_with(".subiendo") {
-                let _ = fs::remove_file(entry.path());
+        for (name, path) in disk::list(&dir)? {
+            if name.ends_with(".subiendo") {
+                let _ = disk::remove(&path);
             }
         }
         Ok(FileStore { dir })
@@ -248,12 +248,12 @@ impl FileStore {
     }
 
     pub fn has(&self, id: &Id32) -> bool {
-        self.path(id).is_file()
+        disk::is_file(&self.path(id))
     }
 
     /// Lo que ocupa en este equipo un archivo ya completo.
     pub fn stored_bytes(&self, id: &Id32) -> u64 {
-        fs::metadata(self.path(id)).map_or(0, |m| m.len())
+        disk::len(&self.path(id)).unwrap_or(0)
     }
 
     /// Empieza a cifrar un archivo nuevo.
@@ -261,7 +261,7 @@ impl FileStore {
         let tmp = self
             .dir
             .join(format!("{}.subiendo", hex(&crypto::random::<16>())));
-        let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let file = disk::create_new(&tmp)?;
         Ok(Upload {
             dir: self.dir.clone(),
             tmp,
@@ -276,12 +276,12 @@ impl FileStore {
 
     /// Un tramo del archivo cifrado, para enviarlo a otro nodo.
     pub fn read_cipher(&self, id: &Id32, offset: u64) -> Result<Option<Vec<u8>>> {
-        let mut file = match File::open(self.path(id)) {
+        let mut file = match disk::open(&self.path(id)) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        if offset >= file.metadata()?.len() {
+        if offset >= disk::file_len(&file)? {
             return Ok(None);
         }
         file.seek(SeekFrom::Start(offset))?;
@@ -297,7 +297,7 @@ impl FileStore {
         if from >= total {
             return Err(Error::Invalid("fuera del archivo"));
         }
-        let mut input = File::open(self.path(&file.id)).map_err(|_| Error::NotFound)?;
+        let mut input = disk::open(&self.path(&file.id)).map_err(|_| Error::NotFound)?;
         input.seek(SeekFrom::Start(from * SEALED_BLOCK as u64))?;
         let mut out = Vec::new();
         let mut sealed = vec![0u8; SEALED_BLOCK];
@@ -318,7 +318,7 @@ impl FileStore {
 
     /// Guarda el archivo descifrado en `dest`.
     pub fn export(&self, file: &FileRef, dest: &Path) -> Result<()> {
-        let mut out = File::create(dest)?;
+        let mut out = disk::create(dest)?;
         let total = blocks(file.size);
         let mut from = 0;
         while from < total {
@@ -331,14 +331,9 @@ impl FileStore {
 
     /// Abre (o retoma) la descarga de un archivo. Devuelve el archivo
     /// parcial y cuántos bytes tiene ya.
-    pub fn open_part(&self, id: &Id32) -> Result<(File, u64)> {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.part_path(id))?;
-        let len = file.metadata()?.len();
+    pub fn open_part(&self, id: &Id32) -> Result<(DiskFile, u64)> {
+        let mut file = disk::open_rw(&self.part_path(id))?;
+        let len = disk::file_len(&file)?;
         let done = len - len % WIRE_CHUNK as u64;
         file.set_len(done)?;
         file.seek(SeekFrom::Start(done))?;
@@ -349,29 +344,27 @@ impl FileStore {
     pub fn finish_part(&self, id: &Id32) -> Result<bool> {
         let part = self.part_path(id);
         let mut hasher = blake3::Hasher::new();
-        std::io::copy(&mut File::open(&part)?, &mut hasher)?;
+        std::io::copy(&mut disk::open(&part)?, &mut hasher)?;
         if hasher.finalize().as_bytes() != id {
-            let _ = fs::remove_file(&part);
+            let _ = disk::remove(&part);
             return Ok(false);
         }
-        fs::rename(&part, self.path(id))?;
+        disk::rename(&part, &self.path(id))?;
         Ok(true)
     }
 
     pub fn remove_part(&self, id: &Id32) {
-        let _ = fs::remove_file(self.part_path(id));
+        let _ = disk::remove(&self.part_path(id));
     }
 
     /// Borra los archivos que ningún mensaje usa ya.
     pub fn gc(&self, keep: &HashSet<Id32>) -> Result<()> {
-        for entry in fs::read_dir(&self.dir)?.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
+        for (name, path) in disk::list(&self.dir)? {
             let stem = name.strip_suffix(".parte").unwrap_or(&name);
             if let Some(id) = unhex::<32>(stem)
                 && !keep.contains(&id)
             {
-                let _ = fs::remove_file(entry.path());
+                let _ = disk::remove(&path);
             }
         }
         Ok(())
@@ -382,7 +375,7 @@ impl FileStore {
 pub struct Upload {
     dir: PathBuf,
     tmp: PathBuf,
-    file: Option<File>,
+    file: Option<DiskFile>,
     key: Key,
     hasher: blake3::Hasher,
     buffer: Vec<u8>,
@@ -431,7 +424,7 @@ impl Upload {
             file.flush()?;
         }
         let id = *self.hasher.finalize().as_bytes();
-        fs::rename(&self.tmp, self.dir.join(hex(&id)))?;
+        disk::rename(&self.tmp, &self.dir.join(hex(&id)))?;
         Ok((id, self.key, self.size))
     }
 }
@@ -439,7 +432,7 @@ impl Upload {
 impl Drop for Upload {
     fn drop(&mut self) {
         // Tras `finish` ya no existe con ese nombre.
-        let _ = fs::remove_file(&self.tmp);
+        let _ = disk::remove(&self.tmp);
     }
 }
 
@@ -454,6 +447,7 @@ pub fn thumb_mime(thumb: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn cifrar_leer_y_exportar() {

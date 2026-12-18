@@ -643,11 +643,12 @@
       {:else if section === 'privacy'}
         {#if security}
           {@const sec = security}
+          {@const web = sec.keyStore === 'browser'}
           <button
             class="switch-row"
             role="switch"
             aria-checked={sec.relayOnly}
-            disabled={busy || !sec.publicNetwork}
+            disabled={busy || !sec.publicNetwork || web}
             onclick={() => toggle('setRelayOnly', !sec.relayOnly)}
           >
             <span class="switch-text">
@@ -660,7 +661,9 @@
             </span>
             <span class="switch" class:on={sec.relayOnly} aria-hidden="true"></span>
           </button>
-          {#if !sec.publicNetwork}
+          {#if web}
+            <p class="hint">{t('En el navegador siempre está activado: una página no puede conectarse directamente con otros equipos.')}</p>
+          {:else if !sec.publicNetwork}
             <p class="hint">{t('No disponible en la red local de pruebas.')}</p>
           {:else if sec.relayOnly !== sec.relayOnlyActive}
             <p class="notice">{t('Reinicia friendzz para aplicar el cambio.')}</p>
@@ -683,7 +686,9 @@
             <span class="switch" class:on={sec.linkPreviews && !sec.relayOnly} aria-hidden="true"
             ></span>
           </button>
-          {#if sec.relayOnly}
+          {#if web}
+            <p class="hint">{t('No disponible en el navegador: no deja leer páginas de otros sitios.')}</p>
+          {:else if sec.relayOnly}
             <p class="hint">{t('Desactivada mientras ocultas tu dirección IP.')}</p>
           {/if}
           <div class="field">
@@ -836,6 +841,10 @@
                 <strong>{t('Datos en este equipo')}</strong>
                 {#if security.keyStore === 'keyring'}
                   {t('Cifrados. La clave está en el llavero del sistema.')}
+                {:else if security.keyStore === 'browser'}
+                  {t(
+                    'Cifrados. La clave está en el almacenamiento de este sitio en el navegador: protege si alguien copia los datos, no si usa este navegador con tu sesión abierta.',
+                  )}
                 {:else if security.keyStore === 'file'}
                   {t(
                     'Cifrados. No hay llavero del sistema disponible, así que la clave está en un archivo junto a los datos: protege menos si alguien copia la carpeta entera.',

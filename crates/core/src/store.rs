@@ -615,6 +615,7 @@ fn raw_key(key: &Key) -> Zeroizing<String> {
 }
 
 /// Si el archivo es una base SQLite sin cifrar.
+#[cfg(not(target_family = "wasm"))]
 fn is_plain_db(path: &Path) -> Result<bool> {
     use std::io::Read;
     let mut head = [0u8; 16];
@@ -626,6 +627,7 @@ fn is_plain_db(path: &Path) -> Result<bool> {
 }
 
 /// Copia una base sin cifrar a una cifrada y la deja en su lugar.
+#[cfg(not(target_family = "wasm"))]
 fn encrypt_plain_db(path: &Path, key: &Key) -> Result<()> {
     let side = |suffix: &str| {
         let mut name = path.as_os_str().to_owned();
@@ -653,6 +655,7 @@ fn encrypt_plain_db(path: &Path, key: &Key) -> Result<()> {
 /// Lee la clave de la base de un archivo de la carpeta del perfil, creándolo
 /// en el primer arranque. Solo protege si esa carpeta no se copia entera;
 /// es el recurso para cuando no hay un llavero del sistema.
+#[cfg(not(target_family = "wasm"))]
 pub fn file_key(dir: &Path) -> Result<Key> {
     let path = dir.join("db.key");
     match std::fs::read(&path) {
@@ -683,6 +686,7 @@ pub fn file_key(dir: &Path) -> Result<Key> {
 }
 
 /// Si en la carpeta hay una base ya cifrada.
+#[cfg(not(target_family = "wasm"))]
 pub fn has_encrypted_db(dir: &Path) -> Result<bool> {
     let path = dir.join("friendzz.db");
     Ok(path.exists() && std::fs::metadata(&path)?.len() > 0 && !is_plain_db(&path)?)
@@ -692,6 +696,8 @@ impl Store {
     /// Abre la base. Con `key` queda cifrada en disco (SQLCipher); una base
     /// anterior sin cifrar se convierte en el momento.
     pub fn open(path: &Path, key: Option<&Key>) -> Result<Self> {
+        // En el navegador no hay bases de versiones anteriores sin cifrar.
+        #[cfg(not(target_family = "wasm"))]
         if let Some(key) = key
             && is_plain_db(path)?
         {
@@ -706,7 +712,12 @@ impl Store {
             .map_err(|_| {
                 Error::Invalid("no se pudo abrir la base de datos: la clave no coincide")
             })?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        // El almacenamiento del navegador no admite WAL.
+        db.pragma_update(
+            None,
+            "journal_mode",
+            if cfg!(target_family = "wasm") { "TRUNCATE" } else { "WAL" },
+        )?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(SCHEMA)?;
         // Bases creadas antes de que existieran las respuestas y la edición.

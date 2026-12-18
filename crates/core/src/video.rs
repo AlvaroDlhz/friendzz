@@ -225,7 +225,14 @@ impl Reorder {
 pub struct Camera {
     stop: Arc<AtomicBool>,
     key: Arc<AtomicBool>,
+    #[cfg(not(target_family = "wasm"))]
     thread: Option<std::thread::JoinHandle<()>>,
+    /// En el navegador las imágenes las comprime la página: aquí solo se
+    /// numeran (ver [`Camera::frame`]).
+    #[cfg(target_family = "wasm")]
+    seq: std::sync::atomic::AtomicU32,
+    #[cfg(target_family = "wasm")]
+    screen: bool,
 }
 
 impl Camera {
@@ -338,7 +345,49 @@ impl Camera {
         })
     }
 
-    #[cfg(not(feature = "video"))]
+    /// En el navegador no hay nada que abrir aquí: la cámara o la pantalla
+    /// las abre la página, que entrega cada imagen ya comprimida.
+    #[cfg(target_family = "wasm")]
+    pub fn start(
+        feed: Feed,
+        _send: impl Fn(VideoFrame) + Send + 'static,
+        _failed: impl FnOnce(String) + Send + 'static,
+    ) -> Result<Camera> {
+        Ok(Camera {
+            stop: Arc::new(AtomicBool::new(false)),
+            // La primera ha de ser completa.
+            key: Arc::new(AtomicBool::new(true)),
+            seq: Default::default(),
+            screen: feed.is_screen(),
+        })
+    }
+
+    /// Una imagen comprimida por la página (H.264, Annex B), lista para
+    /// enviar.
+    #[cfg(target_family = "wasm")]
+    pub fn frame(&self, key: bool, width: u16, height: u16, data: Vec<u8>) -> VideoFrame {
+        if key {
+            self.key.store(false, Ordering::Relaxed);
+        }
+        VideoFrame {
+            peer: [0; 32],
+            seq: self.seq.fetch_add(1, Ordering::Relaxed),
+            key,
+            end: false,
+            screen: self.screen,
+            width,
+            height,
+            data,
+        }
+    }
+
+    /// Si alguien espera una imagen completa.
+    #[cfg(target_family = "wasm")]
+    pub fn wants_key(&self) -> bool {
+        self.key.load(Ordering::Relaxed)
+    }
+
+    #[cfg(all(not(feature = "video"), not(target_family = "wasm")))]
     pub fn start(
         _feed: Feed,
         _send: impl Fn(VideoFrame) + Send + 'static,
@@ -351,6 +400,7 @@ impl Camera {
 impl Drop for Camera {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        #[cfg(not(target_family = "wasm"))]
         if let Some(thread) = self.thread.take()
             && thread.thread().id() != std::thread::current().id()
         {

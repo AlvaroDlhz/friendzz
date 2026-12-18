@@ -5,13 +5,17 @@
 //! ningún sitio, así que un enlace no sirve para averiguar la dirección de
 //! quienes lo leen.
 
+use std::net::IpAddr;
+#[cfg(not(target_family = "wasm"))]
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     sync::{Arc, OnceLock},
     time::Duration,
 };
 
-use reqwest::{Url, dns, header, redirect};
+#[cfg(not(target_family = "wasm"))]
+use reqwest::{dns, header, redirect};
+use url::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::{event::image_mime, files::MAX_THUMB_BYTES};
@@ -28,7 +32,9 @@ const MAX_SITE_CHARS: usize = 80;
 /// Cuánto se lee de una página y de su imagen, y cuánto se espera.
 const MAX_PAGE_BYTES: usize = 512 * 1024;
 const MAX_IMAGE_BYTES: usize = 6 * 1024 * 1024;
+#[cfg(not(target_family = "wasm"))]
 const TIMEOUT: Duration = Duration::from_secs(8);
+#[cfg(not(target_family = "wasm"))]
 const MAX_REDIRECTS: usize = 5;
 /// Lado mayor de la imagen que se guarda, y los que se prueban si no cabe.
 const IMAGE_SIDES: [u32; 3] = [480, 360, 240];
@@ -193,6 +199,7 @@ pub fn host(url: &str) -> String {
 /// Direcciones a las que no se va a buscar una vista previa: las de este
 /// equipo y las de la red de casa o de la oficina. Un enlace no debe servir
 /// para hacer peticiones a lo que hay detrás del router.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -227,6 +234,7 @@ fn is_public(ip: IpAddr) -> bool {
 
 /// Si se puede pedir esa dirección: web, y no un equipo de la red propia
 /// escrito por su número. Los nombres se filtran al resolverlos.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 fn allowed(url: &Url) -> bool {
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() {
         return false;
@@ -243,8 +251,10 @@ fn allowed(url: &Url) -> bool {
 }
 
 /// Resuelve nombres descartando las direcciones que no son públicas.
+#[cfg(not(target_family = "wasm"))]
 struct PublicOnly;
 
+#[cfg(not(target_family = "wasm"))]
 impl dns::Resolve for PublicOnly {
     fn resolve(&self, name: dns::Name) -> dns::Resolving {
         Box::pin(async move {
@@ -260,6 +270,7 @@ impl dns::Resolve for PublicOnly {
 
 // El proveedor de cifrado es el mismo que ya usa la red entre equipos.
 #[allow(deprecated)]
+#[cfg(not(target_family = "wasm"))]
 fn client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     CLIENT
@@ -303,6 +314,7 @@ fn client() -> Option<&'static reqwest::Client> {
 
 /// Descarga `url` hasta `max` bytes. Devuelve el tipo que dice el
 /// servidor, la dirección final y el contenido.
+#[cfg(not(target_family = "wasm"))]
 async fn download(url: Url, max: usize) -> Option<(String, Url, Vec<u8>)> {
     if !allowed(&url) {
         return None;
@@ -331,6 +343,13 @@ async fn download(url: Url, max: usize) -> Option<(String, Url, Vec<u8>)> {
         }
     }
     Some((kind, last, body))
+}
+
+/// En el navegador las páginas ajenas no se dejan leer (CORS), y pasar por
+/// un intermediario le enseñaría los enlaces: no hay vistas previas.
+#[cfg(target_family = "wasm")]
+async fn download(_url: Url, _max: usize) -> Option<(String, Url, Vec<u8>)> {
+    None
 }
 
 /// Visita `url` y saca su vista previa. `None` si no hay nada que enseñar
@@ -367,10 +386,8 @@ pub async fn fetch(url: &str) -> Option<LinkPreview> {
         && let Some((_, _, raw)) = download(image_url, MAX_IMAGE_BYTES).await
         && raw.len() < MAX_IMAGE_BYTES
     {
-        preview.image = tokio::task::spawn_blocking(move || shrink(&raw))
+        preview.image = crate::rt::blocking(move || shrink(&raw))
             .await
-            .ok()
-            .flatten()
             .unwrap_or_default();
     }
     preview.is_valid().then_some(preview)

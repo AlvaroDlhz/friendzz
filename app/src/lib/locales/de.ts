@@ -182,6 +182,11 @@ const messages: Messages = {
     'Du siehst ihn nicht mehr und erhältst nichts mehr von ihm. Um zurückzukommen, brauchst du eine neue Einladung.',
   'demasiados archivos preparándose a la vez': 'zu viele Dateien werden gleichzeitig vorbereitet',
   'demasiados canales': 'zu viele Kanäle',
+  'En el navegador siempre está activado: una página no puede conectarse directamente con otros equipos.': 'Im Browser immer aktiv: Eine Webseite kann sich nicht direkt mit anderen Geräten verbinden.',
+  'No disponible en el navegador: no deja leer páginas de otros sitios.': 'Im Browser nicht verfügbar: Er erlaubt nicht, Seiten anderer Websites zu lesen.',
+  'Cifrados. La clave está en el almacenamiento de este sitio en el navegador: protege si alguien copia los datos, no si usa este navegador con tu sesión abierta.': 'Verschlüsselt. Der Schlüssel liegt im Speicher dieser Website im Browser: Das schützt, wenn jemand die Daten kopiert, aber nicht, wenn jemand diesen Browser in deiner offenen Sitzung benutzt.',
+  'no se pudo abrir el almacenamiento del navegador (¿friendzz está abierto en otra pestaña?)': 'der Browserspeicher konnte nicht geöffnet werden (ist friendzz in einem anderen Tab geöffnet?)',
+  'la clave debe tener 32 bytes': 'der Schlüssel muss 32 Bytes lang sein',
   'Desactivada mientras ocultas tu dirección IP.':
     'Deaktiviert, solange du deine IP-Adresse verbirgst.',
   'Descargando {name}': '{name} wird heruntergeladen',

@@ -8,7 +8,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use iroh::{
@@ -35,6 +35,7 @@ use crate::{
         valid_pack_name,
     },
     links,
+    rt::{self, Instant},
     games::{self, ManualGame, Playing},
     proto::{
         ACTIVITY_VERSION, ALPN, BATCH_BYTES, Msg, PROTO_VERSION, SCREEN_VERSION, VIDEO_VERSION,
@@ -103,10 +104,13 @@ pub enum KeyStore {
     Keyring,
     /// Archivo junto a la base, solo legible por el usuario.
     File,
+    /// Almacenamiento privado del sitio, en el navegador.
+    Browser,
 }
 
 impl DbKey {
     /// Clave guardada en un archivo de la carpeta del perfil.
+    #[cfg(not(target_family = "wasm"))]
     pub fn from_file(data_dir: &std::path::Path) -> Result<DbKey> {
         std::fs::create_dir_all(data_dir)?;
         Ok(DbKey {
@@ -116,6 +120,7 @@ impl DbKey {
     }
 
     /// Si el perfil ya tiene una base cifrada, cuya clave no se puede perder.
+    #[cfg(not(target_family = "wasm"))]
     pub fn needed(data_dir: &std::path::Path) -> Result<bool> {
         crate::store::has_encrypted_db(data_dir)
     }
@@ -257,7 +262,7 @@ struct Inner {
     /// A qué juega cada usuario conectado.
     activity: Mutex<HashMap<Id32, Playing>>,
     /// Para lanzar tareas de red desde hilos que no son de la red.
-    runtime: tokio::runtime::Handle,
+    runtime: rt::Handle,
     files: FileStore,
     /// Archivos que la interfaz está entregando para enviarlos.
     uploads: Mutex<HashMap<u64, Upload>>,
@@ -271,7 +276,7 @@ struct Download {
     /// Tamaño del archivo cifrado.
     size: u64,
     done: u64,
-    part: std::fs::File,
+    part: crate::disk::DiskFile,
     /// A quién se lo estoy pidiendo.
     peer: Option<Id32>,
     /// Quién ya dijo que no lo tiene.
@@ -296,14 +301,17 @@ pub struct Node {
 
 impl Node {
     pub async fn start(config: Config) -> Result<Node> {
-        std::fs::create_dir_all(&config.data_dir)?;
+        crate::disk::create_dir_all(&config.data_dir)?;
+        crate::disk::mount(&config.data_dir)?;
         let mut store = Store::open(
             &config.data_dir.join("friendzz.db"),
             config.db_key.as_ref().map(|k| &k.key),
         )?;
         let key_store = config.db_key.as_ref().map(|k| k.store);
         // Sin transportes IP todo pasa por el relay y nadie ve mi dirección.
-        let relay_only = config.network == Network::Public && store.flag(RELAY_ONLY)?;
+        // En el navegador no hay otra forma: todo va siempre por el relay.
+        let relay_only = cfg!(target_family = "wasm")
+            || (config.network == Network::Public && store.flag(RELAY_ONLY)?);
         let sk = store.secret_key()?;
         let pq = PqSigner::from_seed(&store.pq_seed()?);
         let me = *sk.public().as_bytes();
@@ -322,6 +330,8 @@ impl Node {
             valid_name(&store.own_profile(&me)?.name) && store.pq_key(&me)?.is_none();
 
         let builder = match config.network {
+            // En el navegador no hay transportes IP: ya va todo por el relay.
+            #[cfg(not(target_family = "wasm"))]
             Network::Public if relay_only => Endpoint::builder(presets::N0).clear_ip_transports(),
             Network::Public => Endpoint::builder(presets::N0),
             Network::Local => Endpoint::builder(presets::Minimal),
@@ -369,7 +379,7 @@ impl Node {
             playing: Mutex::new(None),
             shared: Mutex::new(None),
             activity: Mutex::new(HashMap::new()),
-            runtime: tokio::runtime::Handle::current(),
+            runtime: rt::Handle::current(),
             files,
             uploads: Mutex::new(HashMap::new()),
             next_upload: AtomicU64::new(1),
@@ -381,10 +391,10 @@ impl Node {
         // Quien viene de una versión sin @ se queda con el de su nombre.
         inner.claim_handle()?;
 
-        tokio::spawn(accept_loop(inner.clone()));
-        tokio::spawn(connect_loop(inner.clone()));
+        rt::spawn(accept_loop(inner.clone()));
+        rt::spawn(connect_loop(inner.clone()));
         if config.games {
-            tokio::spawn(games_loop(inner.clone()));
+            rt::spawn(games_loop(inner.clone()));
         }
         Ok(Node { inner })
     }
@@ -430,10 +440,11 @@ impl Node {
             key_store: match self.inner.key_store {
                 Some(KeyStore::Keyring) => "keyring",
                 Some(KeyStore::File) => "file",
+                Some(KeyStore::Browser) => "browser",
                 None => "none",
             },
-            relay_only,
-            link_previews: !no_previews,
+            relay_only: relay_only || cfg!(target_family = "wasm"),
+            link_previews: !no_previews && !cfg!(target_family = "wasm"),
             auto_images,
             relay_only_active: self.inner.relay_only,
             public_network: self.inner.network == Network::Public,
@@ -674,9 +685,7 @@ impl Node {
 
     /// Programas abiertos ahora, para elegir cuál es un juego.
     pub async fn running_apps(&self) -> Result<Vec<String>> {
-        tokio::task::spawn_blocking(|| games::apps(&games::Watcher::default().procs()))
-            .await
-            .map_err(|e| Error::Net(e.to_string()))
+        Ok(rt::blocking(|| games::apps(&games::Watcher::default().procs())).await)
     }
 
     /// Cuenta como juego, con ese nombre, cualquier programa cuyo archivo se
@@ -1413,7 +1422,7 @@ impl Node {
                 }
             }
         };
-        tokio::time::timeout(JOIN_WAIT, wait)
+        rt::timeout(JOIN_WAIT, wait)
             .await
             .unwrap_or(Err(Error::JoinPending))
     }
@@ -1586,8 +1595,8 @@ impl Node {
             return;
         }
         let inner = Arc::downgrade(&self.inner);
-        tokio::spawn(async move {
-            let mut tasks = tokio::task::JoinSet::new();
+        rt::spawn(async move {
+            let mut tasks = rt::JoinSet::new();
             for url in urls {
                 tasks.spawn(async move { links::fetch(&url).await });
             }
@@ -2424,6 +2433,31 @@ impl Node {
         )?;
         *self.inner.capture(screen).lock().unwrap() = Some(capture);
         Ok(())
+    }
+
+    /// Una imagen de mi cámara o mi pantalla que comprimió la página, en el
+    /// navegador. Devuelve si la siguiente ha de ser completa.
+    #[cfg(target_family = "wasm")]
+    pub fn web_video_frame(
+        &self,
+        screen: bool,
+        key: bool,
+        width: u16,
+        height: u16,
+        data: Vec<u8>,
+    ) -> bool {
+        // Se suelta el cerrojo antes de enviar: el envío lo vuelve a tomar.
+        let frame = match self.inner.capture(screen).lock().unwrap().as_ref() {
+            Some(capture) => capture.frame(key, width, height, data),
+            None => return false,
+        };
+        self.inner.video_send(frame);
+        self.inner
+            .capture(screen)
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| c.wants_key())
     }
 
     pub fn video_devices(&self) -> Result<CamerasView> {
@@ -3273,7 +3307,7 @@ impl Inner {
     /// Mi dirección, esperando un momento a tener relay si la red es pública.
     async fn dialable_addr(&self) -> EndpointAddr {
         if self.network == Network::Public {
-            let _ = tokio::time::timeout(ONLINE_WAIT, self.endpoint.online()).await;
+            let _ = rt::timeout(ONLINE_WAIT, self.endpoint.online()).await;
         }
         self.endpoint.addr()
     }
@@ -3448,6 +3482,13 @@ impl Inner {
                 self.video_gone(peer);
             }
             self.emit(NodeEvent::Voice);
+            // Quien acaba de entrar no siempre sabe quién estaba ya (pudo
+            // perderse el aviso, por ejemplo con una pestaña dormida): le
+            // digo dónde estoy. Su respuesta ya no cambia nada, así que no
+            // hay vuelta.
+            if state.is_some() {
+                self.voice_hello(peer)?;
+            }
         }
         Ok(())
     }
@@ -4917,7 +4958,10 @@ impl Inner {
         let mut conns = self.conns.lock().unwrap();
         let list = conns.entry(peer).or_default();
         let first = list.is_empty();
-        list.push(link);
+        // La más reciente va delante, que es por donde se envía: si la otra
+        // parte se reinició (o se recargó su pestaña), la vieja ya no lleva
+        // a nadie aunque aún no haya caducado.
+        list.insert(0, link);
         drop(conns);
         if first {
             self.emit(NodeEvent::PeerStatus {
@@ -4985,7 +5029,7 @@ fn send_events(out: &Outbox, events: Vec<SignedEvent>) {
 async fn accept_loop(inner: Arc<Inner>) {
     while let Some(incoming) = inner.endpoint.accept().await {
         let inner = inner.clone();
-        tokio::spawn(async move {
+        rt::spawn(async move {
             match incoming.await {
                 Ok(conn) => run_conn(inner, conn, false).await,
                 Err(e) => debug!("conexión entrante fallida: {e}"),
@@ -5038,16 +5082,14 @@ async fn games_loop(inner: Arc<Inner>) {
             let reload = round % GAMES_RELOAD == 0;
             round += 1;
             // Leer el disco y la lista de programas no debe parar la red.
-            let scan = tokio::task::spawn_blocking(move || {
+            let (w, i, found) = rt::blocking(move || {
                 if reload {
                     installed = games::installed();
                 }
                 let found = games::detect(&installed, &manual, &watcher.procs());
                 (watcher, installed, found)
-            });
-            let Ok((w, i, found)) = scan.await else {
-                break;
-            };
+            })
+            .await;
             (watcher, installed) = (w, i);
             inner.games_known.store(installed.len() as u64, Ordering::Relaxed);
             let found = found.map(|p| Playing {
@@ -5060,7 +5102,7 @@ async fn games_loop(inner: Arc<Inner>) {
         }
         tokio::select! {
             _ = inner.games_kick.notified() => {}
-            _ = tokio::time::sleep(GAMES_EVERY) => {}
+            _ = rt::sleep(GAMES_EVERY) => {}
         }
     }
 }
@@ -5073,7 +5115,7 @@ async fn connect_loop(inner: Arc<Inner>) {
                 continue;
             }
             let inner = inner.clone();
-            tokio::spawn(async move {
+            rt::spawn(async move {
                 dial(&inner, peer).await;
                 inner.dialing.lock().unwrap().remove(&peer);
             });
@@ -5081,7 +5123,7 @@ async fn connect_loop(inner: Arc<Inner>) {
         inner.check_downloads(None);
         tokio::select! {
             _ = inner.kick.notified() => {}
-            _ = tokio::time::sleep(RECONNECT_EVERY) => {}
+            _ = rt::sleep(RECONNECT_EVERY) => {}
         }
     }
 }
@@ -5095,7 +5137,7 @@ async fn dial(inner: &Arc<Inner>, peer: Id32) {
             Err(_) => return,
         },
     };
-    match tokio::time::timeout(DIAL_TIMEOUT, inner.endpoint.connect(addr, ALPN)).await {
+    match rt::timeout(DIAL_TIMEOUT, inner.endpoint.connect(addr, ALPN)).await {
         Ok(Ok(conn)) => run_conn(inner.clone(), conn, true).await,
         Ok(Err(e)) => debug!("no se pudo conectar con {}: {e}", hex(&peer)),
         Err(_) => debug!("tiempo agotado conectando con {}", hex(&peer)),
@@ -5128,7 +5170,7 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
         }
     };
 
-    let keys = tokio::time::timeout(
+    let keys = rt::timeout(
         HANDSHAKE_TIMEOUT,
         handshake(&mut send, &mut recv, dialer, &inner.me, &peer),
     )
@@ -5150,7 +5192,7 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
         }
     };
 
-    let writer = tokio::spawn(async move {
+    let writer = rt::spawn(async move {
         while let Some(msg) = outbox.recv().await {
             if write_msg(&mut send, &mut seal, &msg).await.is_err() {
                 break;
@@ -5185,7 +5227,7 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
     // La voz llega en paquetes sueltos, fuera del stream de mensajes.
     let voice_reader = {
         let (inner, conn) = (inner.clone(), conn.clone());
-        tokio::spawn(async move {
+        rt::spawn(async move {
             while let Ok(packet) = conn.read_datagram().await {
                 if let Some(plain) = crypto::open_datagram(&voice_rx, &packet) {
                     inner.voice_packet(&peer, &plain);
@@ -5197,10 +5239,10 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
     // Cada imagen de vídeo llega por un flujo propio.
     let video_reader = {
         let (inner, conn) = (inner.clone(), conn.clone());
-        tokio::spawn(async move {
+        rt::spawn(async move {
             while let Ok(mut stream) = conn.accept_uni().await {
                 let inner = inner.clone();
-                tokio::spawn(async move {
+                rt::spawn(async move {
                     if let Ok(packet) = stream.read_to_end(MAX_FRAME_BYTES + 64).await
                         && let Some(plain) = crypto::open_datagram(&voice_rx, &packet)
                     {

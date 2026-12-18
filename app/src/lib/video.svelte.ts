@@ -4,7 +4,8 @@
 
 import { t } from './i18n.svelte';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { devBase, inTauri } from './api';
+import { devBase, inTauri, inWeb } from './api';
+import { webVideo } from './web/client';
 
 const FLAG_KEY = 1;
 const FLAG_END = 2;
@@ -261,6 +262,9 @@ class CallVideo {
       const channel = new Channel<ArrayBuffer>();
       channel.onmessage = (data) => this.#record(new Uint8Array(data));
       void invoke('video_watch', { onFrame: channel });
+    } else if (inWeb) {
+      // En el navegador las da el nodo del worker.
+      webVideo((data) => this.#record(data));
     } else {
       void this.#stream();
     }
