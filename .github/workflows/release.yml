@@ -54,7 +54,7 @@ jobs:
       # de la pantalla.
       - name: FFmpeg ya preparado
         id: ffmpeg
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: vendor/ffmpeg
           key: ffmpeg-${{ matrix.name }}-${{ hashFiles('app/scripts/ffmpeg-*') }}
