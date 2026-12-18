@@ -174,3 +174,16 @@ las combina **no ha sido auditado por terceros**.
   SmartScreen al instalar. No hay versión para macOS.
 - Lo que una versión anterior descartó porque dependía de algo que no
   entendía no siempre se recupera al actualizar.
+
+## Contribuir
+
+Las contribuciones son bienvenidas, en español o en inglés. Lee
+[CONTRIBUTING.md](CONTRIBUTING.md) antes de tu primer pull request, y
+[SECURITY.md](SECURITY.md) para avisar de un fallo de seguridad (nunca en un
+issue público). Quien participa acepta el
+[código de conducta](CODE_OF_CONDUCT.md).
+
+## Licencia
+
+MIT o Apache 2.0, a tu elección: [LICENSE-MIT](LICENSE-MIT) y
+[LICENSE-APACHE](LICENSE-APACHE).
