@@ -23,7 +23,7 @@ jobs:
     name: Nodo (pruebas)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Librerías de sistema
         run: |
           sudo apt-get update
@@ -40,7 +40,7 @@ jobs:
     name: Navegador e interfaz
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Compilador para wasm
         run: |
           sudo apt-get update
