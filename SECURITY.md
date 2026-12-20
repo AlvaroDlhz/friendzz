@@ -31,8 +31,8 @@ Everything in this repository: the node (`crates/`), the interface
 (`app/`) and its deployment configuration.
 
 The [README](README.md) lists **known limitations** (for example, server and
-channel names are not encrypted per message, and there is no way to remove a
-member). Those are documented design limits, not vulnerabilities, although
+channel names are not encrypted per message, and a member who is removed keeps
+everything they had already received). Those are documented design limits, not vulnerabilities, although
 ideas to fix them are welcome as regular issues.
 
 ## Supported versions

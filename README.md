@@ -114,7 +114,13 @@ Después abre `http://localhost:5173/?api=7701` y `http://localhost:5173/?api=77
   conectados; lo que alguien se pierde lo recibe al reconectar con cualquier
   miembro que lo tenga.
 - **Servidores:** el identificador se deriva de la clave de quien lo crea.
-  Solo esa persona crea canales; cualquier miembro puede invitar.
+  Esa persona es la dueña y nombra administradores, que también gestionan los
+  canales. Puede invitar cualquier miembro, salvo que se cierren las
+  invitaciones. Cada cual puede revocar las suyas.
+- **Moderación:** la dueña y los administradores pueden silenciar a un miembro
+  y quitar mensajes ajenos (los de la dueña, solo ella). Expulsar y vetar es
+  cosa de la dueña: quien es expulsado puede volver con otra invitación; quien
+  está vetado, no.
 
 ## Seguridad
 
@@ -153,13 +159,13 @@ las combina **no ha sido auditado por terceros**.
 - Al cifrar una base antigua, restos de los datos en claro pueden quedar en
   bloques libres del disco.
 - Quien conoce tu código de contacto puede escribirte; no hay bloqueo.
-- No se puede expulsar miembros ni revocar invitaciones: un miembro conserva
-  todo lo que recibió.
+- Quien sale de un servidor, o es expulsado o vetado, deja de recibir lo nuevo,
+  pero conserva todo lo que ya había recibido.
 - Los datos viven en el navegador de cada persona y no hay copia: si se borran
   los datos del sitio, se pierden el perfil y los mensajes.
 - Cada miembro se conecta con todos los demás, lo que no escala a servidores
   grandes.
-- Solo puedes editar y eliminar tus propios mensajes; no hay moderación.
+- Solo puedes editar tus propios mensajes.
 - Eliminar un mensaje lo quita de la vista, pero el evento original sigue en
   el registro de cada nodo.
 - Los adjuntos van de uno en uno, hasta 100 MB, y los vídeos solo se
