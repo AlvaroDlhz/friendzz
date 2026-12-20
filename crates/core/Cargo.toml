@@ -38,7 +38,7 @@ rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"]
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
-sysinfo = { version = "0.32", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # ── Navegador ───────────────────────────────────────────────────────────
 [target.'cfg(target_family = "wasm")'.dependencies]
