@@ -36,7 +36,6 @@ body:
         - Browser – Chrome / Edge
         - Browser – Firefox
         - Browser – Safari
-        - Phone browser
     validations:
       required: true
   - type: dropdown
