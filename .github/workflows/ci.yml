@@ -57,7 +57,7 @@ jobs:
           tool: wasm-bindgen@0.2.130
       - run: app/scripts/build-wasm.sh --dev
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 11
       - uses: actions/setup-node@v4
