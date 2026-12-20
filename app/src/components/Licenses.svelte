@@ -16,20 +16,40 @@
     url?: string;
   }
 
-  let list = $state.raw<License[] | null>(null);
+  let list = $state.raw<{ ui: License[]; core: License[] } | null>(null);
+  let query = $state('');
   let failed = $state(false);
 
   async function load() {
     failed = false;
     try {
-      const res = await fetch(new URL('licenses.json', document.baseURI));
-      if (!res.ok) throw new Error(String(res.status));
-      list = await res.json();
+      const [ui, core] = await Promise.all(
+        ['licenses.json', 'licenses-core.json'].map(async (name) => {
+          const res = await fetch(new URL(name, document.baseURI));
+          if (!res.ok) throw new Error(String(res.status));
+          return (await res.json()) as License[];
+        }),
+      );
+      list = { ui, core };
     } catch {
       failed = true;
     }
   }
   void load();
+
+  const wanted = $derived(query.trim().toLowerCase());
+  const found = (items: License[]) =>
+    items.filter((item) => `${item.name} ${item.license}`.toLowerCase().includes(wanted));
+  const groups = $derived(
+    list
+      ? [
+          { title: t('Interfaz'), items: found(list.ui) },
+          { title: t('Núcleo'), items: found(list.core) },
+        ].filter((group) => group.items.length > 0)
+      : [],
+  );
+  /** Las abiertas. Los textos son medio mega: solo se pinta el que se lee. */
+  let open = $state<string[]>([]);
 
   // El botón que abrió la lista ya no está: el foco sigue desde aquí.
   let back = $state<HTMLButtonElement>();
@@ -53,27 +73,56 @@
 {:else if !list}
   <span class="spinner"></span>
 {:else}
-  <ul>
-    {#each list as item (item.name)}
-      <li>
-        <details>
-          <summary>
-            <span class="name">{item.name}</span>
-            {#if item.version}<span class="hint">{item.version}</span>{/if}
-            <span class="kind">{item.license}</span>
-          </summary>
-          {#if item.url}
-            <button class="source" onclick={() => openLink(item.url!)}>
-              {t('Proyecto de origen')}: {item.url.replace('https://', '')}
-            </button>
-          {/if}
-          <!-- Se enfoca para poder leerla entera con el teclado. -->
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <pre tabindex="0">{item.text}</pre>
-        </details>
-      </li>
-    {/each}
-  </ul>
+  <input
+    class="input"
+    type="search"
+    bind:value={query}
+    placeholder={t('Buscar por nombre o licencia')}
+    aria-label={t('Buscar por nombre o licencia')}
+    spellcheck="false"
+    onkeydown={(e) => {
+      // Con algo escrito, Escape lo borra en vez de cerrar los ajustes.
+      if (e.key !== 'Escape' || !query) return;
+      e.preventDefault();
+      e.stopPropagation();
+      query = '';
+    }}
+  />
+  {#each groups as group (group.title)}
+    <section>
+      <h3>{group.title} <span class="hint">{group.items.length}</span></h3>
+      <ul>
+        {#each group.items as item (`${item.name} ${item.version}`)}
+          {@const key = `${group.title} ${item.name} ${item.version}`}
+          <li>
+            <details
+              ontoggle={(e) => {
+                open = e.currentTarget.open ? [...open, key] : open.filter((k) => k !== key);
+              }}
+            >
+              <summary>
+                <span class="name">{item.name}</span>
+                {#if item.version}<span class="hint">{item.version}</span>{/if}
+                <span class="kind">{item.license}</span>
+              </summary>
+              {#if item.url}
+                <button class="source" onclick={() => openLink(item.url!)}>
+                  {t('Proyecto de origen')}: {item.url.replace('https://', '')}
+                </button>
+              {/if}
+              {#if open.includes(key)}
+                <!-- Se enfoca para poder leerla entera con el teclado. -->
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                <pre tabindex="0">{item.text}</pre>
+              {/if}
+            </details>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {:else}
+    <p class="hint">{t('Ningún proyecto coincide con «{query}».', { query: query.trim() })}</p>
+  {/each}
 {/if}
 
 <style>
@@ -99,6 +148,23 @@
     display: flex;
     align-items: center;
     gap: var(--s-3);
+  }
+  /* La lista es larga: se encoge todo menos el buscador, que acompaña. */
+  input {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex: none;
+  }
+  section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  h3 {
+    margin: 0;
+    color: var(--n-8);
+    font-size: var(--t-sm);
   }
   ul {
     list-style: none;

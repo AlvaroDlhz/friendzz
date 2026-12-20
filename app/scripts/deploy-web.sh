@@ -10,6 +10,7 @@ cd "$(dirname "$0")/.."
 
 ./scripts/build-wasm.sh
 pnpm build
+./scripts/check-paths.sh dist
 cp vercel.json dist/vercel.json
 # El proyecto de Vercel (lo crea `npx vercel link --project friendzz` en app/).
 cp -r .vercel dist/.vercel

@@ -10,7 +10,7 @@ use std::{
 use friendzz_core::voice::{
     AudioDevices, AudioHost, AudioIo, Capture, Paced, Playback, SAMPLE_RATE, SilentHost,
 };
-use friendzz_core::{Attachment, ChannelKind, Mention, Config, DbKey, Error, KeyStore, Network, Node};
+use friendzz_core::{Attachment, ChannelKind, Mention, Config, DbKey, Error, KeyStore, Network, Node, NodeEvent};
 use tempfile::TempDir;
 
 async fn start(dir: &TempDir, name: &str) -> Node {
@@ -1530,6 +1530,85 @@ async fn canal_de_voz() {
     );
 }
 
+/// Quitar un servidor de mi lista es cosa mía: no avisa ni cuenta como
+/// pendiente, pero sigue llegando todo y los demás no notan nada.
+#[tokio::test(flavor = "multi_thread")]
+async fn quitar_un_servidor_de_mi_lista() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let server = a.create_server("Amigos").unwrap();
+    let other = a.create_server("Otro").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    eventually("entra", || async {
+        a.members(&server).is_ok_and(|m| m.len() == 2)
+            && b.members(&server).is_ok_and(|m| m.len() == 2)
+    })
+    .await;
+    let ids = |n: &Node| -> Vec<String> {
+        n.servers().unwrap().into_iter().map(|s| s.id).collect()
+    };
+
+    // La dueña, que además lo aloja, también puede.
+    a.set_server_hosted(&server, true).unwrap();
+    let mut events = a.subscribe();
+    a.set_server_hidden(&server, true).unwrap();
+    assert_eq!(ids(&a), vec![other.clone()]);
+    let hidden = a.hidden_servers().unwrap();
+    assert_eq!(hidden.len(), 1);
+    assert_eq!(hidden[0].name, "Amigos");
+    assert!(hidden[0].is_owner && hidden[0].hosted_here);
+
+    // Beto no nota nada, y lo que escribe sigue llegando, sin avisos.
+    assert_eq!(ids(&b), vec![server.clone()]);
+    assert_eq!(b.servers().unwrap()[0].owner, a.me().unwrap().id);
+    b.send_message(&server, Some(&general), "hola", None).unwrap();
+    eventually("llega por debajo", || async {
+        texts(&a, &server, Some(&general)) == ["hola"]
+    })
+    .await;
+    assert!(a.inbox().unwrap().iter().all(|e| e.chat != server));
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, NodeEvent::Message { .. } | NodeEvent::Mentioned { .. }));
+    }
+
+    // Se recuerda al volver a abrir.
+    a.shutdown().await;
+    drop(a);
+    let a = start(&dirs[0], "Ana").await;
+    assert_eq!(ids(&a), vec![other.clone()]);
+
+    // Al devolverlo está completo, con lo nuevo por leer y los avisos.
+    a.set_server_hidden(&server, false).unwrap();
+    assert_eq!(ids(&a).len(), 2);
+    assert!(a.hidden_servers().unwrap().is_empty());
+    assert!(a.inbox().unwrap().iter().any(|e| e.chat == server));
+    let events = Mutex::new(a.subscribe());
+    eventually("se reconectan", || async {
+        b.send_message(&server, Some(&general), "otra", None).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut seen = false;
+        while let Ok(event) = events.lock().unwrap().try_recv() {
+            seen |= matches!(event, NodeEvent::Message { .. });
+        }
+        seen
+    })
+    .await;
+
+    // Usar una invitación también lo devuelve.
+    b.set_server_hidden(&server, true).unwrap();
+    assert!(ids(&b).is_empty());
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    assert_eq!(ids(&b), vec![server.clone()]);
+    assert!(b.set_server_hidden("00", true).is_err());
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn encuestas() {
     let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
@@ -2978,4 +3057,270 @@ async fn el_dueno_aloja_el_servidor_en_su_equipo() {
     for n in [a, c, dani] {
         n.shutdown().await;
     }
+}
+
+/// Llama como lo hace la interfaz.
+async fn draft(node: &Node, args: serde_json::Value) -> Result<(), String> {
+    friendzz_core::api::call(node, "setDraft", args)
+        .await
+        .map(|v| assert!(v.is_null()))
+        .map_err(|e| e.to_string())
+}
+
+/// Los textos a medio escribir, en orden.
+fn draft_texts(node: &Node) -> Vec<String> {
+    let mut texts: Vec<String> = node.drafts().unwrap().into_iter().map(|d| d.text).collect();
+    texts.sort();
+    texts
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn los_borradores_hablan_como_la_interfaz() {
+    use serde_json::json;
+    let dir = TempDir::new().unwrap();
+    let a = start(&dir, "Ana").await;
+    let notes = a.notes();
+    let mut events = a.subscribe();
+    let gone = "ab".repeat(32);
+
+    // Un mensaje, respondiendo a otro que ya no existe, y el perfil.
+    let args = json!({ "chat": notes, "text": "a med\u{1F600}ias", "caret": 4, "replyTo": gone });
+    draft(&a, args).await.unwrap();
+    draft(&a, json!({ "kind": "profile", "text": "{}", "caret": 0 })).await.unwrap();
+    let all = friendzz_core::api::call(&a, "drafts", json!(null)).await.unwrap();
+    assert_eq!(
+        all,
+        json!([
+            {
+                "chat": notes, "channel": null, "thread": null, "kind": null,
+                "text": "a med\u{1F600}ias", "caret": 4, "replyTo": gone,
+            },
+            {
+                "chat": null, "channel": null, "thread": null, "kind": "profile",
+                "text": "{}", "caret": 0, "replyTo": null,
+            },
+        ])
+    );
+    // No avisan de nada.
+    assert!(events.try_recv().is_err());
+
+    // Cabe lo más largo que se puede enviar, en el peor de los casos: una
+    // skill en JSON con todo escapado. Lo que pasa del tope no se guarda y
+    // deja lo que había.
+    let id = "cd".repeat(16);
+    let place = |text: &str| json!({ "chat": notes, "channel": id, "kind": "skill", "text": text, "caret": 0 });
+    let worst = json!({
+        "title": "\u{1}".repeat(120), "body": "\u{b}".repeat(40_000), "basis": u64::MAX,
+    })
+    .to_string();
+    assert!(worst.len() > 240_000);
+    draft(&a, place(&worst)).await.unwrap();
+    draft(&a, place(&"x".repeat(256 * 1024))).await.unwrap();
+    let error = draft(&a, place(&"x".repeat(256 * 1024 + 1))).await.unwrap_err();
+    assert_eq!(error, "el borrador es demasiado largo");
+    assert!(a.drafts().unwrap().iter().any(|d| d.text.len() == 256 * 1024));
+    draft(&a, place("")).await.unwrap();
+
+    // Lo que no encaja se rechaza.
+    for bad in [
+        json!({ "chat": notes, "kind": "otro", "text": "x", "caret": 0 }),
+        json!({ "chat": notes, "kind": "profile", "text": "x", "caret": 0 }),
+        json!({ "text": "x", "caret": 0 }),
+        json!({ "kind": "skill", "text": "x", "caret": 0 }),
+        json!({ "kind": "profile", "thread": gone, "text": "x", "caret": 0 }),
+        json!({ "chat": "zz", "text": "x", "caret": 0 }),
+        json!({ "chat": notes, "channel": "zz", "text": "x", "caret": 0 }),
+        json!({ "chat": notes, "text": "x", "caret": -1 }),
+        json!({ "chat": notes, "caret": 0 }),
+    ] {
+        assert!(draft(&a, bad.clone()).await.is_err(), "{bad}");
+    }
+    assert_eq!(a.drafts().unwrap().len(), 2);
+
+    // Siguen al volver a abrir.
+    let before = a.drafts().unwrap();
+    a.shutdown().await;
+    drop(a);
+    let a = start(&dir, "Ana").await;
+    assert_eq!(a.drafts().unwrap(), before);
+    a.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn los_borradores_se_van_con_su_sitio() {
+    use serde_json::json;
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let b_id = b.me().unwrap().id;
+    // Un servidor de Ana para cada manera de perderlo.
+    let mut servers = Vec::new();
+    for name in ["canales", "salir", "expulsar", "vetar", "eliminar"] {
+        let server = a.create_server(name).unwrap();
+        let invite = a.create_invite(&server, None, None).await.unwrap();
+        b.join_server(&invite).await.unwrap();
+        eventually("entra", || async {
+            a.members(&server).is_ok_and(|m| m.len() == 2)
+                && b.channels(&server).is_ok_and(|c| c.len() == 1)
+        })
+        .await;
+        servers.push(server);
+    }
+    let server = servers[0].clone();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let extra = a.create_channel(&server, "extra", ChannelKind::Text).unwrap();
+    for channel in [&general, &extra] {
+        a.add_tasks(&server, Some(channel)).unwrap();
+        a.add_wiki(&server, Some(channel)).unwrap();
+    }
+
+    // ── Mensajes, tareas y artículos: en quien los quita y, por red, en el otro.
+    let add = |channel: &str, n: &str| {
+        a.send_message(&server, Some(channel), n, None).unwrap();
+        let message = a.messages(&server, Some(channel), None, 50).unwrap().pop().unwrap().id;
+        let task = a.task_add(&server, Some(channel), n, "", &b_id).unwrap();
+        let article = a.wiki_add(&server, Some(channel), n, "texto", false).unwrap();
+        (message, task, article)
+    };
+    let (message, task, article) = add(&general, "uno");
+    let inside = add(&extra, "dos");
+    let spam = add(&general, "tres").0;
+    eventually("llega todo a Beto", || async {
+        b.messages(&server, Some(&general), None, 50).unwrap().len() == 2
+            && [&general, &extra].iter().all(|c| {
+                b.tasks(&server, Some(c)).unwrap().len() == a.tasks(&server, Some(c)).unwrap().len()
+                    && b.wiki(&server, Some(c), "").unwrap().len()
+                        == a.wiki(&server, Some(c), "").unwrap().len()
+            })
+            && b.messages(&server, Some(&extra), None, 50).unwrap().len() == 1
+    })
+    .await;
+    for n in [&a, &b] {
+        for (channel, thread, kind, text) in [
+            (Some(&general), None, None, "canal"),
+            (Some(&general), Some(&message), None, "en mensaje"),
+            (Some(&general), Some(&spam), None, "en spam"),
+            (Some(&general), Some(&task), None, "en tarea"),
+            (Some(&general), Some(&article), None, "en artículo"),
+            (Some(&general), Some(&article), Some("article"), "cambio de artículo"),
+            (Some(&extra), None, None, "extra"),
+            (Some(&extra), None, Some("skill"), "extra skill"),
+            (Some(&extra), Some(&inside.0), None, "extra mensaje"),
+            (None, Some(&inside.0), None, "extra sin canal"),
+            (None, Some(&inside.1), None, "extra tarea sin canal"),
+            (None, Some(&inside.2), None, "extra artículo sin canal"),
+        ] {
+            let args = json!({
+                "chat": server, "channel": channel, "thread": thread, "kind": kind,
+                "text": text, "caret": 1, "replyTo": spam,
+            });
+            draft(n, args).await.unwrap();
+        }
+        assert_eq!(n.drafts().unwrap().len(), 12);
+    }
+    let both = |gone: &'static [&'static str]| {
+        let (a, b) = (&a, &b);
+        async move {
+            [a, b].iter().all(|n| {
+                let left = draft_texts(n);
+                gone.iter().all(|g| !left.iter().any(|t| t == g))
+            })
+        }
+    };
+    let count = |n: usize| [&a, &b].iter().all(|node| node.drafts().unwrap().len() == n);
+    a.delete_message(&server, &message).unwrap();
+    eventually("se va lo del mensaje", || both(&["en mensaje"])).await;
+    assert!(count(11));
+    a.task_delete(&server, &task).unwrap();
+    eventually("se va lo de la tarea", || both(&["en tarea"])).await;
+    assert!(count(10));
+    a.wiki_delete(&server, &article).unwrap();
+    eventually("se va lo del artículo", || both(&["en artículo", "cambio de artículo"])).await;
+    assert!(count(8));
+    a.delete_channel(&server, &extra).unwrap();
+    eventually("se va lo del canal", || async { count(2) }).await;
+    assert_eq!(draft_texts(&b), ["canal", "en spam"]);
+
+    // El mensaje al que respondía desaparece: lo escrito se queda.
+    a.delete_message(&server, &spam).unwrap();
+    eventually("se va la conversación del otro", || both(&["en spam"])).await;
+    let left = b.drafts().unwrap();
+    assert_eq!((left.len(), left[0].reply_to.as_ref()), (1, Some(&spam)));
+
+    // Lo que se teclea justo antes y llega después no resucita nada.
+    for late in [
+        json!({ "chat": server, "channel": extra, "text": "tarde", "caret": 0 }),
+        json!({ "chat": server, "channel": general, "thread": message, "text": "tarde", "caret": 0 }),
+    ] {
+        draft(&b, late).await.unwrap();
+    }
+    assert_eq!(draft_texts(&b), ["canal"]);
+
+    // ── Servidores enteros. Cada uno se lleva lo suyo y nada más.
+    for (n, id) in servers.iter().enumerate().skip(1) {
+        let channel = b.channels(id).unwrap()[0].id.clone();
+        let args = json!({ "chat": id, "channel": channel, "text": format!("s{n}"), "caret": 0 });
+        draft(&b, args).await.unwrap();
+    }
+    assert_eq!(draft_texts(&b), ["canal", "s1", "s2", "s3", "s4"]);
+    b.leave_server(&servers[1]).unwrap();
+    assert_eq!(draft_texts(&b), ["canal", "s2", "s3", "s4"]);
+    a.expel_member(&servers[2], &b_id).unwrap();
+    eventually("expulsado", || async { draft_texts(&b) == ["canal", "s3", "s4"] }).await;
+    a.ban_member(&servers[3], &b_id).unwrap();
+    eventually("vetado", || async { draft_texts(&b) == ["canal", "s4"] }).await;
+    a.delete_server(&servers[4]).unwrap();
+    eventually("eliminado", || async { draft_texts(&b) == ["canal"] }).await;
+    draft(&b, json!({ "chat": servers[2], "text": "tarde", "caret": 0 })).await.unwrap();
+    assert_eq!(draft_texts(&b), ["canal"]);
+    // Quitarlo de la lista es cosa de cada uno: lo de Ana sigue.
+    b.set_server_hidden(&server, true).unwrap();
+    assert!(b.drafts().unwrap().is_empty());
+    assert_eq!(draft_texts(&a), ["canal"]);
+    // Al devolverlo se vuelve a poder.
+    b.set_server_hidden(&server, false).unwrap();
+    let args = json!({ "chat": server, "channel": general, "text": "de vuelta", "caret": 0 });
+    draft(&b, args).await.unwrap();
+    assert_eq!(draft_texts(&b), ["de vuelta"]);
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn un_borrador_no_sale_de_su_equipo() {
+    use serde_json::json;
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    b.add_contact(&a.friend_code().await).unwrap();
+    let chat = b.contacts().unwrap()[0].chat.clone();
+    b.send_message(&chat, None, "hola", None).unwrap();
+    eventually("se conocen", || async {
+        a.contacts().unwrap().len() == 1 && texts(&a, &chat, None) == ["hola"]
+    })
+    .await;
+
+    let mut events = b.subscribe();
+    while events.try_recv().is_ok() {}
+    draft(&a, json!({ "chat": chat, "text": "me lo pienso", "caret": 3 })).await.unwrap();
+    // Con algo enviado después y una reconexión, Beto ya tiene todo lo que
+    // Ana da; lo que escribía no está.
+    a.send_message(&chat, None, "enviado", None).unwrap();
+    eventually("llega lo enviado", || async { texts(&b, &chat, None) == ["hola", "enviado"] }).await;
+    a.shutdown().await;
+    drop(a);
+    let a = start(&dirs[0], "Ana").await;
+    a.send_message(&chat, None, "otra vez", None).unwrap();
+    eventually("se ponen al día", || async {
+        texts(&b, &chat, None) == ["hola", "enviado", "otra vez"]
+    })
+    .await;
+    assert!(b.drafts().unwrap().is_empty());
+    assert_eq!(draft_texts(&a), ["me lo pienso"]);
+    while let Ok(event) = events.try_recv() {
+        assert!(!format!("{event:?}").contains("me lo pienso"));
+    }
+    a.shutdown().await;
+    b.shutdown().await;
 }

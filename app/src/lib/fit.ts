@@ -13,7 +13,13 @@ export function fit(row: HTMLElement, levels: number) {
   const resized = new ResizeObserver(measure);
   const changed = new MutationObserver(measure);
   resized.observe(row);
-  changed.observe(row, { childList: true, characterData: true, subtree: true });
+  changed.observe(row, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+    // La pestaña abierta puede ser la única con nombre, y cada uno mide distinto.
+    attributeFilter: ['aria-selected'],
+  });
   measure();
   // Con la letra de la app ya cargada cambian los anchos.
   void document.fonts.ready.then(measure);

@@ -21,6 +21,8 @@ import { zip } from './convert/zip';
 export interface Output {
   name: string;
   blob: Blob;
+  /** Lo que conviene revisar en él. */
+  notes?: string[];
 }
 
 export class Job {
@@ -37,6 +39,8 @@ export class Job {
   /** Miniatura, si es una imagen. */
   thumb = $state('');
   progress = $state(0);
+  /** Se están bajando las letras del PDF. */
+  downloading = $state(false);
   error = $state('');
   outputs = $state.raw<Output[]>([]);
   abort: AbortController | null = null;
@@ -232,6 +236,7 @@ export class Converter {
       }
     } finally {
       job.abort = null;
+      job.downloading = false;
     }
   }
 
@@ -248,6 +253,13 @@ export class Converter {
           total === 1 ? `${name}.${to}` : `${name}-${String(page).padStart(String(total).length, '0')}.${to}`,
         blob,
       }));
+    }
+    if (source === 'docx' && to === 'pdf') {
+      const { wordToPdf } = await import('./convert/wordpdf').catch(() => {
+        throw new ConvertError(t('No se pudo descargar el conversor de Word. Comprueba la conexión y vuelve a probar.'));
+      });
+      const { blob, notes } = await wordToPdf(file, name, progress, (busy) => (job.downloading = busy), signal);
+      return [{ name: `${name}.pdf`, blob, notes }];
     }
     if (source === 'docx') return text(await (await import('./convert/docx')).docxText(file));
     if (source === 'md') {

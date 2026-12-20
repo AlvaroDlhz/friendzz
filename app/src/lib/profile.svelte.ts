@@ -1,6 +1,7 @@
 // Lo que se está cambiando del perfil y aún no se ha guardado. Vive fuera de
 // la ventana de Ajustes: sobrevive a cambiar de sección, a cerrarla y a
-// recargar la página en esta misma pestaña.
+// recargar la página. Va con los demás borradores, en la base cifrada.
+import { drafts, PROFILE } from './drafts.svelte';
 import { app } from './state.svelte';
 
 interface Draft {
@@ -9,29 +10,32 @@ interface Draft {
   phrase: string;
 }
 
-const KEY = 'friendzz.perfil';
-
 /** El @ tal como se guarda: sin arroba, espacios ni mayúsculas. */
 const clean = (handle: string) => handle.trim().replace(/^@+/, '').toLowerCase();
 
 class ProfileDraft {
-  #edited = $state<Partial<Draft>>({});
-  #owner = '';
+  readonly #edited = $derived.by<Partial<Draft>>(() => {
+    try {
+      return JSON.parse(drafts.get(PROFILE)?.text || '{}');
+    } catch {
+      return {};
+    }
+  });
 
   get name() {
-    return this.#read().name ?? app.me?.name ?? '';
+    return this.#edited.name ?? app.me?.name ?? '';
   }
   set name(value: string) {
     this.#write({ name: value });
   }
   get handle() {
-    return this.#read().handle ?? app.me?.handle ?? '';
+    return this.#edited.handle ?? app.me?.handle ?? '';
   }
   set handle(value: string) {
     this.#write({ handle: value });
   }
   get phrase() {
-    return this.#read().phrase ?? app.me?.statusText ?? '';
+    return this.#edited.phrase ?? app.me?.statusText ?? '';
   }
   set phrase(value: string) {
     this.#write({ phrase: value });
@@ -46,38 +50,19 @@ class ProfileDraft {
   );
 
   clear() {
-    this.#edited = {};
-    try {
-      sessionStorage.removeItem(KEY);
-    } catch {
-      // Sin almacenamiento, el borrador solo dura lo que la página.
-    }
-  }
-
-  /** Recupera, si lo hay, el borrador de antes de recargar. */
-  restore() {
-    const id = app.me?.id;
-    if (!id || this.#owner === id) return;
-    this.#owner = id;
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(KEY) ?? 'null');
-      this.#edited = saved?.id === id ? saved.edited : {};
-    } catch {
-      this.#edited = {};
-    }
-  }
-
-  #read() {
-    return this.#edited;
+    drafts.putText(PROFILE, '');
   }
 
   #write(part: Partial<Draft>) {
-    this.#edited = { ...this.#edited, ...part };
-    try {
-      sessionStorage.setItem(KEY, JSON.stringify({ id: app.me?.id, edited: this.#edited }));
-    } catch {
-      // Igual que arriba.
-    }
+    const edited = { ...this.#edited, ...part };
+    const me = app.me;
+    // Si se ha dejado todo como estaba, no queda nada a medias.
+    const same =
+      !!me &&
+      (edited.name ?? me.name) === me.name &&
+      (edited.handle ?? me.handle) === me.handle &&
+      (edited.phrase ?? me.statusText) === me.statusText;
+    drafts.putText(PROFILE, same ? '' : JSON.stringify(edited));
   }
 }
 

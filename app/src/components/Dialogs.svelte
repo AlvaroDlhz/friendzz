@@ -1,9 +1,10 @@
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
   import { tick, untrack } from 'svelte';
-  import { call, type Invite, type Person } from '../lib/api';
+  import { call, type Invite, type Person, type Server } from '../lib/api';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import { drafts } from '../lib/drafts.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
   import { answerSaveCheck, saveCheck } from '../lib/files.svelte';
   import CodeBox from './CodeBox.svelte';
@@ -120,6 +121,15 @@
       const contact = app.contacts.find((c) => c.id === peer);
       close();
       if (contact) await app.openDm(contact.chat);
+    });
+
+  const hide = (server: Server) =>
+    run(async () => {
+      await app.hideServer(server);
+      close();
+      // Su botón ya no existe: el foco sigue en la barra de servidores.
+      await tick();
+      document.querySelector<HTMLElement>('.rail .row')?.focus();
     });
 
   const createServer = () =>
@@ -333,6 +343,43 @@
   <Settings onclose={close} />
 {:else if app.dialog === 'serverSettings' && app.server !== undefined}
   <ServerSettings server={app.server} onclose={close} />
+{:else if app.dialog === 'hideServer' && app.hiding}
+  {@const { server, back } = app.hiding}
+  <Modal
+    title={t('¿Quitar «{name}» de tu lista?', { name: server.name })}
+    onclose={() => (app.dialog = back)}
+  >
+    {#snippet children(dismiss)}
+      <ul class="points">
+        <li>{t('Deja de verse y de avisarte, solo en este navegador.')}</li>
+        <li>
+          {server.isOwner
+            ? t('No es eliminarlo: sigue siendo tuyo y los demás lo usan igual.')
+            : t('No es salir: sigues siendo miembro y los demás te siguen viendo.')}
+        </li>
+        <li>
+          {server.host?.mine
+            ? t('No se borra nada: sigue ocupando espacio y este equipo lo sigue alojando.')
+            : t('No se borra nada: sigue ocupando espacio en este equipo.')}
+        </li>
+        {#if drafts.of(server.id).length > 0}
+          <li class="now">{t('Lo que tengas a medio escribir allí sí se borra.')}</li>
+        {/if}
+        {#if app.voice.current?.server === server.id}
+          <li class="now">{t('Estás en una de sus salas de voz: saldrás de ella.')}</li>
+        {/if}
+      </ul>
+      <p class="hint">{t('Para volver a verlo, ve a Ajustes → Servidores ocultos.')}</p>
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      <div class="actions">
+        <button class="btn quiet" onclick={dismiss}>{t('Cancelar')}</button>
+        <!-- svelte-ignore a11y_autofocus -->
+        <button class="btn primary" onclick={() => hide(server)} disabled={busy} autofocus>
+          {t('Quitar de mi lista')}
+        </button>
+      </div>
+    {/snippet}
+  </Modal>
 {/if}
 
 {#if saveCheck.file}
@@ -422,7 +469,20 @@
     line-height: 1.5;
     overflow-wrap: anywhere;
   }
-  .save-check .actions {
+  .points {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    margin: 0;
+    padding-left: var(--s-5);
+    color: var(--n-7);
+    line-height: 1.5;
+  }
+  .points .now {
+    color: var(--n-8);
+    font-weight: var(--w-medium);
+  }
+  .actions {
     display: flex;
     justify-content: flex-end;
     gap: var(--s-2);

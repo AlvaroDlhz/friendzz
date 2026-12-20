@@ -7,6 +7,7 @@ import { stickers } from './stickers.svelte';
 import { hasLink } from './links';
 import { notices, type Arrival } from './notices.svelte';
 import {
+  type HiddenServer,
   call,
   onEvent,
   type Channel,
@@ -29,6 +30,8 @@ import {
   type WikiArticle,
   type WikiKind,
 } from './api';
+import { drafts, type Place } from './drafts.svelte';
+import { READY } from './ready';
 import type { MentionArg } from './mentions';
 
 export type View =
@@ -61,7 +64,8 @@ export type Dialog =
   | 'channel'
   | 'settings'
   | 'screen'
-  | 'serverSettings';
+  | 'serverSettings'
+  | 'hideServer';
 
 /** Secciones de los ajustes de un servidor. */
 export type ServerSection =
@@ -79,6 +83,7 @@ export type SettingsSection =
   | 'language'
   | 'media'
   | 'notices'
+  | 'hidden'
   | 'privacy'
   | 'security'
   | 'about';
@@ -98,6 +103,10 @@ class AppState {
   /** Mi chat de notas privadas: una conversación solo conmigo. */
   notesChat = $state<string | null>(null);
   servers = $state<Server[]>([]);
+  /** Los que he quitado de mi lista. */
+  hiddenServers = $state<HiddenServer[]>([]);
+  /** El que se está preguntando si quitar, y dónde se vuelve si no. */
+  hiding = $state<{ server: Server; back: Dialog } | null>(null);
   channels = $state<Channel[]>([]);
   voice = $state<VoiceState>({ current: null, participants: [] });
   /** Alguien usa una versión más nueva: hay cosas que aquí no se ven. */
@@ -171,7 +180,11 @@ class AppState {
   serverSection = $state<ServerSection>('general');
   /** Sección de los ajustes del programa que se abre o está abierta. */
   settingsSection = $state<SettingsSection>('profile');
-  toast = $state<{ text: string; kind: 'ok' | 'error' } | null>(null);
+  toast = $state<{
+    text: string;
+    kind: 'ok' | 'error';
+    action?: { label: string; run: () => void };
+  } | null>(null);
 
   #lastChannel: Record<string, string> = {};
   #lastTab: Record<string, Tab> = {};
@@ -226,6 +239,19 @@ class AppState {
     return null;
   }
 
+  /** Dónde se escribe en el chat abierto, o en la conversación que cuelga de `thread`. */
+  place(thread: string | null = null): Place | null {
+    const v = this.view;
+    if (v.kind === 'dm') return { chat: v.chat, channel: null, thread };
+    if (v.kind === 'server' && v.channel) return { chat: v.server, channel: v.channel, thread };
+    return null;
+  }
+
+  /** Si algo se ha borrado, sus borradores también. */
+  #syncDrafts() {
+    drafts.sync().catch(() => {});
+  }
+
   serverUnread(server: string): number {
     // De un servidor silenciado solo se avisa de las menciones.
     const counts = this.servers.find((s) => s.id === server)?.muted ? this.pings : this.unread;
@@ -236,14 +262,24 @@ class AppState {
     return total;
   }
 
+  /** Si estoy en algún servidor, aunque lo haya quitado de mi lista. */
+  get hasServers(): boolean {
+    return this.servers.length + this.hiddenServers.length > 0;
+  }
+
   get dmUnread(): number {
     return this.contacts.reduce((sum, c) => sum + (this.unread[c.chat] ?? 0), 0);
   }
 
   async init() {
     try {
+      drafts.onfail = (e) =>
+        this.notify(
+          t('No se está guardando lo que escribes: {reason}', { reason: message(e) }),
+          'error',
+        );
       this.me = await call<Me>('me');
-      await this.refresh();
+      await Promise.all([this.refresh(), drafts.load(this.me.id)]);
       await this.#loadVoice();
       this.outdated = await call<boolean>('outdated');
       onEvent((e) => this.#handle(e));
@@ -267,12 +303,13 @@ class AppState {
 
   async refresh() {
     const v = this.view;
-    const [me, contacts, servers, notes, players] = await Promise.all([
+    const [me, contacts, servers, notes, players, hidden] = await Promise.all([
       call<Me>('me'),
       call<Contact[]>('contacts'),
       call<Server[]>('servers'),
       this.notesChat ?? call<string>('notes'),
       call<Player[]>('playingNow'),
+      READY.hideServers ? call<HiddenServer[]>('hiddenServers') : [],
       this.#loadInbox(),
     ]);
     this.me = me;
@@ -281,6 +318,8 @@ class AppState {
     this.contacts = contacts;
     this.#warnClashes(servers);
     this.servers = servers;
+    this.hiddenServers = hidden;
+    this.#syncDrafts();
     this.#watchSilences();
     // Salí del servidor que tenía abierto (o ya no existe aquí).
     if (v.kind === 'server' && !servers.some((s) => s.id === v.server)) {
@@ -379,7 +418,7 @@ class AppState {
   /** Descarga las imágenes en uso y suelta las que ya nadie usa. */
   #syncImages() {
     const used = new Set<string>(Object.values(this.avatars));
-    for (const s of this.servers) if (s.icon) used.add(s.icon);
+    for (const s of [...this.servers, ...this.hiddenServers]) if (s.icon) used.add(s.icon);
     for (const hash of Object.keys(this.images)) {
       if (!used.has(hash)) delete this.images[hash];
     }
@@ -413,6 +452,43 @@ class AppState {
 
   async renameServer(server: string, name: string) {
     await call('renameServer', { server, name });
+    await this.refresh();
+  }
+
+  /** Pregunta si quitar un servidor de mi lista. `back`, lo que vuelve si no. */
+  askHide(server: Server, back: Dialog = null) {
+    this.hiding = { server, back };
+    this.dialog = 'hideServer';
+  }
+
+  /** Lo quita de mi lista: sigo dentro, pero aquí no sale ni avisa. */
+  async hideServer(server: Server) {
+    const open = this.view.kind === 'server' && this.view.server === server.id ? this.view : null;
+    // Se sale por el camino de siempre, que suelta el micrófono y la cámara.
+    if (this.voice.current?.server === server.id) await this.leaveVoice();
+    await call('setServerHidden', { server: server.id, on: true });
+    if (open && this.view.kind === 'server' && this.view.server === server.id) this.openHome();
+    for (const counts of [this.unread, this.pings]) {
+      for (const key of Object.keys(counts)) if (key.startsWith(`${server.id}:`)) delete counts[key];
+    }
+    // El núcleo tira lo que tenía a medias allí: se aparta por si se deshace.
+    const kept = drafts.of(server.id);
+    await this.refresh();
+    this.notify(t('«{name}» ya no está en tu lista', { name: server.name }), 'ok', {
+      label: t('Deshacer'),
+      run: () => {
+        this.showServer(server.id)
+          .then(() => drafts.restore(kept))
+          // Se vuelve a donde se estaba, si no se ha ido ya a otra parte.
+          .then(() => (open && this.view.kind === 'home' ? this.openServer(server.id) : undefined))
+          .catch((e) => this.notify(message(e), 'error'));
+      },
+    });
+  }
+
+  /** Devuelve a mi lista un servidor quitado. */
+  async showServer(server: string) {
+    await call('setServerHidden', { server, on: false });
     await this.refresh();
   }
 
@@ -1056,10 +1132,18 @@ class AppState {
     await call('react', { chat: this.chatId, id: msg.id, emoji, on: !mine });
   }
 
-  notify(text: string, kind: 'ok' | 'error' = 'ok') {
-    this.toast = { text, kind };
+  notify(text: string, kind: 'ok' | 'error' = 'ok', action?: { label: string; run: () => void }) {
+    this.toast = { text, kind, action };
+    this.holdToast(false);
+  }
+
+  /** Con el ratón o el foco encima, el aviso espera. */
+  holdToast(on: boolean) {
     clearTimeout(this.#toastTimer);
-    this.#toastTimer = setTimeout(() => (this.toast = null), kind === 'error' ? 6000 : 2500);
+    if (on || !this.toast) return;
+    const { kind, action } = this.toast;
+    const wait = action ? 8000 : kind === 'error' ? 6000 : 2500;
+    this.#toastTimer = setTimeout(() => (this.toast = null), wait);
   }
 
   /** Quién escribe y dónde, para el título de un aviso del sistema. */
@@ -1148,6 +1232,7 @@ class AppState {
       }
       case 'messageDeleted':
         this.#scheduleInbox();
+        this.#syncDrafts();
         if (event.chat !== this.chatId) break;
         if (this.hasMedia) this.#loadMedia().catch((e) => this.notify(message(e), 'error'));
         {
@@ -1233,6 +1318,7 @@ class AppState {
         }
         break;
       case 'tasksGone':
+        this.#syncDrafts();
         if (event.chat === this.chatId && this.artifacts.includes('tasks')) {
           this.loadTasks().catch((e) => this.notify(message(e), 'error'));
         }
@@ -1243,6 +1329,7 @@ class AppState {
         }
         break;
       case 'wikiGone':
+        this.#syncDrafts();
         if (event.chat === this.chatId && this.artifacts.includes('wiki')) {
           this.loadWiki().catch((e) => this.notify(message(e), 'error'));
         }

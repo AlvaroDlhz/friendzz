@@ -42,10 +42,10 @@ use crate::{
         handshake, read_msg,
         write_msg,
     },
-    store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, Ingest, OwnProfile, Store},
+    store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, DraftPlace, Ingest, OwnProfile, Store},
     video::{self, Camera, Feed, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
-        ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, WikiArticleView, GameView, GamesView, CamerasView, ScreenView, BanView, ChannelKind, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
+        ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, WikiArticleView, GameView, GamesView, CamerasView, ScreenView, BanView, ChannelKind, ChannelView, ContactView, DraftView, GifView, InboxView, InviteView, LinkItem, Me,
         MediaCounts,
         MemberView, MessageView, NodeEvent, PersonView, PlayerView, Security, ServerView, StickerPackView, VoiceCurrent,
         VoiceParticipant,
@@ -68,6 +68,9 @@ const MAX_INVITE_SECS: u64 = 365 * 24 * 3600;
 const MAX_INVITE_USES: u32 = 1000;
 /// GIFs que se ofrecen para enviar.
 const MAX_GIFS: u32 = 200;
+/// Lo más que ocupa un borrador. Cabe de sobra lo más largo que se puede
+/// enviar, una skill en JSON con cada carácter escapado (unos 235 KiB).
+const MAX_DRAFT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Network {
@@ -268,6 +271,8 @@ struct Inner {
     uploads: Mutex<HashMap<u64, Upload>>,
     next_upload: AtomicU64,
     downloads: Mutex<HashMap<Id32, Download>>,
+    /// Servidores quitados de mi lista.
+    hidden: Mutex<HashSet<String>>,
 }
 
 /// Descarga en curso de un archivo adjunto.
@@ -321,6 +326,7 @@ impl Node {
         // El chat de notas privadas existe siempre.
         store.ensure_dm(&me, &me, now_ms())?;
         let outdated = store.has_unknown()?;
+        let hidden = store.hidden_marks()?;
         store.gc_blobs()?;
         let files = FileStore::open(config.data_dir.join("files"))?;
         files.gc(&store.file_ids()?)?;
@@ -384,6 +390,7 @@ impl Node {
             uploads: Mutex::new(HashMap::new()),
             next_upload: AtomicU64::new(1),
             downloads: Mutex::new(HashMap::new()),
+            hidden: Mutex::new(hidden),
         });
         if stale_profile {
             inner.update_profile(|_, _| Ok(()))?;
@@ -454,6 +461,40 @@ impl Node {
     /// Hay algo que esta versión no entiende: conviene actualizar.
     pub fn outdated(&self) -> bool {
         self.inner.outdated.load(Ordering::Relaxed)
+    }
+
+    /// Lo que tengo a medio escribir en cada sitio. Solo está en este equipo.
+    pub fn drafts(&self) -> Result<Vec<DraftView>> {
+        self.inner.store().drafts()
+    }
+
+    /// Guarda lo que hay escrito en un sitio, o lo borra si no hay texto. No
+    /// se firma ni se envía: es solo mío.
+    pub fn set_draft(&self, draft: &DraftView) -> Result<()> {
+        let kind = draft.kind.as_deref();
+        if !matches!(kind, None | Some("skill" | "article" | "profile")) {
+            return Err(Error::Invalid("tipo de borrador no válido"));
+        }
+        // El perfil es uno y no está en ningún chat; lo demás, siempre.
+        let placed = draft.chat.is_some();
+        let inside = draft.channel.is_some() || draft.thread.is_some();
+        if (kind == Some("profile")) == placed || (!placed && inside) {
+            return Err(Error::Invalid("sitio de borrador no válido"));
+        }
+        if draft.text.len() > MAX_DRAFT_BYTES {
+            return Err(Error::Invalid("el borrador es demasiado largo"));
+        }
+        let id = |id: &Option<String>| id.as_deref().map(parse_id).transpose();
+        let place = DraftPlace {
+            log: id(&draft.chat)?,
+            channel: draft.channel.as_deref().map(parse_channel).transpose()?,
+            thread: id(&draft.thread)?,
+            kind,
+        };
+        let reply_to = id(&draft.reply_to)?;
+        self.inner
+            .store()
+            .set_draft(&place, &draft.text, draft.caret, reply_to.as_ref())
     }
 
     /// Elige de quién se descargan solas las imágenes: `all`, `contacts` o
@@ -1147,6 +1188,31 @@ impl Node {
         Ok(servers)
     }
 
+    /// Quita un servidor de mi lista o lo devuelve. Solo cambia lo que veo
+    /// yo: sigo siendo miembro, sigue llegando todo y, si lo alojo, lo sigo
+    /// alojando.
+    pub fn set_server_hidden(&self, server: &str, on: bool) -> Result<()> {
+        let log = parse_id(server)?;
+        {
+            let store = self.inner.store();
+            store
+                .log_info(&log)?
+                .filter(|i| i.is_server)
+                .ok_or(Error::NotFound)?;
+        }
+        // No puedo seguir hablando en un sitio que ya no veo.
+        if on && self.inner.voice_place().is_some_and(|(s, _)| s == log) {
+            self.inner.leave_voice()?;
+        }
+        self.inner.set_hidden(&log, on)?;
+        self.inner.emit(NodeEvent::Changed);
+        Ok(())
+    }
+
+    pub fn hidden_servers(&self) -> Result<Vec<crate::views::HiddenServerView>> {
+        self.inner.store().hidden_servers(&self.inner.me)
+    }
+
     /// Pone o quita un servidor mío de alojarse en este equipo. Alojándolo,
     /// este equipo guarda todos sus archivos y deja entrar a los invitados
     /// de cualquier miembro, mientras tenga la app abierta.
@@ -1370,6 +1436,12 @@ impl Node {
         let server = hex(&invite.server);
         if inviter == self.inner.me {
             return Err(Error::Invalid("esa invitación la creaste tú"));
+        }
+        // Usar una invitación es querer verlo, aunque lo hubiera quitado de
+        // mi lista.
+        if self.inner.hidden.lock().unwrap().contains(&server) {
+            self.inner.set_hidden(&invite.server, false)?;
+            self.inner.emit(NodeEvent::Changed);
         }
         let mut updates = self.subscribe();
         // Vuelvo a un servidor del que salí: ya lo tengo guardado, y estaré
@@ -3276,7 +3348,33 @@ impl Inner {
         }
     }
 
+    fn set_hidden(&self, log: &Id32, on: bool) -> Result<()> {
+        self.store().set_server_hidden(log, on)?;
+        let mut hidden = self.hidden.lock().unwrap();
+        if on {
+            hidden.insert(hex(log));
+        } else {
+            hidden.remove(&hex(log));
+        }
+        Ok(())
+    }
+
     fn emit(&self, event: NodeEvent) {
+        // De lo que he quitado de mi lista no se avisa.
+        let quiet = match &event {
+            NodeEvent::Message { chat, .. }
+            | NodeEvent::Mentioned { chat, .. }
+            | NodeEvent::CalendarInvited { chat, .. }
+            | NodeEvent::TaskAssigned { chat, .. }
+            | NodeEvent::TaskCompleted { chat, .. } => Some(chat),
+            NodeEvent::HandleAssigned { server, .. }
+            | NodeEvent::ServerDeleted { server, .. }
+            | NodeEvent::Expelled { server, .. } => Some(server),
+            _ => None,
+        };
+        if quiet.is_some_and(|id| self.hidden.lock().unwrap().contains(id)) {
+            return;
+        }
         let _ = self.events.send(event);
     }
 

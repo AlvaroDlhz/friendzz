@@ -14,8 +14,25 @@ if [[ "${1:-}" == "--dev" ]]; then
   flags=()
 fi
 
+# Los avisos de error de Rust y de C llevan dentro la ruta de cada archivo: sin
+# esto, lo publicado enseñaría la carpeta personal de quien compila. Va de lo
+# más general a lo más concreto, porque gana la última que coincide.
+root="$(pwd -P)"
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+rust_home="$(rustc --print sysroot)"
+sep=$'\x1f'
 # getrandom necesita saber que en wasm la aleatoriedad sale del navegador.
-export RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"wasm_js\""
+rust="--cfg${sep}getrandom_backend=\"wasm_js\""
+c=""
+for par in "$HOME=/casa" "$rust_home=/rust" "$cargo_home=/cargo" "$root=/friendzz"; do
+  rust+="${sep}--remap-path-prefix=$par"
+  c+=" -ffile-prefix-map=$par"
+done
+# Con separadores propios, una carpeta con espacios no rompe los argumentos de
+# Rust. Cargo no lee RUSTFLAGS si existe esta variable, así que se suma aquí.
+for flag in ${RUSTFLAGS:-}; do rust+="${sep}$flag"; done
+export CARGO_ENCODED_RUSTFLAGS="$rust"
+export CFLAGS_wasm32_unknown_unknown="${CFLAGS_wasm32_unknown_unknown:-}$c"
 export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-clang}"
 export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-llvm-ar}"
 

@@ -12,7 +12,7 @@
 
   const profile = $derived(!!app.me?.avatar || !!app.me?.handleSet);
   const contact = $derived(app.contacts.length > 0);
-  const server = $derived(app.servers.length > 0);
+  const server = $derived(app.hasServers);
   const done = $derived([profile, contact, server].filter(Boolean).length);
 
   let code = $state<string | null>(null);

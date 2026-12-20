@@ -161,6 +161,15 @@ export interface Server {
   filesOpen: boolean;
   canSendFiles: boolean;
 }
+/** Un servidor quitado de mi lista: sigo dentro, pero aquí no sale ni avisa. */
+export interface HiddenServer {
+  id: string;
+  name: string;
+  icon: string | null;
+  isOwner: boolean;
+  /** Lo sigue alojando este equipo. */
+  hostedHere: boolean;
+}
 /** Quien aloja un servidor: su equipo lo guarda entero y lo da a los demás. */
 export interface ServerHost {
   id: string;

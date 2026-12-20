@@ -27,6 +27,10 @@
   const pdfImages = $derived(
     conv.jobs.filter((j) => j.image && j.to === 'pdf' && j.state !== 'unusable').length,
   );
+  /** Queda algún Word por pasar a PDF: se avisa una vez, no en cada uno. */
+  const wordToPdf = $derived(
+    conv.jobs.some((j) => j.source === 'docx' && j.to === 'pdf' && (j.busy || j.state === 'ready')),
+  );
   const QUALITIES: { id: Quality; label: () => string }[] = [
     { id: 'high', label: () => t('Calidad alta') },
     { id: 'medium', label: () => t('Calidad media') },
@@ -202,6 +206,13 @@
         </div>
       {/if}
 
+      {#if wordToPdf}
+        <p class="note">
+          <Icon name="alert" size={14} />
+          {t('De Word a PDF puede cambiar el aspecto si hay columnas, cuadros de texto, dibujos flotantes o notas al pie.')}
+        </p>
+      {/if}
+
       <ul class="list">
         {#each conv.jobs as job (job.id)}
           {@const place = conv.group.length > 1 ? conv.group.indexOf(job) : -1}
@@ -309,11 +320,20 @@
             {#if job.busy}
               <div class="working">
                 <progress max="1" value={job.state === 'queued' ? 0 : job.progress || undefined}></progress>
-                <span class="hint">{job.state === 'queued' ? t('En cola') : t('Convirtiendo…')}</span>
+                <span class="hint">{job.state === 'queued'
+                    ? t('En cola')
+                    : job.downloading
+                      ? t('Descargando las letras…')
+                      : t('Convirtiendo…')}</span>
                 <button class="btn small quiet" onclick={() => conv.cancel(job)}>{t('Cancelar')}</button>
               </div>
             {:else if job.state === 'done' && job.outputs.length > 0}
               {@render result(job.id, job.outputs, bare(job.file.name))}
+            {/if}
+            {#if job.state === 'done'}
+              {#each job.outputs[0]?.notes ?? [] as note (note)}
+                <p class="note"><Icon name="alert" size={14} />{note}</p>
+              {/each}
             {/if}
           </li>
         {/each}
@@ -529,6 +549,19 @@
     gap: var(--s-3);
     padding-top: var(--s-2);
     border-top: 1px solid var(--line);
+  }
+  .note {
+    flex: 1 0 100%;
+    display: flex;
+    gap: var(--s-2);
+    margin: 0;
+    color: var(--n-6);
+    font-size: var(--t-xs);
+    line-height: 1.5;
+  }
+  .note > :global(svg) {
+    flex: none;
+    margin-top: 2px;
   }
   .result {
     display: flex;

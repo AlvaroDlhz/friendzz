@@ -46,7 +46,7 @@
   }
 </script>
 
-<Modal title={t('Crear encuesta')} {onclose}>
+<Modal title={t('Crear encuesta')} {onclose} unsaved={question.trim() !== '' || filled.length > 0}>
   <form onsubmit={submit}>
     <div class="field">
       <label for="poll-question">{t('Pregunta')}</label>

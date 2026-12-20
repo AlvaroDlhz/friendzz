@@ -10,11 +10,14 @@
     type AudioDevices,
     type Cameras,
     type Games,
+    type HiddenServer,
     type Security, inTauri } from '../lib/api';
   import { playingLabel } from '../lib/format';
   import { notices } from '../lib/notices.svelte';
   import { draft } from '../lib/profile.svelte';
   import { app, message as errorText, type SettingsSection } from '../lib/state.svelte';
+  import { initial } from '../lib/format';
+  import { READY } from '../lib/ready';
   import { updates } from '../lib/update.svelte';
   import Icon from './Icon.svelte';
   import Licenses from './Licenses.svelte';
@@ -41,6 +44,7 @@
     { id: 'language', label: t('Idioma') },
     { id: 'media', label: t('Voz y vídeo') },
     { id: 'notices', label: t('Notificaciones') },
+    ...(READY.hideServers ? [{ id: 'hidden' as const, label: t('Servidores ocultos') }] : []),
     { id: 'privacy', label: t('Privacidad') },
     { id: 'security', label: t('Seguridad') },
     { id: 'about', label: t('Acerca de') },
@@ -55,7 +59,6 @@
 
   let busy = $state(false);
 
-  untrack(() => draft.restore());
 
   // Lo que hay que pedir al programa. Si la petición falla se guarda el
   // motivo, para decirlo y dejar reintentar en vez de esperar sin fin.
@@ -124,6 +127,27 @@
       }
     };
   });
+
+  // ── Servidores ocultos ────────────────────────────────────────────────
+
+  async function show(server: HiddenServer) {
+    if (busy) return;
+    busy = true;
+    try {
+      await app.showServer(server.id);
+      app.notify(t('«{name}» vuelve a estar en tu lista', { name: server.name }));
+      // El botón pulsado ya no está: el foco pasa al siguiente o a la sección.
+      await tick();
+      (
+        document.querySelector<HTMLElement>('.hidden-servers button') ??
+        document.querySelector<HTMLElement>('dialog[open] [role="tab"][aria-selected="true"]')
+      )?.focus();
+    } catch (e) {
+      app.notify(errorText(e), 'error');
+    } finally {
+      busy = false;
+    }
+  }
 
   // ── Voz y vídeo ───────────────────────────────────────────────────────
 
@@ -519,6 +543,48 @@
             )}
           </p>
         </div>
+      {:else if section === 'hidden'}
+        <div class="field">
+          <span class="label">{t('Servidores ocultos')}</span>
+          <p class="hint">
+            {t('Los que has quitado de tu lista. Sigues dentro, pero aquí no se ven ni avisan.')}
+          </p>
+          {#if app.hiddenServers.length > 0}
+            <ul class="manual hidden-servers">
+              {#each app.hiddenServers as server (server.id)}
+                <li>
+                  <span class="server-icon" aria-hidden="true">
+                    {#if server.icon && app.images[server.icon]}
+                      <img src={app.images[server.icon]} alt="" />
+                    {:else}
+                      {initial(server.name)}
+                    {/if}
+                  </span>
+                  <span class="game-text">
+                    <span class="game-name" title={server.name}>{server.name}</span>
+                    {#if server.hostedHere}
+                      <span class="hint">{t('Este equipo lo sigue alojando')}</span>
+                    {:else if server.isOwner}
+                      <span class="hint">{t('Es tuyo')}</span>
+                    {/if}
+                  </span>
+                  <button
+                    class="btn quiet"
+                    aria-label={t('Mostrar {name}', { name: server.name })}
+                    disabled={busy}
+                    onclick={() => show(server)}
+                  >
+                    {t('Mostrar')}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="none">
+              {t('No has ocultado ninguno. Para quitar un servidor de tu lista, haz clic derecho sobre él.')}
+            </p>
+          {/if}
+        </div>
       {:else if section === 'privacy'}
         {#if security}
           {@const sec = security}
@@ -824,7 +890,7 @@
 <style>
   .layout {
     display: grid;
-    grid-template-columns: 148px minmax(0, 1fr);
+    grid-template-columns: minmax(148px, max-content) minmax(0, 1fr);
     gap: var(--s-5);
     /* Alto fijo: la ventana no salta al cambiar de sección. */
     height: min(580px, calc(100dvh - 200px));
@@ -1028,6 +1094,40 @@
     border: 1px solid var(--line);
     border-radius: var(--r-sm);
     background: var(--n-0);
+  }
+  .hidden-servers li {
+    gap: var(--s-3);
+    padding: var(--s-2);
+  }
+  .hidden-servers .btn {
+    flex: none;
+  }
+  .server-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--n-3);
+    color: var(--n-7);
+    font-weight: var(--w-strong);
+  }
+  .server-icon img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .none {
+    margin: 0;
+    padding: var(--s-5) var(--s-4);
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--r-md);
+    color: var(--n-6);
+    font-size: var(--t-sm);
+    text-align: center;
   }
   .game-text {
     flex: 1;

@@ -12,7 +12,7 @@
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
   // Menú que se abre hacia arriba desde un botón de la barra de escritura, o
-  // hacia abajo si encima no cabe.
+  // hacia abajo si encima no cabe. Con `at`, junto al cursor.
   import { onMount, tick } from 'svelte';
   import { leaves } from '../lib/motion';
   import Icon from './Icon.svelte';
@@ -22,6 +22,7 @@
     options,
     anchor,
     end = false,
+    at,
     onpick,
     onclose,
   }: {
@@ -31,6 +32,8 @@
     anchor: HTMLElement;
     /** Alineado por la derecha con el botón, si este está en ese borde. */
     end?: boolean;
+    /** Dónde se hizo clic derecho. */
+    at?: { x: number; y: number };
     onpick: (option: ComposerOption) => void;
     onclose: () => void;
   } = $props();
@@ -46,13 +49,17 @@
     left = Math.max(8, Math.min(end ? from.right - rect.width : from.left, innerWidth - rect.width - 8));
     const above = from.top - 8 - rect.height;
     bottom = above >= 8 ? innerHeight - from.top + 8 : innerHeight - from.bottom - 8 - rect.height;
+    if (at) {
+      left = Math.max(8, Math.min(at.x, innerWidth - rect.width - 8));
+      bottom = Math.max(8, innerHeight - at.y - rect.height);
+    }
     placed = true;
     // El foco solo se puede poner cuando el menú ya es visible.
     void tick().then(() => menu?.querySelector<HTMLElement>('button')?.focus());
 
     const outside = (e: Event) => {
       const target = e.target as Node;
-      if (!menu?.contains(target) && !anchor.contains(target)) onclose();
+      if (!menu?.contains(target) && (at || !anchor.contains(target))) onclose();
     };
     addEventListener('pointerdown', outside, true);
     addEventListener('resize', onclose);
@@ -67,8 +74,9 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.preventDefault();
-      onclose();
+      // Antes de cerrar: después, el botón de origen ya no se conoce.
       anchor.focus();
+      onclose();
       return;
     }
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
@@ -91,6 +99,7 @@
   aria-label={title}
   tabindex="-1"
   onkeydown={onKey}
+  oncontextmenu={(e) => e.preventDefault()}
 >
   <span class="label">{title}</span>
   {#each options as option (option.id)}

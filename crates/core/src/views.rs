@@ -136,6 +136,37 @@ pub struct PreviewView {
     pub attachment: Option<&'static str>,
 }
 
+/// Algo a medio escribir. Solo está en este equipo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftView {
+    /// Ausente en el perfil.
+    pub chat: Option<String>,
+    /// Ausente en los mensajes directos.
+    pub channel: Option<String>,
+    /// El mensaje, la tarea o el artículo del que cuelga.
+    pub thread: Option<String>,
+    /// `skill`, `article` o `profile`; ausente si es un mensaje.
+    pub kind: Option<String>,
+    pub text: String,
+    /// Dónde estaba el cursor, como lo cuenta la interfaz.
+    pub caret: u32,
+    /// El mensaje al que se responde, aunque ya no exista.
+    pub reply_to: Option<String>,
+}
+
+/// Un servidor que he quitado de mi lista. Sigo siendo miembro.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenServerView {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub is_owner: bool,
+    /// Se aloja en este equipo, y sigue haciéndolo.
+    pub hosted_here: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerView {

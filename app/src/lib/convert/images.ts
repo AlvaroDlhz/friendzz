@@ -3,6 +3,7 @@
 // ni pide nada de fuera.
 import { t } from '../i18n.svelte';
 import { ConvertError, LIMITS, MIME, stopIf, type Quality, type Source, type Target } from './formats';
+import { deflate, PdfFile } from './pdffile';
 
 export const JPEG: Record<Quality, number> = { low: 0.6, medium: 0.82, high: 0.94 };
 
@@ -129,7 +130,7 @@ export async function convertImage(
 
 // ── A PDF ───────────────────────────────────────────────────────────────
 
-interface Page {
+export interface Picture {
   width: number;
   height: number;
   filter: 'DCTDecode' | 'FlateDecode';
@@ -138,7 +139,7 @@ interface Page {
 }
 
 /** Un JPG corriente entra tal cual, sin perder nada. `null` si hay que rehacerlo. */
-async function rawJpeg(file: Blob): Promise<Page | null> {
+async function rawJpeg(file: Blob): Promise<Picture | null> {
   const view = new DataView(await file.arrayBuffer());
   let p = 2;
   while (p + 9 < view.byteLength) {
@@ -182,7 +183,8 @@ function turned(view: DataView, at: number, size: number): boolean {
   return false;
 }
 
-async function pageOf(file: Blob, source: Source): Promise<Page> {
+/** Una imagen lista para un PDF, sobre fondo blanco. */
+export async function picture(file: Blob, source: Source): Promise<Picture> {
   if (source === 'jpg') {
     // Que se pueda abrir de verdad: la cabecera sola no lo garantiza.
     await load(file, source);
@@ -201,15 +203,21 @@ async function pageOf(file: Blob, source: Source): Promise<Page> {
         rgb[j++] = rgba[i + 1];
         rgb[j++] = rgba[i + 2];
       }
-      const data = await new Response(
-        new Blob([rgb]).stream().pipeThrough(new CompressionStream('deflate')),
-      ).blob();
-      return { width, height, filter: 'FlateDecode', gray: false, data };
+      return { width, height, filter: 'FlateDecode', gray: false, data: await deflate(rgb) };
     }
     return { width, height, filter: 'DCTDecode', gray: false, data: await encode(canvas, 'jpg', 'high') };
   } finally {
     free(canvas);
   }
+}
+
+/** La escribe en el PDF y devuelve su número. */
+export function writePicture(pdf: PdfFile, { width, height, filter, gray, data }: Picture): number {
+  return pdf.object(
+    `/Type /XObject /Subtype /Image /Width ${width} /Height ${height} ` +
+      `/ColorSpace /${gray ? 'DeviceGray' : 'DeviceRGB'} /BitsPerComponent 8 /Filter /${filter}`,
+    data,
+  );
 }
 
 export type Paper = 'image' | 'a4';
@@ -221,38 +229,15 @@ export async function imagesToPdf(
   progress: (fraction: number) => void,
   signal: AbortSignal,
 ): Promise<Blob> {
-  const parts: BlobPart[] = [];
-  const offsets: number[] = [];
-  let at = 0;
-  const put = (part: string | Blob | Uint8Array<ArrayBuffer>) => {
-    const bytes = typeof part === 'string' ? new TextEncoder().encode(part) : part;
-    parts.push(bytes);
-    at += bytes instanceof Blob ? bytes.size : bytes.length;
-  };
-  const object = (id: number, body: string, stream?: Blob) => {
-    offsets[id] = at;
-    put(`${id} 0 obj\n${body}\n`);
-    if (stream) {
-      put('stream\n');
-      put(stream);
-      put('\nendstream\n');
-    }
-    put('endobj\n');
-  };
-
-  put('%PDF-1.4\n');
-  // Bytes altos: quien lo copie sabrá que no es texto.
-  put(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
-  object(1, '<< /Type /Catalog /Pages 2 0 R >>');
-  const kids = files.map((_, i) => `${3 + i * 3} 0 R`).join(' ');
-  object(2, `<< /Type /Pages /Count ${files.length} /Kids [${kids}] >>`);
-
+  const pdf = new PdfFile();
+  const tree = pdf.reserve();
+  const pages: number[] = [];
   for (const [i, item] of files.entries()) {
     stopIf(signal);
-    const page = await pageOf(item.file, item.source);
+    const image = await picture(item.file, item.source);
     // A 96 puntos por pulgada, como la pantalla. Un PDF no pasa de 14.400.
-    let w = page.width * 0.75;
-    let h = page.height * 0.75;
+    let w = image.width * 0.75;
+    let h = image.height * 0.75;
     let boxW = w;
     let boxH = h;
     if (paper === 'a4') {
@@ -267,28 +252,17 @@ export async function imagesToPdf(
       h = boxH = h * scale;
     }
     const n = (value: number) => value.toFixed(2);
-    const id = 3 + i * 3;
-    object(
-      id,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n(boxW)} ${n(boxH)}] ` +
-        `/Resources << /XObject << /I ${id + 1} 0 R >> >> /Contents ${id + 2} 0 R >>`,
-    );
-    object(
-      id + 1,
-      `<< /Type /XObject /Subtype /Image /Width ${page.width} /Height ${page.height} ` +
-        `/ColorSpace /${page.gray ? 'DeviceGray' : 'DeviceRGB'} /BitsPerComponent 8 ` +
-        `/Filter /${page.filter} /Length ${page.data.size} >>`,
-      page.data,
-    );
+    const drawn = writePicture(pdf, image);
     const content = `q ${n(w)} 0 0 ${n(h)} ${n((boxW - w) / 2)} ${n((boxH - h) / 2)} cm /I Do Q`;
-    object(id + 2, `<< /Length ${content.length} >>`, new Blob([content]));
+    pages.push(
+      pdf.object(
+        `/Type /Page /Parent ${tree} 0 R /MediaBox [0 0 ${n(boxW)} ${n(boxH)}] ` +
+          `/Resources << /XObject << /I ${drawn} 0 R >> >> /Contents ${pdf.object('', new Blob([content]))} 0 R`,
+      ),
+    );
     progress((i + 1) / files.length);
   }
-
-  const start = at;
-  const total = 3 + files.length * 3;
-  put(`xref\n0 ${total}\n0000000000 65535 f \n`);
-  for (let id = 1; id < total; id++) put(`${String(offsets[id]).padStart(10, '0')} 00000 n \n`);
-  put(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`);
-  return new Blob(parts, { type: 'application/pdf' });
+  const kids = pages.map((id) => `${id} 0 R`).join(' ');
+  pdf.object(`/Type /Pages /Count ${pages.length} /Kids [${kids}]`, undefined, tree);
+  return pdf.finish(pdf.object(`/Type /Catalog /Pages ${tree} 0 R`));
 }

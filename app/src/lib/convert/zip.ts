@@ -6,47 +6,75 @@ import { ConvertError, LIMITS } from './formats';
 const broken = () => new ConvertError(t('El archivo está dañado o incompleto.'));
 const tooBig = () => new ConvertError(t('Lo que lleva dentro es demasiado grande.'));
 
-/** Saca `name` de un ZIP sin cargar el resto. */
-export async function unzip(file: Blob, name: string): Promise<Uint8Array> {
-  // El índice está al final, tras un comentario que puede ocupar 64 KB.
-  const tailAt = Math.max(0, file.size - 65_557);
-  const tail = new DataView(await file.slice(tailAt).arrayBuffer());
-  let end = tail.byteLength - 22;
-  while (end >= 0 && tail.getUint32(end, true) !== 0x06054b50) end--;
-  if (end < 0) throw broken();
-  const count = tail.getUint16(end + 10, true);
-  const size = tail.getUint32(end + 12, true);
-  const at = tail.getUint32(end + 16, true);
-  if (count > LIMITS.entries || size > 4 * 1024 * 1024) throw tooBig();
-  if (at + size > file.size) throw broken();
+interface Entry {
+  flags: number;
+  method: number;
+  packed: number;
+  size: number;
+  local: number;
+}
 
-  const index = new DataView(await file.slice(at, at + size).arrayBuffer());
-  const text = new TextDecoder();
-  for (let i = 0, p = 0; i < count; i++) {
-    if (p + 46 > index.byteLength || index.getUint32(p, true) !== 0x02014b50) throw broken();
-    const flags = index.getUint16(p + 8, true);
-    const method = index.getUint16(p + 10, true);
-    const packed = index.getUint32(p + 20, true);
-    const nameSize = index.getUint16(p + 28, true);
-    const next = p + 46 + nameSize + index.getUint16(p + 30, true) + index.getUint16(p + 32, true);
-    if (next > index.byteLength) throw broken();
-    if (text.decode(new Uint8Array(index.buffer, p + 46, nameSize)) === name) {
-      if (flags & 1) throw new ConvertError(t('Tiene contraseña. Quítasela y vuelve a probar.'));
-      if (index.getUint32(p + 24, true) > LIMITS.unzipped) throw tooBig();
-      const local = index.getUint32(p + 42, true);
-      const head = new DataView(await file.slice(local, local + 30).arrayBuffer());
-      if (head.byteLength < 30 || head.getUint32(0, true) !== 0x04034b50) throw broken();
-      const from = local + 30 + head.getUint16(26, true) + head.getUint16(28, true);
-      if (from + packed > file.size) throw broken();
-      return inflate(file.slice(from, from + packed), method);
+/** Un ZIP abierto: solo se lee el índice, y cada archivo cuando se pide. */
+export class Zip {
+  /** Lo que se ha sacado ya, entre todo. */
+  #taken = 0;
+
+  private constructor(
+    readonly file: Blob,
+    readonly entries: Map<string, Entry>,
+  ) {}
+
+  static async open(file: Blob): Promise<Zip> {
+    // El índice está al final, tras un comentario que puede ocupar 64 KB.
+    const tailAt = Math.max(0, file.size - 65_557);
+    const tail = new DataView(await file.slice(tailAt).arrayBuffer());
+    let end = tail.byteLength - 22;
+    while (end >= 0 && tail.getUint32(end, true) !== 0x06054b50) end--;
+    if (end < 0) throw broken();
+    const count = tail.getUint16(end + 10, true);
+    const size = tail.getUint32(end + 12, true);
+    const at = tail.getUint32(end + 16, true);
+    if (count > LIMITS.entries || size > 4 * 1024 * 1024) throw tooBig();
+    if (at + size > file.size) throw broken();
+
+    const index = new DataView(await file.slice(at, at + size).arrayBuffer());
+    const text = new TextDecoder();
+    const entries = new Map<string, Entry>();
+    for (let i = 0, p = 0; i < count; i++) {
+      if (p + 46 > index.byteLength || index.getUint32(p, true) !== 0x02014b50) throw broken();
+      const nameSize = index.getUint16(p + 28, true);
+      const next = p + 46 + nameSize + index.getUint16(p + 30, true) + index.getUint16(p + 32, true);
+      if (next > index.byteLength) throw broken();
+      entries.set(text.decode(new Uint8Array(index.buffer, p + 46, nameSize)), {
+        flags: index.getUint16(p + 8, true),
+        method: index.getUint16(p + 10, true),
+        packed: index.getUint32(p + 20, true),
+        size: index.getUint32(p + 24, true),
+        local: index.getUint32(p + 42, true),
+      });
+      p = next;
     }
-    p = next;
+    return new Zip(file, entries);
   }
-  throw broken();
+
+  async read(name: string): Promise<Uint8Array<ArrayBuffer>> {
+    const entry = this.entries.get(name);
+    if (!entry) throw broken();
+    if (entry.flags & 1) throw new ConvertError(t('Tiene contraseña. Quítasela y vuelve a probar.'));
+    const room = Math.min(LIMITS.unzipped, LIMITS.unzippedAll - this.#taken);
+    if (entry.size > room) throw tooBig();
+    const head = new DataView(await this.file.slice(entry.local, entry.local + 30).arrayBuffer());
+    if (head.byteLength < 30 || head.getUint32(0, true) !== 0x04034b50) throw broken();
+    const from = entry.local + 30 + head.getUint16(26, true) + head.getUint16(28, true);
+    if (from + entry.packed > this.file.size) throw broken();
+    const out = await inflate(this.file.slice(from, from + entry.packed), entry.method, room);
+    this.#taken += out.length;
+    return out;
+  }
 }
 
 /** Descomprime contando lo que sale: lo que el ZIP declara puede ser mentira. */
-async function inflate(data: Blob, method: number): Promise<Uint8Array> {
+async function inflate(data: Blob, method: number, room: number): Promise<Uint8Array<ArrayBuffer>> {
   if (method !== 0 && method !== 8) throw broken();
   const stream = method === 8 ? data.stream().pipeThrough(new DecompressionStream('deflate-raw')) : data.stream();
   const reader = stream.getReader();
@@ -58,7 +86,7 @@ async function inflate(data: Blob, method: number): Promise<Uint8Array> {
     });
     if (done) break;
     total += value.length;
-    if (total > LIMITS.unzipped) {
+    if (total > room) {
       void reader.cancel().catch(() => {});
       throw tooBig();
     }

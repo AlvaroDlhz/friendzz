@@ -73,6 +73,10 @@ jobs:
       - name: Traducciones
         run: pnpm i18n
         working-directory: app
+      # Convierte documentos de prueba en el Chrome que ya trae la máquina.
+      - name: De Word a PDF
+        run: pnpm convertir
+        working-directory: app
       - name: Compila la web
         run: pnpm build
         working-directory: app

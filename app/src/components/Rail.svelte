@@ -3,6 +3,9 @@
   import { app } from '../lib/state.svelte';
   import { fold } from '../lib/emoji';
   import { initial } from '../lib/format';
+  import type { Server } from '../lib/api';
+  import { READY } from '../lib/ready';
+  import ComposerMenu, { type ComposerOption } from './ComposerMenu.svelte';
   import Icon from './Icon.svelte';
 
   /** Lo escrito en el buscador de servidores. */
@@ -15,6 +18,41 @@
   function open(id: string) {
     app.openServer(id);
     query = '';
+  }
+
+  /** El menú de un servidor: clic derecho, la tecla de menú o Mayús+F10. */
+  let menu = $state<{ server: Server; anchor: HTMLElement; at: { x: number; y: number } } | null>(null);
+
+  function openMenu(e: MouseEvent & { currentTarget: HTMLElement }, server: Server) {
+    if (!READY.hideServers) return;
+    e.preventDefault();
+    const anchor = e.currentTarget;
+    const box = anchor.getBoundingClientRect();
+    // Con el teclado no hay cursor: sale junto al servidor.
+    const at = e.button === 2 ? { x: e.clientX, y: e.clientY } : { x: box.left + 24, y: box.bottom };
+    menu = { server, anchor, at };
+  }
+  const options = $derived<ComposerOption[]>([
+    {
+      id: 'settings',
+      icon: 'settings',
+      label: t('Ajustes del servidor'),
+      hint: t('Avisos, miembros e invitaciones'),
+    },
+    {
+      id: 'hide',
+      icon: 'eyeOff',
+      label: t('Quitar de mi lista'),
+      hint: t('Deja de verse aquí, sin salir de él'),
+    },
+  ]);
+  function pick(option: ComposerOption, server: Server, anchor: HTMLElement) {
+    // Así, al cancelar, el foco vuelve al servidor.
+    anchor.focus();
+    if (option.id === 'hide') return app.askHide(server);
+    void app.openServer(server.id);
+    app.serverSection = 'general';
+    app.dialog = 'serverSettings';
   }
 
   function onSearchKey(e: KeyboardEvent) {
@@ -70,7 +108,9 @@
       <button
         class="row"
         class:active={app.view.kind === 'server' && app.view.server === server.id}
+        class:menued={menu?.server.id === server.id}
         onclick={() => open(server.id)}
+        oncontextmenu={(e) => openMenu(e, server)}
         title={server.name}
       >
         <span class="item server">
@@ -103,6 +143,20 @@
     </button>
   </div>
 </nav>
+
+{#if menu}
+  {@const { server, anchor, at } = menu}
+  {#key at}
+    <ComposerMenu
+      title={server.name}
+      {options}
+      {anchor}
+      {at}
+      onpick={(option) => pick(option, server, anchor)}
+      onclose={() => (menu = null)}
+    />
+  {/key}
+{/if}
 
 <style>
   .rail {
@@ -217,7 +271,8 @@
       border-color var(--fast),
       color var(--fast);
   }
-  .row:hover {
+  .row:hover,
+  .row.menued {
     background: var(--n-2);
     color: var(--n-8);
   }

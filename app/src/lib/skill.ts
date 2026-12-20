@@ -76,26 +76,3 @@ export function summary(excerpt: string): string {
     .replace(/\s-{3,}(?=\s|$)/, ' ·')
     .trim();
 }
-
-// ── Borradores ──────────────────────────────────────────────────────────
-// En esta pestaña y hasta que se publique: sobreviven a salir del editor, a
-// cambiar de canal y a recargar.
-
-const key = (chat: string, id: string) => `friendzz.skill:${chat}:${id}`;
-
-export function loadDraft(chat: string, id: string): string | null {
-  try {
-    return sessionStorage.getItem(key(chat, id));
-  } catch {
-    return null;
-  }
-}
-
-export function saveDraft(chat: string, id: string, text: string | null) {
-  try {
-    if (text === null) sessionStorage.removeItem(key(chat, id));
-    else sessionStorage.setItem(key(chat, id), text);
-  } catch {
-    // Sin sitio o sin permiso: se sigue escribiendo igual.
-  }
-}

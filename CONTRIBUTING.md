@@ -85,6 +85,7 @@ cargo test -p friendzz-core
 cargo clippy -p friendzz-core
 pnpm --dir app check             # types (needs the wasm build above)
 pnpm --dir app i18n              # every phrase translated in every language
+pnpm --dir app convertir         # Word to PDF, in a real Chrome
 ```
 
 And check these by hand:
@@ -104,6 +105,26 @@ And check these by hand:
   network; no telemetry, no calls to outside services.
 - **It works in the browser.** Code in `crates/core` has to compile for
   `wasm32-unknown-unknown`.
+
+### Profiles from the published version
+
+Profiles live only in each person's browser, so a new version must open the
+ones that already exist. Run this before publishing, and whenever you change
+how something is stored (`crates/core/src/store.rs`):
+
+```bash
+git worktree add --detach /tmp/friendzz-published <published commit>
+(cd /tmp/friendzz-published && app/scripts/build-wasm.sh &&
+  pnpm --dir app install --frozen-lockfile && pnpm --dir app build)
+app/scripts/build-wasm.sh && pnpm --dir app build
+node app/scripts/perfiles.mjs /tmp/friendzz-published/app/dist app/dist
+```
+
+You have the right commit if the `index-*.js` name in its `dist/index.html`
+is the one the public site loads. The script creates three made-up people with
+the published version, fills their profiles, opens them with yours and lists
+anything missing. It takes a few minutes, uses a throwaway Chrome profile and
+needs internet (they connect through the public relay, like the site does).
 
 ## Pull requests
 

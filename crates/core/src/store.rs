@@ -28,7 +28,7 @@ use crate::{
     links::{self, LinkPreview},
     proto::LogClock,
     views::{
-        BoardItemView, CalendarEventView, CalendarPersonView, TaskView, WikiArticleView, ChannelView, ContactView, FileView, InboxView, LinkItem, LinkView,
+        BoardItemView, CalendarEventView, CalendarPersonView, DraftView, TaskView, WikiArticleView, ChannelView, ContactView, FileView, InboxView, LinkItem, LinkView,
         MediaCounts, PreviewView,
         BanView, GifView, MemberView, MessageView, PollOptionView, PollView, ReactionView, ReplyView,
         ServerView, StickerPackView,
@@ -424,6 +424,18 @@ CREATE TABLE IF NOT EXISTS board(
     deleted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(log, channel, id)
 ) WITHOUT ROWID;
+-- Lo que estoy escribiendo y aún no he enviado. No sale de aquí. Lo que no
+-- tiene valor va vacío y no nulo: dos nulos no chocan en una clave.
+CREATE TABLE IF NOT EXISTS drafts(
+    log BLOB NOT NULL,
+    channel BLOB NOT NULL,
+    thread BLOB NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    caret INTEGER NOT NULL,
+    reply_to BLOB,
+    PRIMARY KEY(log, channel, thread, kind)
+);
 -- Eventos guardados que esta versión no sabe leer; se reintentan al arrancar.
 CREATE TABLE IF NOT EXISTS unknown(
     n INTEGER PRIMARY KEY,
@@ -586,6 +598,17 @@ pub struct InviteRow {
     pub expires: Option<u64>,
     pub max_uses: Option<u32>,
     pub uses: u32,
+}
+
+/// Dónde se escribe un borrador. El perfil no tiene chat.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DraftPlace<'a> {
+    pub log: Option<Id32>,
+    pub channel: Option<ChannelId>,
+    /// El mensaje, la tarea o el artículo del que cuelga.
+    pub thread: Option<Id32>,
+    /// Qué es, si no es un mensaje.
+    pub kind: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -1743,6 +1766,62 @@ impl Store {
             .any(|(a, s)| *s > mine.get(a).copied().unwrap_or(0)))
     }
 
+    // ── Borradores ──────────────────────────────────────────────────────
+
+    /// Todo lo que tengo a medio escribir.
+    pub fn drafts(&self) -> Result<Vec<DraftView>> {
+        let some_hex = |raw: Vec<u8>| (!raw.is_empty()).then(|| hex(&raw));
+        let mut q = self.db.prepare(
+            "SELECT log, channel, thread, kind, text, caret, reply_to FROM drafts ORDER BY rowid",
+        )?;
+        let rows = q.query_map([], |r| {
+            let kind: String = r.get(3)?;
+            Ok(DraftView {
+                chat: some_hex(r.get(0)?),
+                channel: some_hex(r.get(1)?),
+                thread: some_hex(r.get(2)?),
+                kind: (!kind.is_empty()).then_some(kind),
+                text: r.get(4)?,
+                caret: r.get(5)?,
+                reply_to: r.get::<_, Option<Id32>>(6)?.map(|id| hex(&id)),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Guarda lo que hay escrito en un sitio en lugar de lo anterior; sin
+    /// texto, lo borra. Si el sitio ya se eliminó no se guarda nada: lo
+    /// último que se tecleó puede llegar justo después, y nadie lo quitaría.
+    pub fn set_draft(
+        &mut self,
+        place: &DraftPlace,
+        text: &str,
+        caret: u32,
+        reply_to: Option<&Id32>,
+    ) -> Result<()> {
+        let log = place.log.as_ref().map_or(&[][..], |id| id);
+        let channel = place.channel.as_ref().map_or(&[][..], |id| id);
+        let thread = place.thread.as_ref().map_or(&[][..], |id| id);
+        let kind = place.kind.unwrap_or_default();
+        let tx = self.db.transaction()?;
+        if text.is_empty() || draft_place_gone(&tx, place)? {
+            tx.execute(
+                "DELETE FROM drafts WHERE log = ?1 AND channel = ?2 AND thread = ?3 AND kind = ?4",
+                params![log, channel, thread, kind],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO drafts(log, channel, thread, kind, text, caret, reply_to)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(log, channel, thread, kind) DO UPDATE
+                 SET text = excluded.text, caret = excluded.caret, reply_to = excluded.reply_to",
+                params![log, channel, thread, kind, text, caret, reply_to],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     // ── Eventos ─────────────────────────────────────────────────────────
 
     /// Crea, firma y guarda un evento propio al final de mi secuencia. El
@@ -2327,11 +2406,16 @@ impl Store {
 
     /// Vuelve a esconder un servidor al que intenté volver sin conseguirlo.
     pub fn hide_if_outside(&mut self, log: &Id32, me: &Id32) -> Result<()> {
-        self.db.execute(
+        let tx = self.db.transaction()?;
+        let outside = tx.execute(
             "UPDATE logs SET gone = 1 WHERE id = ?1 AND kind = 1
              AND NOT EXISTS(SELECT 1 FROM members WHERE log = ?1 AND member = ?2)",
             params![log, me],
         )?;
+        if outside > 0 {
+            drop_drafts(&tx, log)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -2706,6 +2790,7 @@ impl Store {
                  JOIN logs l ON l.id = m.log
                  LEFT JOIN reads r ON r.log = m.log AND r.channel = m.channel
                  WHERE m.author != ?1 AND e.n > COALESCE(r.n, 0) AND l.gone = 0
+                   AND NOT EXISTS(SELECT 1 FROM meta WHERE key = 'hidden:' || hex(l.id))
                    AND (m.thread IS NULL
                         OR EXISTS(SELECT 1 FROM messages t WHERE t.author = ?1
                                   AND (t.id = m.thread OR t.thread = m.thread))
@@ -2848,7 +2933,9 @@ impl Store {
                     invites_closed,
                     EXISTS(SELECT 1 FROM meta WHERE key = 'notify_all:' || hex(logs.id)),
                     host, (SELECT name FROM peers WHERE id = logs.host)
-             FROM logs WHERE kind = 1 AND gone = 0 ORDER BY created",
+             FROM logs WHERE kind = 1 AND gone = 0
+                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key = 'hidden:' || hex(logs.id))
+             ORDER BY created",
             icon = if_present("logs.icon")
         ))?;
         let rows = q.query_map([], |r| {
@@ -2907,6 +2994,49 @@ impl Store {
     pub fn set_server_muted(&self, log: &Id32, on: bool) -> Result<()> {
         let key = format!("muted:{}", hex(log).to_uppercase());
         self.set_setting(&key, on.then_some("1"))
+    }
+
+    /// Quitar un servidor de mi lista, o devolverlo: un ajuste solo mío. Al
+    /// quitarlo se va también lo que tuviera a medio escribir en él.
+    pub fn set_server_hidden(&self, log: &Id32, on: bool) -> Result<()> {
+        let key = format!("hidden:{}", hex(log).to_uppercase());
+        let tx = self.db.unchecked_transaction()?;
+        self.set_setting(&key, on.then_some("1"))?;
+        if on {
+            drop_drafts(&tx, log)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Servidores que he quitado de mi lista y en los que sigo.
+    pub fn hidden_servers(&self, me: &Id32) -> Result<Vec<crate::views::HiddenServerView>> {
+        let mut q = self.db.prepare(&format!(
+            "SELECT id, name, owner, {icon}, host FROM logs
+             WHERE kind = 1 AND gone = 0
+                 AND EXISTS(SELECT 1 FROM meta WHERE key = 'hidden:' || hex(logs.id))
+             ORDER BY created",
+            icon = if_present("logs.icon")
+        ))?;
+        let rows = q.query_map([], |r| {
+            Ok(crate::views::HiddenServerView {
+                id: hex(&r.get::<_, Id32>(0)?),
+                name: r.get(1)?,
+                is_owner: &r.get::<_, Id32>(2)? == me,
+                icon: r.get::<_, Option<Id32>>(3)?.map(|h| hex(&h)),
+                hosted_here: r.get::<_, Option<Id32>>(4)?.as_ref() == Some(me),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Todos los marcados, también aquellos de los que ya salí.
+    pub fn hidden_marks(&self) -> Result<HashSet<String>> {
+        let mut q = self
+            .db
+            .prepare("SELECT lower(substr(key, 8)) FROM meta WHERE key LIKE 'hidden:%'")?;
+        let rows = q.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Avisar de cada mensaje de un servidor, no solo de las menciones.
@@ -4671,7 +4801,7 @@ fn apply_event(
                 if info.owner != Some(b.author) {
                     effective = member_change(tx, &b.log, &b.author, false, ts)?;
                     if effective && &b.author == me {
-                        tx.execute("UPDATE logs SET gone = 1 WHERE id = ?1", params![b.log])?;
+                        leave_log(tx, &b.log)?;
                     }
                 }
             }
@@ -4728,7 +4858,7 @@ fn apply_event(
                         params![ev.id, b.log, member, (ts as i64).max(1)],
                     )?;
                     if effective && member == me {
-                        tx.execute("UPDATE logs SET gone = 1 WHERE id = ?1", params![b.log])?;
+                        leave_log(tx, &b.log)?;
                     }
                 }
             }
@@ -4825,7 +4955,7 @@ fn apply_event(
                             params![ev.id, b.log, member, (ts as i64).max(1)],
                         )?;
                         if left && member == me {
-                            tx.execute("UPDATE logs SET gone = 1 WHERE id = ?1", params![b.log])?;
+                            leave_log(tx, &b.log)?;
                         }
                     } else {
                         refresh_member(tx, &b.log, member)?;
@@ -4892,6 +5022,38 @@ fn apply_event(
     Ok(Effect::Go { effective, step })
 }
 
+/// Esconde un servidor del que ya no soy miembro.
+fn leave_log(tx: &Transaction, log: &Id32) -> Result<()> {
+    tx.execute("UPDATE logs SET gone = 1 WHERE id = ?1", params![log])?;
+    drop_drafts(tx, log)
+}
+
+/// Quita lo que tenía a medio escribir en una conversación o servidor.
+fn drop_drafts(tx: &Transaction, log: &Id32) -> Result<()> {
+    tx.execute("DELETE FROM drafts WHERE log = ?1", params![log])?;
+    Ok(())
+}
+
+/// Si consta que el sitio de un borrador ya no está: salí del servidor o lo
+/// quité de mi lista, se eliminó el canal, o no existe aquello de lo que
+/// cuelga. De una conversación que aún no ha empezado no consta nada.
+fn draft_place_gone(db: &Connection, place: &DraftPlace) -> Result<bool> {
+    let Some(log) = &place.log else {
+        return Ok(false);
+    };
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM logs WHERE id = ?1 AND gone != 0)
+             OR EXISTS(SELECT 1 FROM meta WHERE key = 'hidden:' || hex(?1))
+             OR EXISTS(SELECT 1 FROM channels WHERE log = ?1 AND id = ?2 AND deleted != 0)
+             OR (?3 IS NOT NULL
+                 AND NOT EXISTS(SELECT 1 FROM messages WHERE id = ?3 AND log = ?1)
+                 AND NOT EXISTS(SELECT 1 FROM tasks WHERE id = ?3 AND log = ?1)
+                 AND NOT EXISTS(SELECT 1 FROM wiki WHERE id = ?3 AND log = ?1))",
+        params![log, place.channel, place.thread],
+        |r| r.get(0),
+    )?)
+}
+
 /// Elimina un canal con sus mensajes. No toca el último canal de texto.
 fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<bool> {
     let kind: Option<i64> = tx
@@ -4938,7 +5100,16 @@ fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<b
              (SELECT id FROM wiki WHERE log = ?1 AND channel = ?2)",
         params![log, channel],
     )?;
-    for table in ["messages", "links", "artifacts", "board", "calendar", "wiki"] {
+    // Los borradores llevan su canal, pero el de una conversación podría
+    // haberse guardado solo con el mensaje del que cuelga.
+    tx.execute(
+        "DELETE FROM drafts WHERE log = ?1 AND thread IN
+             (SELECT id FROM messages WHERE log = ?1 AND channel = ?2
+              UNION ALL SELECT id FROM tasks WHERE log = ?1 AND channel = ?2
+              UNION ALL SELECT id FROM wiki WHERE log = ?1 AND channel = ?2)",
+        params![log, channel],
+    )?;
+    for table in ["messages", "links", "artifacts", "board", "calendar", "wiki", "drafts"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE log = ?1 AND channel = ?2"),
             params![log, channel],
@@ -5060,6 +5231,7 @@ fn drop_message(tx: &Transaction, id: &Id32) -> Result<()> {
         ("links", "message"),
         ("poll_votes", "message"),
         ("mentions", "message"),
+        ("drafts", "thread"),
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE {column} = ?1"),
@@ -5156,6 +5328,7 @@ fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
         "task_marks",
         "wiki",
         "wiki_votes",
+        "drafts",
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), params![log])?;
     }
@@ -6841,5 +7014,106 @@ mod tests {
             19,
         );
         assert!(matches!(sneaky, Ok(Outcome::Ignored)));
+    }
+
+    /// Los borradores como (sitio, texto), para comparar.
+    fn drafts_of(store: &Store) -> Vec<(Option<String>, Option<String>, Option<String>, Option<String>, String)> {
+        store
+            .drafts()
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.chat, d.channel, d.thread, d.kind, d.text))
+            .collect()
+    }
+
+    #[test]
+    fn cada_borrador_tiene_su_sitio() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("t.db");
+        let key = [9u8; 32];
+        let mut store = Store::open(&path, Some(&key)).unwrap();
+        let me = *store.secret_key().unwrap().public().as_bytes();
+        let log = store.ensure_dm(&me, &[2u8; 32], 1).unwrap();
+        // Mensajes de los que cuelgan conversaciones.
+        for id in [[3u8; 32], [4u8; 32]] {
+            store
+                .db
+                .execute(
+                    "INSERT INTO messages(id, log, channel, author, ts, text)
+                     VALUES(?1, ?2, ?3, ?4, 1, 'raíz')",
+                    params![id, log, DM_CHANNEL, me],
+                )
+                .unwrap();
+        }
+        // Todas las combinaciones: ninguna pisa a otra.
+        let mut places = vec![DraftPlace { kind: Some("profile"), ..Default::default() }];
+        for channel in [None, Some([1u8; 16]), Some([5u8; 16])] {
+            for thread in [None, Some([3u8; 32]), Some([4u8; 32])] {
+                for kind in [None, Some("skill"), Some("article")] {
+                    places.push(DraftPlace { log: Some(log), channel, thread, kind });
+                }
+            }
+        }
+        // Un chat con el que aún no se ha hablado.
+        places.push(DraftPlace { log: Some([8u8; 32]), ..Default::default() });
+        for round in ["uno", "secreto"] {
+            for (n, place) in places.iter().enumerate() {
+                let text = format!("{round} {n}");
+                store.set_draft(place, &text, n as u32, Some(&[7u8; 32])).unwrap();
+            }
+            let saved = store.drafts().unwrap();
+            assert_eq!(saved.len(), places.len());
+            for (n, (d, p)) in saved.iter().zip(&places).enumerate() {
+                assert_eq!(d.chat, p.log.map(|id| hex(&id)));
+                assert_eq!(d.channel, p.channel.map(|id| hex(&id)));
+                assert_eq!(d.thread, p.thread.map(|id| hex(&id)));
+                assert_eq!(d.kind.as_deref(), p.kind);
+                assert_eq!((d.text.clone(), d.caret), (format!("{round} {n}"), n as u32));
+                assert_eq!(d.reply_to, Some(hex(&[7u8; 32])));
+            }
+        }
+        // Al sustituirlo también cambia a qué responde.
+        store.set_draft(&places[1], "sin respuesta", 0, None).unwrap();
+        assert_eq!(store.drafts().unwrap()[1].reply_to, None);
+        // Sin texto desaparece el suyo y ninguno más.
+        store.set_draft(&places[0], "", 0, None).unwrap();
+        store.set_draft(&places[5], "", 3, Some(&[7u8; 32])).unwrap();
+        store.set_draft(&places[5], "", 0, None).unwrap();
+        let saved = drafts_of(&store);
+        assert_eq!(saved.len(), places.len() - 2);
+        assert!(saved.iter().all(|d| d.4 != "secreto 0" && d.4 != "secreto 5"));
+        // No son eventos: no hay nada que firmar ni que enviar.
+        let events: i64 = store
+            .db
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(events, 0);
+        // Siguen al volver a abrir, y en el disco no se leen.
+        drop(store);
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            assert!(!contains(&std::fs::read(file.unwrap().path()).unwrap(), b"secreto"));
+        }
+        assert_eq!(drafts_of(&Store::open(&path, Some(&key)).unwrap()), saved);
+    }
+
+    #[test]
+    fn una_base_sin_borradores_se_abre_con_todo() {
+        let mut a = peer();
+        let log = a.store.ensure_dm(&a.id, &[2u8; 32], 1).unwrap();
+        a.store.append(&a.sk, &a.pq, log, message("hola"), 10).unwrap();
+        a.store.set_setting("x", Some("y")).unwrap();
+        a.store.db.execute_batch("DROP TABLE drafts").unwrap();
+        let Peer { store, dir, id, .. } = a;
+        drop(store);
+        let mut store = Store::open(&dir.path().join("t.db"), None).unwrap();
+        assert_eq!(*store.secret_key().unwrap().public().as_bytes(), id);
+        assert_eq!(store.setting("x").unwrap().as_deref(), Some("y"));
+        let messages = store.messages(&log, &DM_CHANNEL, &id, None, 10).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "hola");
+        assert!(store.drafts().unwrap().is_empty());
+        let place = DraftPlace { log: Some(log), ..Default::default() };
+        store.set_draft(&place, "a medias", 3, None).unwrap();
+        assert_eq!(drafts_of(&store).len(), 1);
     }
 }

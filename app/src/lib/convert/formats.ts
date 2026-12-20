@@ -24,6 +24,8 @@ export const LIMITS = {
   /** Un .docx es un ZIP: archivos dentro y tamaño ya descomprimido. */
   entries: 4000,
   unzipped: 40 * MB,
+  /** Lo que se saca de un mismo .docx, entre texto e imágenes. */
+  unzippedAll: 200 * MB,
   /** Texto sin formato (Markdown). */
   text: 5 * MB,
 };
@@ -61,7 +63,7 @@ export function targets(source: Source): Target[] {
     return all.filter((to) => (to as string) !== source);
   }
   if (source === 'pdf') return ['png', 'jpg', 'txt'];
-  if (source === 'docx') return ['txt'];
+  if (source === 'docx') return ['pdf', 'txt'];
   return ['html', 'txt'];
 }
 

@@ -68,7 +68,7 @@
     { id: 'line', icon: 'line', label: () => t('Línea'), key: 'L' },
     { id: 'arrow', icon: 'arrow', label: () => t('Flecha'), key: 'A' },
     { id: 'text', icon: 'type', label: () => t('Texto'), key: 'T' },
-    { id: 'eraser', icon: 'eraser', label: () => t('Borrador'), key: 'E' },
+    { id: 'eraser', icon: 'eraser', label: () => t('Goma de borrar'), key: 'E' },
   ];
   /** Radio del borrador en pantalla, para cada tamaño. */
   const ERASERS = [6, 12, 24];

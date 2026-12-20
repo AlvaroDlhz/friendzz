@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { drafts, placeKey, type Place } from '../lib/drafts.svelte';
   import { READY } from '../lib/ready';
+  import { fit } from '../lib/fit';
   import { spell } from '../lib/spell.svelte';
   import { dateFormat, t, tn } from '../lib/i18n.svelte';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { call, inTauri, openLink, type FileInfo, type Message } from '../lib/api';
   import { parts, plain, scan, suggest, typing, type Mentionable } from '../lib/mentions';
@@ -86,8 +88,8 @@
   };
 
   let picker = $state<HTMLInputElement>();
-  /** Archivo elegido, a la espera de enviarse. */
-  let staged = $state<files.Staged[]>([]);
+  /** Archivos elegidos, a la espera de enviarse. */
+  let staged = $state.raw<files.Staged[]>([]);
   /** Cuántos archivos se pueden preparar a la vez. */
   const MAX_STAGED = 10;
   let staging = $state(false);
@@ -191,6 +193,8 @@
   // Al volver a la conversación se retoma por donde iba.
   $effect(() => {
     if (app.tab === 'chat' && pinned) void tick().then(toBottom);
+    // Oculto no se puede medir lo que ocupa el texto.
+    if (app.tab === 'chat' && !silenced) void tick().then(resize);
   });
 
   let extras = $state<'attach' | 'artifacts' | null>(null);
@@ -368,9 +372,10 @@
     const rest = draft.slice(input.selectionStart);
     mentioning = null;
     await setDraft(`${draft.slice(0, m.start)}@${handle} ${rest.replace(/^ /, '')}`);
-    const caret = m.start + handle.length + 2;
+    const end = m.start + handle.length + 2;
     input.focus();
-    input.setSelectionRange(caret, caret);
+    input.setSelectionRange(end, end);
+    trackCaret();
   }
 
   /** Puedo quitar ese mensaje de otro: modero el servidor y no es del dueño. */
@@ -396,24 +401,113 @@
     });
   });
 
-  // Al cambiar de chat: ir al final y enfocar el cuadro de texto.
+  // ── Borrador ────────────────────────────────────────────────────────
+  // Cada conversación guarda lo suyo (ver `drafts.svelte.ts`): aquí se lleva
+  // y se trae al cambiar de una a otra.
+
+  const place = $derived(thread && !root ? null : app.place(root?.id ?? null));
+  const key = $derived(place && placeKey(place));
+  /** Dónde es lo que hay ahora en el cuadro. */
+  let here: Place | null = null;
+  let hereKey: string | null = null;
+  let caret = 0;
+  /** El mensaje al que se respondía, mientras se recupera. */
+  let lostReply: string | null = null;
+  /** Lo que había en el cuadro antes de ponerse a editar un mensaje. */
+  let aside: { text: string; caret: number; reply: Message | null } | null = null;
+
+  function trackCaret() {
+    if (!input || editing) return;
+    caret = input.selectionStart ?? caret;
+    if (here) drafts.move(here, caret);
+  }
+
+  /** Busca un mensaje citado: pudo quedar lejos, o ya no existir. */
+  async function findReply(id: string) {
+    const at = hereKey;
+    if (!here) return;
+    const found = await call<Message | null>('message', { chat: here.chat, id }).catch(() => undefined);
+    // Sin respuesta no se sabe: se deja como estaba.
+    if (hereKey !== at || found === undefined) return;
+    if (lostReply === id) {
+      lostReply = null;
+      if (editing && aside) aside.reply ??= found;
+      else replyingTo ??= found;
+      keep();
+    } else if (!found && replyingTo?.id === id) replyingTo = null;
+  }
+
+  function keep() {
+    if (!here || editing) return;
+    const reply = replyingTo;
+    drafts.put(here, { text: draft, replyTo: reply?.id ?? lostReply, reply, files: staged }, caret);
+  }
+
+  /** Devuelve al cuadro lo que había antes de editar. */
+  function putBack() {
+    const was = aside;
+    aside = null;
+    editing = null;
+    replyingTo = was?.reply ?? null;
+    caret = was?.caret ?? 0;
+    return setDraft(was?.text ?? '', caret);
+  }
+
+  function stopUpload() {
+    if (!upload) return;
+    upload.abort.abort();
+    app.notify(t('El envío se ha parado. Los archivos que faltan siguen preparados en su conversación.'));
+  }
+
+  onDestroy(() => {
+    keep();
+    here = hereKey = null;
+    stopUpload();
+    drafts.flush();
+  });
+
+  // Al cambiar de chat: recuperar lo suyo, ir al final y enfocar el cuadro.
   $effect(() => {
-    void (thread ? app.thread?.root.id : app.chatKey);
+    void key;
+    // Sin `untrack`, empezar un envío contaría como cambiar de chat.
+    untrack(() => {
+      // Lo último tecleado puede no haberse apuntado aún.
+      keep();
+      stopUpload();
+      drafts.flush();
+      here = place;
+      hereKey = key;
+      const saved = here && drafts.get(here);
+      draft = saved?.text ?? '';
+      caret = saved?.caret ?? 0;
+      staged = saved?.files ?? [];
+      replyingTo = saved?.reply ?? null;
+      lostReply = replyingTo ? null : (saved?.replyTo ?? null);
+      if (lostReply) void findReply(lostReply);
+    });
     pinned = true;
-    draft = '';
-    replyingTo = null;
+    aside = null;
     editing = null;
     menu = null;
     picking = null;
     reacting = null;
-    staged = [];
     viewing = null;
     dragging = 0;
     searchOpen = false;
     query = '';
-    // Sin `untrack`, empezar un envío contaría como cambiar de chat.
-    untrack(() => upload?.abort.abort());
-    void tick().then(() => input?.focus());
+    void tick().then(() => {
+      resize();
+      input?.focus();
+      input?.setSelectionRange(caret, caret);
+      // Un texto largo se enseña por donde se iba.
+      if (input && caret === draft.length) input.scrollTop = input.scrollHeight;
+    });
+  });
+
+  // Va después del anterior: así nunca guarda lo de un chat en otro.
+  $effect(() => {
+    void [draft, replyingTo, staged, editing];
+    untrack(keep);
   });
 
   /** El último mensaje llegado con el chat delante: entra con suavidad. */
@@ -450,8 +544,11 @@
 
   // Si eliminan el mensaje al que respondía o que editaba, se cancela.
   $effect(() => {
+    if (thread ? app.thread?.loading : app.messagesLoading) return;
     const ids = new Set(list.map((m) => m.id));
-    if (replyingTo && !ids.has(replyingTo.id)) replyingTo = null;
+    // El citado puede ser de antes de lo cargado.
+    const reply = replyingTo?.id;
+    if (reply && !ids.has(reply)) untrack(() => void findReply(reply));
     if (editing && !ids.has(editing.id)) cancelCompose();
   });
 
@@ -475,11 +572,13 @@
     loadingOlder = false;
   }
 
-  async function setDraft(text: string) {
+  async function setDraft(text: string, at = text.length) {
     draft = text;
+    caret = at;
     await tick();
     resize();
     input?.focus();
+    input?.setSelectionRange(at, at);
   }
 
   /** Escribe `text` donde está el cursor, sin perder lo ya escrito. */
@@ -491,6 +590,7 @@
     await tick();
     resize();
     input.setSelectionRange(from + text.length, from + text.length);
+    trackCaret();
   }
 
   /** Sticker del chat que se ha tocado, para enseñar su pack. */
@@ -505,13 +605,14 @@
     const target = app.target;
     if (!target || editing) return;
     const reply = replyingTo;
+    const at = hereKey;
     replyingTo = null;
     picking = null;
     pinned = true;
     try {
       await call(cmd, { ...target, ...what, replyTo: reply?.id, thread: root?.id });
     } catch (e) {
-      replyingTo ??= reply;
+      if (hereKey === at) replyingTo ??= reply;
       app.notify(errorText(e), 'error');
     }
     input?.focus();
@@ -552,6 +653,7 @@
       return;
     }
     staging = true;
+    const at = hereKey;
     try {
       for (const file of incoming) {
         if (staged.length >= MAX_STAGED) {
@@ -563,7 +665,10 @@
           app.notify(incoming.length > 1 ? `${file.name}: ${problem}` : problem, 'error');
           continue;
         }
-        staged = [...staged, await files.stage(file)];
+        const item = await files.stage(file);
+        // Se ha cambiado de conversación mientras se preparaba.
+        if (hereKey !== at) break;
+        staged = [...staged, item];
       }
     } finally {
       staging = false;
@@ -682,6 +787,8 @@
     if (!target || queue.length === 0 || upload) return;
     const text = draft.trim();
     const reply = replyingTo;
+    const from = here;
+    const at = hereKey;
     const abort = new AbortController();
     try {
       for (const [i, item] of queue.entries()) {
@@ -695,6 +802,16 @@
           abort.signal,
           root?.id,
         );
+        if (hereKey !== at) {
+          // Llegó a salir justo al cambiar de conversación: allí ya no falta.
+          const left = from && drafts.get(from);
+          if (left) {
+            const rest = { ...left, files: left.files.filter((s) => s !== item) };
+            if (i === 0) Object.assign(rest, { text: '', replyTo: null, reply: null });
+            drafts.put(from, rest, 0);
+          }
+          break;
+        }
         pinned = true;
         staged = staged.filter((s) => s !== item);
         if (i === 0) {
@@ -715,10 +832,14 @@
     if (!text) return;
     const edit = editing;
     const reply = replyingTo;
+    const from = here;
+    const at = hereKey;
     // Se vacía antes de enviar para no borrar lo que se escriba mientras tanto.
-    editing = null;
-    replyingTo = null;
-    await setDraft('');
+    if (edit) void putBack();
+    else {
+      replyingTo = null;
+      void setDraft('');
+    }
     try {
       const mentions = scan(text, people, pingsAll);
       if (edit) {
@@ -728,10 +849,24 @@
         await app.send(text, reply?.id, mentions, root?.id);
       }
     } catch (e) {
-      if (!draft) {
-        editing = edit;
-        replyingTo = reply;
-        await setDraft(text);
+      if (edit) {
+        if (hereKey === at && !editing) beginEdit(edit, text);
+      } else if (hereKey === at && !editing) {
+        replyingTo ??= reply;
+        // Si ya se estaba escribiendo otra cosa, va detrás.
+        await setDraft(draft ? `${text}\n${draft}` : text);
+      } else if (hereKey === at && aside) {
+        aside.text = aside.text ? `${text}\n${aside.text}` : text;
+        aside.reply ??= reply;
+      } else if (from) {
+        const now = drafts.get(from);
+        const back = now?.text ? `${text}\n${now.text}` : text;
+        const quoted = now?.replyTo ? now : { replyTo: reply?.id ?? null, reply };
+        drafts.put(
+          from,
+          { text: back, replyTo: quoted.replyTo, reply: quoted.reply, files: now?.files ?? [] },
+          back.length,
+        );
       }
       app.notify(errorText(e), 'error');
     }
@@ -781,22 +916,28 @@
   // ── Acciones sobre un mensaje ───────────────────────────────────────
 
   function startReply(msg: Message) {
-    if (editing) void setDraft('');
-    editing = null;
+    if (editing) void putBack();
+    lostReply = null;
     replyingTo = msg;
     input?.focus();
   }
 
   function startEdit(msg: Message) {
+    beginEdit(msg, plain(msg, people));
+  }
+
+  function beginEdit(msg: Message, text: string) {
+    // Lo que se estaba escribiendo espera a que se termine de editar.
+    if (!editing) aside = { text: draft, caret, reply: replyingTo };
     replyingTo = null;
     editing = msg;
-    void setDraft(plain(msg, people));
+    void setDraft(text);
   }
 
   function cancelCompose() {
-    if (editing) void setDraft('');
-    editing = null;
+    if (editing) return void putBack();
     replyingTo = null;
+    lostReply = null;
     input?.focus();
   }
 
@@ -938,10 +1079,10 @@
     </div>
     {/if}
   {:else}
-  <header>
+  <header use:fit={4} class:finding={searchOpen && app.tab === 'chat'}>
     {#if app.view.kind === 'dm' && app.contact}
       <Avatar id={app.contact.id} name={app.contact.name} size={28} status={app.contact.status} />
-      <h1>{app.contact.name}</h1>
+      <h1 style:--chars={app.contact.name.length}>{app.contact.name}</h1>
       <span class="hint">
         {statusLabel(app.contact.status)}{app.contact.activity
           ? ` · ${playingLabel(app.contact.activity)}`
@@ -951,14 +1092,14 @@
       </span>
     {:else if app.isNotes}
       <span class="hash"><Icon name="notes" size={20} /></span>
-      <h1>{title}</h1>
+      <h1 style:--chars={title.length}>{title}</h1>
       <span class="hint">{t('Solo las ves tú')}</span>
     {:else}
       <span class="hash"><Icon name="hash" size={20} /></span>
-      <h1>{title}</h1>
+      <h1 style:--chars={title.length} {title}>{title}</h1>
     {/if}
     {#if tabs.length > 0 || app.hasMedia}
-      <div class="tabs" class:many={tabs.length > 2} role="tablist" aria-label={t('Vistas de este chat')}>
+      <div class="tabs" role="tablist" aria-label={t('Vistas de este chat')}>
         <button
           role="tab"
           aria-selected={app.tab === 'chat'}
@@ -1331,26 +1472,29 @@
             </div>
             {#if !thread}
               {@const inside = msg.thread}
+              {@const unsent =
+                app.thread?.root.id !== msg.id &&
+                !!app.chatId &&
+                drafts.pendingThread(app.chatId, msg.id)}
+              {@const label = inside
+                ? inside.unread
+                  ? tn(
+                      inside.count,
+                      'Conversación: {n} mensaje, con novedades',
+                      'Conversación: {n} mensajes, con novedades',
+                    )
+                  : tn(inside.count, 'Conversación: {n} mensaje', 'Conversación: {n} mensajes')
+                : t('Iniciar conversación')}
               <button
                 class="thread-btn"
-                class:has={!!inside}
+                class:has={!!inside || unsent}
                 class:unread={!!inside?.unread}
                 class:open={app.thread?.root.id === msg.id}
                 onclick={() => openThread(msg)}
-                title={inside
-                  ? tn(inside.count, 'Conversación: {n} mensaje', 'Conversación: {n} mensajes')
-                  : t('Iniciar conversación')}
-                aria-label={inside
-                  ? inside.unread
-                    ? tn(
-                        inside.count,
-                        'Conversación: {n} mensaje, con novedades',
-                        'Conversación: {n} mensajes, con novedades',
-                      )
-                    : tn(inside.count, 'Conversación: {n} mensaje', 'Conversación: {n} mensajes')
-                  : t('Iniciar conversación')}
+                title={unsent ? `${label}. ${t('Borrador')}` : label}
+                aria-label={unsent ? `${label}. ${t('Borrador')}` : label}
               >
-                <Icon name="thread" size={16} />
+                <Icon name={unsent ? 'pencil' : 'thread'} size={16} />
                 {#if inside}<span class="count">{inside.count > 99 ? '99+' : inside.count}</span>{/if}
               </button>
             {/if}
@@ -1488,6 +1632,11 @@
             {/if}
           </div>
         {/each}
+        {#if !upload}
+          <p class="staged-note">
+            {t('Si recargas o cierras la página, tendrás que volver a elegir los archivos.')}
+          </p>
+        {/if}
       </div>
     {/if}
     <form
@@ -1515,13 +1664,22 @@
         oninput={() => {
           resize();
           trackMention();
+          trackCaret();
+          keep();
         }}
         onkeydown={onKey}
         onkeyup={(e) => {
+          trackCaret();
           if (!['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) trackMention();
         }}
-        onclick={trackMention}
-        onblur={() => (mentioning = null)}
+        onclick={() => {
+          trackMention();
+          trackCaret();
+        }}
+        onblur={() => {
+          mentioning = null;
+          trackCaret();
+        }}
         role="combobox"
         aria-expanded={mentionOptions.length > 0}
         aria-controls="mention-list"
@@ -1748,19 +1906,42 @@
     border-color: var(--line);
     color: var(--n-8);
   }
-  /* A media pantalla no caben todas con su nombre: lo conserva la abierta, y
-     las demás lo dicen al pasar el ratón y a los lectores de pantalla. */
-  @media (max-width: 1439px) {
-    .tabs.many button[aria-selected='false'] .tab-name {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
+  /* Si no cabe todo (`fit` lo mide), ceden antes las pestañas que el nombre del
+     canal. Primero, solo la abierta conserva el suyo; las demás lo dicen al
+     pasar el ratón y a los lectores de pantalla. Al final, tampoco ella. */
+  header:global([data-tight='1']) button[aria-selected='false'] .tab-name,
+  header:global([data-tight='2']) button[aria-selected='false'] .tab-name,
+  header:global([data-tight='3']) .tab-name,
+  header:global([data-tight='4']) .tab-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
-  h1,
+  h1 {
+    flex: none;
+  }
+  /* Ya con las pestañas compactas, un nombre largo se corta, pero siempre
+     quedan unas diez letras a la vista. */
+  header:global([data-tight='2']) h1,
+  header:global([data-tight='3']) h1,
+  header:global([data-tight='4']) h1 {
+    flex: 0 1 auto;
+    min-width: min(96px, calc(var(--chars, 12) * 1ch));
+  }
+  header:global([data-tight='3']) .tabs button,
+  header:global([data-tight='4']) .tabs button {
+    padding: 0 var(--s-2);
+  }
+  header:global([data-tight='3']) .find {
+    width: 200px;
+  }
+  /* Ni así: mientras se busca, las pestañas se apartan. Vuelven al cerrar. */
+  header.finding:global([data-tight='4']) .tabs {
+    display: none;
+  }
   header > .hint {
     flex: 0 1 auto;
     min-width: 0;
@@ -2632,6 +2813,15 @@
   .staged-sub {
     font-size: var(--t-xs);
     color: var(--n-6);
+  }
+  .staged-note {
+    margin: 0;
+    padding: var(--s-1) var(--s-3) var(--s-2);
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
+    border-block: 0;
+    color: var(--n-6);
+    font-size: var(--t-xs);
   }
   .track {
     display: block;

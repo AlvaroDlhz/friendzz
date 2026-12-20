@@ -206,7 +206,7 @@
     }
   });
   const stepsLeft = $derived(
-    app.contacts.length === 0 || app.servers.length === 0 || !(app.me?.avatar || app.me?.handleSet),
+    app.contacts.length === 0 || !app.hasServers || !(app.me?.avatar || app.me?.handleSet),
   );
   function hideSteps() {
     stepsHidden = true;
@@ -283,7 +283,7 @@
   <div class="topbar"><Icon name="home" size={20} /> {t('Inicio')}</div>
 {/snippet}
 
-{#if app.contacts.length === 0 && app.servers.length === 0 && recent.length === 0}
+{#if app.contacts.length === 0 && !app.hasServers && recent.length === 0}
   <main class="home">
     {@render topbar()}
     <div class="scroll">

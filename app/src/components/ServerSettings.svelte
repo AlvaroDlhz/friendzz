@@ -9,6 +9,7 @@
   import { fold } from '../lib/emoji';
   import { DEFAULT_FILE_LIMIT, FILE_LIMITS, formatSize } from '../lib/files.svelte';
   import { copy } from '../lib/format';
+  import { READY } from '../lib/ready';
   import { app, message as errorText, type ServerSection } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -1044,6 +1045,18 @@
             {/each}
           </div>
         </div>
+
+        {#if READY.hideServers}
+          <div class="leave">
+            <div class="leave-text">
+              <strong>{t('Quitar de mi lista')}</strong>
+              <span>{t('Deja de verse y de avisarte, solo en este navegador. No sales de él ni se borra nada.')}</span>
+            </div>
+            <button class="btn quiet" onclick={() => app.askHide(server, 'serverSettings')}>
+              <Icon name="eyeOff" size={16} /> {t('Quitar')}
+            </button>
+          </div>
+        {/if}
 
         <div class="leave">
           <div class="leave-text">

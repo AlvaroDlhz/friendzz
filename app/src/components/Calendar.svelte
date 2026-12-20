@@ -183,6 +183,14 @@
       (!reserved || chosenIds.length > 0),
   );
 
+  /** Todo lo del formulario, para saber si ha cambiado desde que se abrió. */
+  const form = () =>
+    JSON.stringify([title, note, date, allDay, from, until, color, reserved, chosenIds]);
+  let opening = $state('');
+  const unsaved = $derived(
+    editing === 'new' ? (title + note).trim() !== '' : !!editing && form() !== opening,
+  );
+
   const two = (n: number) => String(n).padStart(2, '0');
   const dateText = (day: Day) => `${day.y}-${two(day.m + 1)}-${two(day.d)}`;
   const timeText = (ts: number) => {
@@ -222,6 +230,7 @@
     reserved = event.private;
     chosen = Object.fromEntries(event.audience.map((p) => [p.id, true]));
     error = '';
+    opening = form();
     editing = event;
   }
 
@@ -414,6 +423,7 @@
 {#if editing}
   <Modal
     title={editing === 'new' ? t('Nuevo evento') : t('Cambiar evento')}
+    {unsaved}
     onclose={() => (editing = null)}
   >
     <form onsubmit={submit}>

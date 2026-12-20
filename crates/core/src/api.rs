@@ -10,7 +10,7 @@ use crate::{
     error::{Error, Result},
     event::{Mention, unhex},
     node::{Attachment, Node},
-    views::ChannelKind,
+    views::{ChannelKind, DraftView},
 };
 
 /// Respuesta HTTP con un adjunto o un tramo suyo.
@@ -83,6 +83,8 @@ struct Args {
     reply_to: Option<String>,
     /// Mensaje en cuya conversación se escribe.
     thread: Option<String>,
+    /// Dónde estaba el cursor en un borrador.
+    caret: Option<u32>,
     /// Imagen en base64; ausente para quitarla.
     data: Option<String>,
     status: Option<String>,
@@ -236,6 +238,11 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             &need(a.server)?,
             a.on.ok_or(Error::Invalid("falta un argumento"))?,
         )?),
+        "setServerHidden" => json!(node.set_server_hidden(
+            &need(a.server)?,
+            a.on.ok_or(Error::Invalid("falta un argumento"))?,
+        )?),
+        "hiddenServers" => json!(node.hidden_servers()?),
         "friendCode" => json!(node.friend_code().await),
         "addContact" => json!(node.add_contact(&need(a.code)?)?),
         "contacts" => json!(node.contacts()?),
@@ -303,6 +310,16 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             a.thread.as_deref(),
             &mentions(&a.mentions)?,
         )?),
+        "drafts" => json!(node.drafts()?),
+        "setDraft" => json!(node.set_draft(&DraftView {
+            chat: a.chat,
+            channel: a.channel,
+            thread: a.thread,
+            kind: a.kind,
+            text: need(a.text)?,
+            caret: a.caret.unwrap_or(0),
+            reply_to: a.reply_to,
+        })?),
         "message" => json!(node.message(&need(a.chat)?, &need(a.id)?)?),
         "thread" => json!(node.thread(&need(a.chat)?, &need(a.id)?)?),
         "markThreadRead" => json!(node.mark_thread_read(&need(a.chat)?, &need(a.id)?)?),

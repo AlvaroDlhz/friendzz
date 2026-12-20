@@ -24,7 +24,9 @@
 
   // Alojando algún servidor, cerrar la ventana no apaga la app: se queda
   // en la bandeja del sistema, con su menú en mi idioma.
-  const hosting = $derived(app.servers.some((s) => s.host?.mine));
+  const hosting = $derived(
+    app.servers.some((s) => s.host?.mine) || app.hiddenServers.some((s) => s.hostedHere),
+  );
   $effect(() => {
     if (!inTauri) return;
     void invoke('keep_running', {
@@ -110,7 +112,32 @@
 </div>
 
 {#if app.toast}
-  <div class="toast" class:bad={app.toast.kind === 'error'} role="status">{app.toast.text}</div>
+  {@const toast = app.toast}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div
+    class="toast"
+    class:bad={toast.kind === 'error'}
+    class:acts={toast.action}
+    role="status"
+    onmouseenter={() => app.holdToast(true)}
+    onmouseleave={() => app.holdToast(false)}
+    onfocusin={() => app.holdToast(true)}
+    onfocusout={() => app.holdToast(false)}
+  >
+    <span>{toast.text}</span>
+    {#if toast.action}
+      <button
+        onclick={() => {
+          // Antes de cerrarlo: al cerrarse, su acción ya no está.
+          const run = toast.action?.run;
+          app.toast = null;
+          run?.();
+        }}
+      >
+        {toast.action.label}
+      </button>
+    {/if}
+  </div>
 {/if}
 
 <style>
@@ -186,6 +213,33 @@
       opacity: 0;
       transform: translate(-50%, 8px);
     }
+  }
+  .toast.acts {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    padding: var(--s-2) var(--s-2) var(--s-2) var(--s-4);
+  }
+  .toast span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .toast button {
+    flex: none;
+    height: var(--control);
+    padding: 0 var(--s-3);
+    border: 1px solid currentColor;
+    border-radius: var(--r-sm);
+    font-weight: var(--w-strong);
+  }
+  .toast button:hover {
+    background: var(--on-primary);
+    border-color: var(--on-primary);
+    color: var(--primary);
+  }
+  .toast button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
   }
   .toast.bad {
     background: var(--danger);

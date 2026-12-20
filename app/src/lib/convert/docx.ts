@@ -1,12 +1,12 @@
 // El texto de un Word: párrafos, listas y tablas, sin su aspecto.
 import { t } from '../i18n.svelte';
 import { ConvertError } from './formats';
-import { unzip } from './zip';
+import { Zip } from './zip';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
 export async function docxText(file: Blob): Promise<string> {
-  const xml = new TextDecoder().decode(await unzip(file, 'word/document.xml'));
+  const xml = new TextDecoder().decode(await (await Zip.open(file)).read('word/document.xml'));
   // Word nunca lo escribe, y sirve para hacer crecer un texto sin fin.
   if (/<!DOCTYPE/i.test(xml)) throw new ConvertError(t('El archivo está dañado o incompleto.'));
   const doc = new DOMParser().parseFromString(xml, 'application/xml');

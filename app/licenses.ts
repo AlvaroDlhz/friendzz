@@ -36,16 +36,23 @@ const PACKAGES = [
 const PDFJS = [
   ['Adobe CMap', 'BSD-3-Clause', 'cmaps/LICENSE'],
   ['Foxit fonts (PDFium)', 'BSD-3-Clause', 'standard_fonts/LICENSE_FOXIT'],
-  ['Liberation Fonts', 'GPL-2.0 + exception', 'standard_fonts/LICENSE_LIBERATION'],
+  ['Liberation Fonts (pdf.js)', 'GPL-2.0 + exception', 'standard_fonts/LICENSE_LIBERATION'],
   ['Compact ICC Profiles', 'CC0-1.0', 'iccs/LICENSE'],
   ['JBIG2 (PDFium)', 'BSD-3-Clause, Apache-2.0', 'wasm/LICENSE_JBIG2', 'wasm/LICENSE_PDFJS_JBIG2'],
   ['OpenJPEG', 'BSD-2-Clause', 'wasm/LICENSE_OPENJPEG', 'wasm/LICENSE_PDFJS_OPENJPEG'],
   ['qcms', 'MIT', 'wasm/LICENSE_QCMS', 'wasm/LICENSE_PDFJS_QCMS'],
 ];
 
+/** Lo que está copiado en el repositorio, con su texto en `licenses/`. */
+const OWN = [
+  ['Lucide', '', 'ISC, MIT', 'lucide.txt'],
+  // Las letras de `public/fonts/`, con las que el conversor escribe los PDF.
+  ['Liberation Fonts', '2.1.5', 'OFL-1.1', 'liberation.txt', 'https://github.com/liberationfonts/liberation-fonts'],
+];
+
 /** Dónde está el original, para lo que pide ofrecerlo (GPL). */
 const SOURCES: Record<string, string> = {
-  'Liberation Fonts': 'https://github.com/liberationfonts/liberation-1.7-fonts',
+  'Liberation Fonts (pdf.js)': 'https://github.com/liberationfonts/liberation-1.7-fonts',
 };
 
 const here = import.meta.dirname;
@@ -87,13 +94,17 @@ function collect() {
     const text = files.map((f) => readFileSync(join(pdfjs, f), 'utf8').trim()).join('\n\n\n');
     list.push({ name, version: '', license, text, url: SOURCES[name] });
   }
-  const lucide = readFileSync(join(here, 'licenses/lucide.txt'), 'utf8').trim();
-  list.push({ name: 'Lucide', version: '', license: 'ISC, MIT', text: lucide });
+  for (const [name, version, license, file, url] of OWN) {
+    list.push({ name, version, license, text: readFileSync(join(here, 'licenses', file), 'utf8').trim(), url });
+  }
   list.sort((a, b) => a.name.replace('@', '').localeCompare(b.name.replace('@', ''), 'en'));
   return JSON.stringify(list);
 }
 
-/** Sirve `licenses.json` y comprueba que no falte la de nada publicado. */
+/** Las del núcleo en Rust, que Vite no ve: las prepara quien lo compila. */
+const core = () => readFileSync(join(here, 'licenses/nucleo.json'), 'utf8');
+
+/** Sirve `licenses.json` y `licenses-core.json`, y comprueba que no falte la de nada publicado. */
 export function licenses(): Plugin {
   return {
     name: 'friendzz-licenses',
@@ -101,6 +112,10 @@ export function licenses(): Plugin {
       server.middlewares.use('/licenses.json', (_req, res) => {
         res.setHeader('Content-Type', 'application/json');
         res.end(collect());
+      });
+      server.middlewares.use('/licenses-core.json', (_req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(core());
       });
     },
     generateBundle(_options, bundle) {
@@ -114,6 +129,8 @@ export function licenses(): Plugin {
         }
       }
       this.emitFile({ type: 'asset', fileName: 'licenses.json', source: collect() });
+      this.emitFile({ type: 'asset', fileName: 'licenses-core.json', source: core() });
     },
   };
 }
+

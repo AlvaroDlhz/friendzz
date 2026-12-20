@@ -3,15 +3,14 @@
   // validar» hasta que la mayoría los da por buenos, o los marca como
   // falsos. De cada artículo cuelga una conversación, y arriba hay un
   // buscador que mira títulos y textos.
-  import { openLink, type WikiArticle, type WikiKind } from '../lib/api';
+  import { call, openLink, type WikiArticle, type WikiKind } from '../lib/api';
   import { copy, formatDay } from '../lib/format';
   import { t, tn } from '../lib/i18n.svelte';
+  import { drafts, type Place } from '../lib/drafts.svelte';
   import { READY } from '../lib/ready';
   import {
     fileName,
-    loadDraft,
     readSkill,
-    saveDraft,
     size,
     summary,
     template,
@@ -154,37 +153,118 @@
       (editKind === 'skill' ? written.name !== '' && !longName : title.trim() !== ''),
   );
 
-  // ── Borradores de skills ──────────────────────────────────────────────
+  // ── Borradores ──────────────────────────────────────────────
   /** El canal donde se empezó: es donde se guarda el borrador. */
-  let draftChat = '';
+  let draftPlace: Place | null = null;
   let restored = $state(false);
-  /** Una skill nueva que se quedó a medias en este canal. */
-  let pending = $state(false);
-  $effect(() => {
-    pending = !editing && !!app.chatKey && loadDraft(app.chatKey, 'new') !== null;
-  });
-  const draftId = () => (editing === 'new' || !editing ? 'new' : editing.id);
+  /** Cambia cuando el texto no viene de teclear: el editor empieza de nuevo. */
+  let version = $state(0);
+  /** De cuándo es el texto publicado del que se partió. */
+  let basis = $state<number | null>(null);
+  /** El título con el que se empezó un artículo nuevo. */
+  let firstTitle = '';
 
-  function writeSkill(text: string) {
-    body = text;
-    saveDraft(draftChat, draftId(), text);
+  interface Unsent {
+    title?: string;
+    body: string;
+    basis?: number | null;
   }
 
-  function startSkill(target: WikiArticle | 'new') {
-    draftChat = app.chatKey ?? '';
-    const draft = loadDraft(draftChat, target === 'new' ? 'new' : target.id);
-    body = draft ?? (target === 'new' ? template() : target.body);
+  function placeOf(target: WikiArticle | 'new', kind: WikiKind): Place | null {
+    const place = app.place(target === 'new' ? null : target.id);
+    return place && { ...place, kind };
+  }
+
+  function unsent(target: WikiArticle | 'new', kind: WikiKind): Unsent | null {
+    const place = placeOf(target, kind);
+    const text = place && drafts.get(place)?.text;
+    if (!text) return null;
+    try {
+      return JSON.parse(text) as Unsent;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Lo nuevo que se quedó a medias en este canal. */
+  const pending = $derived(
+    editing
+      ? []
+      : (['article', 'skill'] as const).filter(
+          (kind) => (kind === 'article' || READY.skills) && unsent('new', kind),
+        ),
+  );
+  /** Cambios a medias del artículo que se está leyendo. */
+  const changing = $derived(!editing && !!article?.mine && !!unsent(article, article.kind));
+
+  /** Lo publicado ha cambiado desde que se empezó a escribir. */
+  const clash = $derived.by(() => {
+    if (busy || !editing || editing === 'new' || basis === null) return null;
+    const { id } = editing;
+    const now = app.wiki.find((w) => w.id === id);
+    return now && now.edited > basis ? now : null;
+  });
+
+  /** Guarda lo escrito, o nada si está como al empezar. */
+  function keep() {
+    if (!draftPlace || !editing) return;
+    const same =
+      editing === 'new'
+        ? editKind === 'skill'
+          ? body === template()
+          : body.trim() === '' && (title.trim() === '' || title === firstTitle)
+        : body === editing.body && (editKind === 'skill' || title === editing.title);
+    drafts.putText(draftPlace, same ? '' : JSON.stringify({ title, body, basis }));
+  }
+
+  function write(text: string) {
+    body = text;
+    keep();
+  }
+
+  function begin(target: WikiArticle | 'new', kind: WikiKind, withTitle = '') {
+    draftPlace = placeOf(target, kind);
+    const draft = unsent(target, kind);
+    firstTitle = withTitle;
+    title = draft?.title ?? (target === 'new' ? withTitle : target.title);
+    body = draft?.body ?? (target !== 'new' ? target.body : kind === 'skill' ? template() : '');
+    basis = target === 'new' ? null : (draft?.basis ?? target.edited);
     restored = draft !== null;
     error = '';
-    editKind = 'skill';
+    editKind = kind;
     editing = target;
+    version++;
   }
 
-  /** Tira el borrador recuperado y vuelve a lo publicado, o a la plantilla. */
+  /** Tira el borrador y vuelve a lo publicado, o a empezar. */
   function startOver() {
-    saveDraft(draftChat, draftId(), null);
-    body = editing === 'new' || !editing ? template() : editing.body;
-    restored = false;
+    if (!editing) return;
+    const target = editing;
+    if (draftPlace) drafts.putText(draftPlace, '');
+    begin(target, editKind, firstTitle);
+  }
+
+  /** Se sigue con lo propio: al guardar, sustituirá a lo publicado ahora. */
+  function keepMine() {
+    if (!clash) return;
+    basis = clash.edited;
+    keep();
+  }
+
+  async function takeTheirs() {
+    const chat = app.chatId;
+    const id = clash?.id;
+    if (!id || !chat || busy) return;
+    busy = true;
+    try {
+      const now = await call<WikiArticle>('wikiArticle', { chat, id });
+      if (draftPlace) drafts.putText(draftPlace, '');
+      begin(now, now.kind);
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      busy = false;
+    }
   }
 
   const excerptOf = (item: WikiArticle) =>
@@ -221,24 +301,15 @@
   }
 
   function startNew(withTitle = '') {
-    editKind = 'article';
-    title = withTitle;
-    body = '';
-    error = '';
-    editing = 'new';
+    begin('new', 'article', withTitle);
   }
 
   function startEdit(target: WikiArticle) {
-    if (target.kind === 'skill') return startSkill(target);
-    editKind = 'article';
-    title = target.title;
-    body = target.body;
-    error = '';
-    editing = target;
+    begin(target, target.kind);
   }
 
   async function save() {
-    if (!ready || busy || !editing) return;
+    if (!ready || busy || !editing || clash) return;
     busy = true;
     error = '';
     try {
@@ -247,7 +318,7 @@
       const text = isSkill ? body : body.trim();
       if (editing === 'new') await app.addWikiArticle(name, text, editKind);
       else await app.editWikiArticle(editing.id, name, text);
-      if (isSkill) saveDraft(draftChat, draftId(), null);
+      if (draftPlace) drafts.putText(draftPlace, '');
       editing = null;
     } catch (err) {
       error = errorText(err);
@@ -479,11 +550,11 @@
           type="button"
           class="back"
           onclick={() => (editing = null)}
-          title={editKind === 'skill' ? t('Salir. El borrador se queda guardado en esta pestaña') : t('Cancelar')}
-          aria-label={editKind === 'skill' ? t('Salir') : t('Cancelar')}
+          title={t('Salir. El borrador se queda guardado')}
+          aria-label={t('Salir')}
         >
           <Icon name="chevronLeft" size={16} />
-          <span class="back-text">{editKind === 'skill' ? t('Salir') : t('Cancelar')}</span>
+          <span class="back-text">{t('Salir')}</span>
         </button>
       {/snippet}
       {#snippet end()}
@@ -496,7 +567,7 @@
         <button
           class="btn primary publish"
           type="button"
-          disabled={!ready || busy}
+          disabled={!ready || busy || !!clash}
           onclick={save}
           title={label}
           aria-label={label}
@@ -507,7 +578,22 @@
         </button>
       {/snippet}
       {#snippet notice()}
-        {#if editKind === 'skill' && restored}
+        {#if clash}
+          <p class="strip notice" role="alert">
+            <Icon name="alert" size={16} />
+            <span>
+              {editKind === 'skill'
+                ? t('Esta skill ha cambiado mientras escribías. Elige con qué seguir antes de guardar.')
+                : t('Este artículo ha cambiado mientras escribías. Elige con qué seguir antes de guardar.')}
+              <span class="choices">
+                <button type="button" class="over" onclick={keepMine}>{t('Seguir con lo mío')}</button>
+                <button type="button" class="over" onclick={takeTheirs}>
+                  {t('Descartar lo mío y usar lo publicado')}
+                </button>
+              </span>
+            </span>
+          </p>
+        {:else if restored}
           <p class="strip notice">
             <Icon name="notes" size={16} />
             {t('Has vuelto a tu borrador.')}
@@ -542,8 +628,8 @@
         {/if}
       {/snippet}
       {#if editKind === 'skill'}
-        {#key restored}
-          <SkillEditor value={body} onchange={writeSkill} limit={MAX_BODY} {start} {end} {notice}>
+        {#key version}
+          <SkillEditor value={body} onchange={write} limit={MAX_BODY} {start} {end} {notice}>
             {#snippet preview()}
               <h1 class="skill-name" class:none={!written.name}>{written.name || t('Sin nombre')}</h1>
               {#if written.description}<p class="skill-about">{written.description}</p>{/if}
@@ -552,12 +638,13 @@
           </SkillEditor>
         {/key}
       {:else}
+      {#key version}
       <WikiEditor
         {start}
         {end}
         {notice}
         value={body}
-        onchange={(text) => (body = text)}
+        onchange={write}
         titles={app.wiki.filter((w) => w !== editing).map((w) => w.title)}
         limit={MAX_BODY}
       >
@@ -569,6 +656,7 @@
             placeholder={t('Título del artículo')}
             spellcheck={spell.on}
             bind:value={title}
+            oninput={keep}
             onkeydown={titleKeys}
             maxlength={MAX_TITLE}
             autocomplete="off"
@@ -576,6 +664,7 @@
           />
         {/snippet}
       </WikiEditor>
+      {/key}
       {/if}
     </div>
   {:else}
@@ -620,6 +709,13 @@
           </button>
         {/if}
       </div>
+      {#if changing && !silenced}
+        <div class="resume">
+          <Icon name="pencil" size={16} />
+          <p>{t('Dejaste cambios a medias.')}</p>
+          <button class="btn quiet" onclick={() => startEdit(article)}>{t('Seguir escribiendo')}</button>
+        </div>
+      {/if}
 
       <article>
         <h1>{article.title}</h1>
@@ -768,17 +864,21 @@
           options={NEW}
           anchor={adding}
           end
-          onpick={(option) => (option.id === 'skill' ? startSkill('new') : startNew())}
+          onpick={(option) => (option.id === 'skill' ? begin('new', 'skill') : startNew())}
           onclose={() => (adding = null)}
         />
       {/if}
 
-      {#if pending && !silenced && READY.skills}
-        <div class="resume">
-          <Icon name="code" size={16} />
-          <p>{t('Dejaste una skill a medias.')}</p>
-          <button class="btn quiet" onclick={() => startSkill('new')}>{t('Seguir escribiendo')}</button>
-        </div>
+      {#if !silenced}
+        {#each pending as kind (kind)}
+          <div class="resume">
+            <Icon name={kind === 'skill' ? 'code' : 'wiki'} size={16} />
+            <p>
+              {kind === 'skill' ? t('Dejaste una skill a medias.') : t('Dejaste un artículo a medias.')}
+            </p>
+            <button class="btn quiet" onclick={() => begin('new', kind)}>{t('Seguir escribiendo')}</button>
+          </div>
+        {/each}
       {/if}
 
       {#if anySkill || base.length > 0}
@@ -1367,6 +1467,15 @@
   }
   :global(:is([data-tight='4'], [data-tight='5'])) .publish .short {
     display: inline;
+  }
+  .choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-1) var(--s-4);
+    margin-top: var(--s-1);
+  }
+  .strip .choices .over {
+    margin-left: 0;
   }
   .strip .over {
     margin-left: var(--s-1);

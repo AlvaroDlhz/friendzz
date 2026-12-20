@@ -34,6 +34,12 @@
 
   const people = $derived([...app.members].sort((a, b) => compare(a.name, b.name)));
   const ready = $derived(title.trim() !== '' && member !== '');
+  const unsaved = $derived(
+    editing === 'new'
+      ? (title + note).trim() !== ''
+      : !!editing &&
+          (title !== editing.title || note !== editing.note || member !== editing.assignee),
+  );
 
   function startNew() {
     title = '';
@@ -214,6 +220,7 @@
 {#if editing}
   <Modal
     title={editing === 'new' ? t('Nueva tarea') : t('Cambiar tarea')}
+    {unsaved}
     onclose={() => (editing = null)}
   >
     <form onsubmit={submit}>

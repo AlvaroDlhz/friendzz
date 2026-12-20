@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t, tError } from '../lib/i18n.svelte';
   import { playingLabel, statusLabel } from '../lib/format';
+  import { drafts } from '../lib/drafts.svelte';
   import { app } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -32,6 +33,12 @@
 
   const act = (action: Promise<void>) => action.catch((e) => app.notify(errorText(e), 'error'));
 </script>
+
+{#snippet unsent(chat: string)}
+  {#if !(app.view.kind === 'dm' && app.view.chat === chat) && drafts.pending(chat)}
+    <span class="unsent">{t('Borrador')}</span>
+  {/if}
+{/snippet}
 
 <aside class="sidebar">
   {#if app.view.kind === 'server'}
@@ -137,6 +144,9 @@
             >
               <Icon name="hash" size={16} />
               <span class="name">{channel.name}</span>
+              {#if view.channel !== channel.id && drafts.pending(view.server, channel.id)}
+                <span class="unsent">{t('Borrador')}</span>
+              {/if}
               {#if unread > 0}<span class="count">{unread > 99 ? '99+' : unread}</span>{/if}
             </button>
           </li>
@@ -171,6 +181,7 @@
             <span class="name">{t('Notas privadas')}</span>
             <span class="hint phrase">{t('Solo las ves tú')}</span>
           </span>
+          {@render unsent(app.notesChat)}
         </button>
       </div>
     {/if}
@@ -202,6 +213,7 @@
                   <span class="hint phrase" title={contact.statusText}>{contact.statusText}</span>
                 {/if}
               </span>
+              {@render unsent(contact.chat)}
               {#if unread > 0}<span class="count">{unread > 99 ? '99+' : unread}</span>{/if}
             </button>
           </li>
@@ -438,6 +450,13 @@
   }
   .row.joined {
     color: var(--accent);
+  }
+  .unsent {
+    flex: none;
+    margin-left: auto;
+    color: var(--n-6);
+    font-size: var(--t-xs);
+    font-style: italic;
   }
   .people {
     flex: none;
