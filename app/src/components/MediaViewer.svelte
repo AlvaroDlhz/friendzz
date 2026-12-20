@@ -239,9 +239,10 @@
     z-index: 30;
     display: flex;
     flex-direction: column;
-    background: rgb(13 16 18 / 0.94);
+    background: var(--veil-strong);
     color: var(--n-8);
     outline: none;
+    animation: fade-in var(--enter);
   }
   /* Debajo de la barra de la ventana, que mide 32px. */
   .viewer.below {
@@ -260,7 +261,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-weight: 500;
+    font-weight: var(--w-medium);
   }
   .size {
     flex: 1;
@@ -291,11 +292,11 @@
     margin-top: -28px;
     border-radius: 50%;
     color: var(--n-8);
-    background: rgb(255 255 255 / 0.06);
-    transition: background 120ms ease-out;
+    background: var(--line);
+    transition: background var(--fast);
   }
   .nav:hover:not(:disabled) {
-    background: rgb(255 255 255 / 0.14);
+    background: var(--line-strong);
   }
   .nav:disabled {
     opacity: 0.25;
@@ -340,13 +341,13 @@
     padding: 0;
     overflow: hidden;
     border-radius: var(--r-sm);
-    background: rgb(255 255 255 / 0.08);
+    background: var(--line);
     opacity: 0.45;
     outline: 2px solid transparent;
     outline-offset: -2px;
     transition:
-      opacity 120ms ease-out,
-      outline-color 120ms ease-out;
+      opacity var(--fast),
+      outline-color var(--fast);
   }
   .thumb:hover {
     opacity: 0.8;
@@ -371,8 +372,8 @@
     height: 0;
     border-style: solid;
     border-width: 7px 0 7px 12px;
-    border-color: transparent transparent transparent #fff;
-    filter: drop-shadow(0 0 3px rgb(0 0 0 / 0.8));
+    border-color: transparent transparent transparent var(--n-8);
+    filter: drop-shadow(0 0 3px var(--n-0));
   }
   .pending {
     opacity: 0;

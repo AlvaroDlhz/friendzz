@@ -58,7 +58,7 @@
     padding-left: var(--s-2);
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 700;
+    font-weight: var(--w-strong);
     letter-spacing: 0.04em;
   }
   .title img {
@@ -86,7 +86,7 @@
   }
   button.close:hover {
     background: var(--danger);
-    color: #1d0b0c;
+    color: var(--on-danger);
   }
   button:focus-visible {
     outline-offset: -2px;

@@ -42,8 +42,8 @@
     gap: var(--s-2);
     padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3);
     background: var(--n-0);
-    border: 1px solid var(--n-4);
-    border-radius: var(--r-sm);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
   }
   code {
     flex: 1;

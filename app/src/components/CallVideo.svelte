@@ -183,7 +183,7 @@
     min-height: 180px;
     padding: var(--s-2);
     background: var(--n-0);
-    border-bottom: 1px solid var(--n-3);
+    border-bottom: 1px solid var(--line);
     container: stage / size;
   }
   .stage.expanded {
@@ -261,7 +261,7 @@
     place-items: center;
     overflow: hidden;
     border-radius: var(--r-lg);
-    background: #0d1012;
+    background: var(--panel);
     outline: 2px solid transparent;
     outline-offset: -2px;
     transition: outline-color var(--fast);
@@ -288,7 +288,7 @@
     padding: var(--s-3);
     text-align: center;
     font-size: var(--t-sm);
-    color: #c9d1d6;
+    color: var(--n-8);
   }
   .sharing {
     display: flex;
@@ -300,11 +300,11 @@
     color: var(--n-7);
   }
   .sharing :global(svg) {
-    color: var(--accent);
+    color: var(--n-6);
   }
   .sharing p {
     margin: 0;
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .sharing .btn {
     background: var(--danger-soft);
@@ -312,7 +312,7 @@
   }
   .sharing .btn:hover {
     background: var(--danger);
-    color: var(--n-0);
+    color: var(--on-danger);
   }
   /* En la tira no cabe todo: se queda el botón, que es lo que importa. */
   .strip .sharing {
@@ -335,7 +335,7 @@
   }
   .pick:hover,
   .pick:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--accent);
+    box-shadow: inset 0 0 0 2px var(--n-7);
   }
   figcaption {
     pointer-events: none;
@@ -348,10 +348,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     border-radius: var(--r-sm);
-    background: rgb(13 16 18 / 0.72);
-    color: #f2f5f6;
+    background: var(--veil);
+    color: var(--n-8);
     font-size: var(--t-xs);
-    font-weight: 500;
+    font-weight: var(--w-medium);
   }
   .strip figcaption {
     left: var(--s-2);
@@ -367,7 +367,7 @@
     display: grid;
     place-items: center;
     border-radius: var(--r-sm);
-    background: rgb(13 16 18 / 0.72);
+    background: var(--veil);
     color: var(--danger);
   }
   .strip .off {
@@ -391,8 +391,12 @@
     display: grid;
     place-items: center;
     border-radius: var(--r-sm);
-    background: rgb(13 16 18 / 0.72);
-    color: #f2f5f6;
+    background: var(--veil);
+    color: var(--n-8);
+    transition: background var(--fast);
+  }
+  .corner button:hover {
+    background: var(--n-4);
   }
   .stage:hover .corner,
   .corner:focus-within {

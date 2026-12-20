@@ -10,6 +10,7 @@
   import { app, message as errorText } from '../lib/state.svelte';
   import '../lib/wiki.css';
   import { blocks, FONTS, titleKey, type Block, type List, type Para, type Span } from '../lib/wiki';
+  import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import WikiEditor from './WikiEditor.svelte';
@@ -227,6 +228,19 @@
   </span>
 {/snippet}
 
+<!-- El estado en una tarjeta: casi todas están sin validar, así que solo
+     destaca lo que ya tiene veredicto. Si va camino de tenerlo, cuánto lleva. -->
+{#snippet state(item: WikiArticle)}
+  {@const ahead = item.up - item.down}
+  <span class="row-state {item.status}">
+    <Icon name={STATUS[item.status].icon} size={14} />
+    {STATUS[item.status].label()}
+    {#if item.status === 'unverified' && ahead > 0}
+      <span>· {t('{n} de {total}', { n: ahead, total: item.need })}</span>
+    {/if}
+  </span>
+{/snippet}
+
 {#snippet piece(item: Span)}
   {#if item.code}<code style={css(item)}>{item.text}</code>{:else if item.url !== undefined}<a
       class={look(item)}
@@ -385,7 +399,7 @@
       </WikiEditor>
     </div>
   {:else}
-  <div class="inner">
+  <div class="inner" class:wide={!article}>
     {#if article}
       <!-- Leer un artículo -->
       <div class="bar">
@@ -554,18 +568,19 @@
           {#each shown as item (item.id)}
             <li>
               <button class="row" onclick={() => open(item.id)}>
-                <span class="row-head">
-                  <span class="row-title">{item.title}</span>
-                  {@render badge(item.status)}
-                </span>
-                <span class="excerpt">{item.excerpt}</span>
-                <span class="meta">
-                  <span>
-                    {item.mine ? t('Escrito por ti') : t('De {name}', { name: item.authorName })}
-                  </span>
-                  <span>{formatDay(item.edited)}</span>
+                {@render state(item)}
+                <span class="row-title">{item.title}</span>
+                {#if item.excerpt.trim()}<span class="excerpt">{item.excerpt}</span>{/if}
+                <span class="row-foot">
+                  <Avatar id={item.author} name={item.authorName} size={20} />
+                  <span class="row-author">{item.mine ? t('Tú') : item.authorName}</span>
+                  <span class="row-day">{formatDay(item.edited)}</span>
                   {#if item.thread}
-                    <span class="row-talk" class:unread={item.thread.unread > 0}>
+                    <span
+                      class="row-talk"
+                      class:unread={item.thread.unread > 0}
+                      title={t('Conversación')}
+                    >
                       <Icon name="thread" size={14} />
                       {item.thread.count}
                     </span>
@@ -603,6 +618,7 @@
     min-width: 0;
     min-height: 0;
     overflow-y: auto;
+    animation: fade-in var(--enter);
   }
   .wiki.writing {
     display: flex;
@@ -617,6 +633,10 @@
     display: flex;
     flex-direction: column;
     gap: var(--s-3);
+  }
+  /* La lista aprovecha más ancho que la lectura. */
+  .inner.wide {
+    max-width: 1080px;
   }
   .bar {
     display: flex;
@@ -640,15 +660,15 @@
     align-items: center;
     gap: var(--s-2);
     padding: 0 var(--s-3);
-    height: 36px;
-    border: 1px solid var(--n-3);
+    height: var(--control);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
-    background: var(--n-1);
+    background: var(--panel);
     color: var(--n-6);
     transition: border-color var(--fast);
   }
   .search:focus-within {
-    border-color: var(--accent);
+    border-color: var(--line-focus);
   }
   .search input {
     flex: 1;
@@ -669,8 +689,9 @@
     display: flex;
     gap: 2px;
     padding: 3px;
-    background: var(--n-1);
-    border-radius: var(--r-sm);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
     align-self: flex-start;
   }
   .filter.wrap {
@@ -680,25 +701,28 @@
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    padding: var(--s-1) var(--s-3);
-    border-radius: calc(var(--r-sm) - 2px);
+    height: 28px;
+    padding: 0 var(--s-3);
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
     color: var(--n-6);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     transition:
       background var(--fast),
+      border-color var(--fast),
       color var(--fast);
   }
   .filter button span {
-    font-weight: 500;
+    font-size: var(--t-xs);
     font-variant-numeric: tabular-nums;
-    opacity: 0.8;
   }
   .filter button:hover {
     color: var(--n-8);
   }
   .filter button[aria-pressed='true'] {
     background: var(--n-3);
+    border-color: var(--line);
     color: var(--n-8);
   }
 
@@ -711,7 +735,7 @@
     padding: 2px var(--s-2);
     border-radius: var(--r-full);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     line-height: 18px;
     white-space: nowrap;
   }
@@ -728,59 +752,102 @@
     background: var(--danger-soft);
   }
 
-  /* Lista */
+  /* Lista: tarjetas de ancho parecido, tres por fila como mucho. Con una o
+     dos, los huecos se quedan vacíos en vez de estirarlas. */
   .list {
     list-style: none;
     margin: 0;
     padding: 0;
+    display: grid;
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(max(230px, calc((100% - 2 * var(--s-3)) / 3)), 1fr)
+    );
+    gap: var(--s-3);
+  }
+  .list li {
+    display: grid;
+    min-width: 0;
+  }
+  .row {
+    min-width: 0;
+    min-height: 148px;
     display: flex;
     flex-direction: column;
     gap: var(--s-2);
-  }
-  .row {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-1);
-    padding: var(--s-3);
-    border: 1px solid var(--n-3);
-    border-radius: var(--r-md);
-    background: var(--n-1);
+    padding: var(--s-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--panel);
     text-align: left;
     transition:
       border-color var(--fast),
       background var(--fast);
   }
   .row:hover {
-    border-color: var(--n-5);
+    border-color: var(--line-strong);
     background: var(--n-2);
   }
-  .row:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  .row:active {
+    background: var(--n-3);
   }
-  .row-head {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--s-3);
+  .row-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--n-6);
+    font-size: var(--t-xs);
+  }
+  .row-state.validated {
+    color: var(--success);
+  }
+  .row-state.false {
+    color: var(--danger);
   }
   .row-title {
-    flex: 1;
-    min-width: 0;
-    font-weight: 600;
-    color: var(--n-8);
-    overflow-wrap: anywhere;
-  }
-  .excerpt {
-    color: var(--n-7);
-    font-size: var(--t-sm);
-    line-height: 1.5;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    color: var(--n-8);
+    font-size: var(--t-md);
+    font-weight: var(--w-strong);
+    line-height: 1.35;
     overflow-wrap: anywhere;
+  }
+  .excerpt {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    color: var(--n-6);
+    font-size: var(--t-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  /* Siempre abajo, para que las de una misma fila queden alineadas. */
+  .row-foot {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    margin-top: auto;
+    padding-top: var(--s-3);
+    border-top: 1px solid var(--line);
+    color: var(--n-6);
+    font-size: var(--t-xs);
+  }
+  .row-author {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--n-7);
+  }
+  .row-day {
+    flex: none;
   }
   .meta {
     display: flex;
@@ -793,10 +860,12 @@
     color: var(--n-6);
   }
   .row-talk {
+    flex: none;
     display: inline-flex;
     align-items: center;
     gap: var(--s-1);
-    font-weight: 600;
+    font-weight: var(--w-strong);
+    font-variant-numeric: tabular-nums;
   }
   .row-talk.unread {
     color: var(--accent);
@@ -833,7 +902,7 @@
     border-radius: var(--r-sm);
     color: var(--n-6);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     transition:
       background var(--fast),
       color var(--fast);
@@ -850,7 +919,7 @@
     border-radius: var(--r-sm);
     color: var(--n-7);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     transition:
       background var(--fast),
       color var(--fast);
@@ -881,7 +950,7 @@
   h1 {
     margin: 0;
     font-size: var(--t-xl);
-    font-weight: 700;
+    font-weight: var(--w-strong);
     line-height: 1.2;
     color: var(--n-8);
     overflow-wrap: anywhere;
@@ -895,10 +964,10 @@
     align-items: center;
     gap: var(--s-3) var(--s-4);
     padding: var(--s-3) var(--s-4);
-    border: 1px solid var(--n-3);
+    border: 1px solid var(--line);
     border-left-width: 3px;
     border-radius: var(--r-md);
-    background: var(--n-1);
+    background: var(--panel);
   }
   .verdict.validated {
     border-left-color: var(--success);
@@ -943,13 +1012,13 @@
     display: inline-flex;
     align-items: center;
     gap: var(--s-2);
-    height: 36px;
+    height: var(--control);
     padding: 0 var(--s-3);
-    border: 1px solid var(--n-4);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
     color: var(--n-7);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     transition:
       background var(--fast),
       border-color var(--fast),
@@ -958,10 +1027,6 @@
   .vote:hover:not(:disabled) {
     background: var(--n-3);
     color: var(--n-8);
-  }
-  .vote:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
   }
   .vote:disabled {
     cursor: not-allowed;
@@ -992,7 +1057,7 @@
   .notes {
     margin: var(--s-2) 0 0;
     padding: var(--s-3) 0 0 var(--s-5);
-    border-top: 1px solid var(--n-3);
+    border-top: 1px solid var(--line);
     color: var(--n-6);
     font-size: var(--t-sm);
     line-height: 1.5;
@@ -1009,7 +1074,7 @@
   .bar.top {
     flex: none;
     padding: var(--s-2) var(--s-4);
-    border-bottom: 1px solid var(--n-3);
+    border-bottom: 1px solid var(--line);
   }
   .bar.top .btn {
     height: 32px;
@@ -1019,27 +1084,27 @@
   .strip {
     flex: none;
     padding: var(--s-2) var(--s-4);
-    border-bottom: 1px solid var(--n-3);
+    border-bottom: 1px solid var(--line);
   }
   .title-input {
     width: 100%;
     padding: 0 0 var(--s-2);
     background: none;
     border: none;
-    border-bottom: 1px solid var(--n-3);
+    border-bottom: 1px solid var(--line);
     outline: none;
     color: var(--n-8);
     font: inherit;
     font-size: var(--t-xl);
-    font-weight: 700;
+    font-weight: var(--w-strong);
     line-height: 1.2;
     transition: border-color var(--fast);
   }
   .title-input:focus {
-    border-bottom-color: var(--accent);
+    border-bottom-color: var(--line-focus);
   }
   .title-input::placeholder {
-    color: var(--n-5);
+    color: var(--n-6);
   }
   .notice {
     display: flex;

@@ -155,13 +155,17 @@
     gap: var(--s-4);
     width: 100%;
     padding: var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--n-0);
     text-align: left;
-    transition: background var(--fast);
+    transition:
+      background var(--fast),
+      border-color var(--fast);
   }
   .switch-row:hover {
     background: var(--n-1);
+    border-color: var(--line-strong);
   }
   .switch-text {
     flex: 1;
@@ -171,38 +175,11 @@
     min-width: 0;
   }
   .switch-title {
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .switch-hint {
     color: var(--n-6);
     font-size: var(--t-xs);
     line-height: 1.5;
-  }
-  .switch {
-    flex: none;
-    position: relative;
-    width: 36px;
-    height: 20px;
-    border-radius: var(--r-full);
-    background: var(--n-4);
-    transition: background var(--fast);
-  }
-  .switch::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--n-8);
-    transition: transform var(--fast);
-  }
-  .switch.on {
-    background: var(--accent);
-  }
-  .switch.on::after {
-    transform: translateX(16px);
-    background: var(--on-accent);
   }
 </style>

@@ -55,17 +55,22 @@
     display: grid;
     place-items: center;
     padding: var(--s-5);
-    background: var(--n-1);
+    background: var(--canvas);
   }
   form {
-    width: min(400px, 100%);
+    padding: var(--s-6);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--panel);
+    animation: rise-in var(--enter-slow);
+    width: min(440px, 100%);
     display: flex;
     flex-direction: column;
     gap: var(--s-4);
   }
   .brand {
     color: var(--accent);
-    font-weight: 700;
+    font-weight: var(--w-strong);
     letter-spacing: 0.02em;
   }
   h1 {
@@ -74,8 +79,5 @@
   .lead {
     color: var(--n-6);
     margin-bottom: var(--s-2);
-  }
-  .btn {
-    height: 40px;
   }
 </style>

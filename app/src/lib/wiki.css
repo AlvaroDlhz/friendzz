@@ -15,19 +15,19 @@
 .wiki-prose h2 {
   margin-top: var(--s-3);
   font-size: var(--t-lg);
-  font-weight: 700;
+  font-weight: var(--w-strong);
   line-height: 1.25;
   color: var(--n-8);
 }
 .wiki-prose h3 {
   margin-top: var(--s-2);
   font-size: var(--t-md);
-  font-weight: 700;
+  font-weight: var(--w-strong);
   color: var(--n-8);
 }
 .wiki-prose h4 {
   font-size: var(--t-sm);
-  font-weight: 700;
+  font-weight: var(--w-strong);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--n-6);
@@ -43,7 +43,7 @@
 .wiki-prose strong,
 .wiki-prose .b {
   color: var(--n-8);
-  font-weight: 600;
+  font-weight: var(--w-strong);
 }
 .wiki-prose .i {
   font-style: italic;
@@ -65,7 +65,7 @@
 .wiki-prose mark,
 .wiki-prose .hl {
   padding: 0 2px;
-  border-radius: 3px;
+  border-radius: var(--r-xs);
   background: color-mix(in srgb, var(--hl, var(--warning)) 32%, transparent);
   color: var(--n-8);
 }
@@ -82,8 +82,8 @@
 .wiki-prose .wiki-note {
   counter-increment: wiki-note;
   padding: 0 1px;
-  color: var(--accent);
-  font-weight: 600;
+  color: var(--n-8);
+  font-weight: var(--w-strong);
   cursor: help;
 }
 .wiki-prose .wiki-note::after {
@@ -99,7 +99,7 @@
   flex-direction: column;
   gap: var(--s-2);
   padding: var(--s-3) var(--s-4);
-  border: 1px solid var(--n-3);
+  border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--n-2);
   font-size: var(--t-sm);
@@ -107,7 +107,7 @@
 .wiki-prose .wiki-toc .toc-title {
   color: var(--n-6);
   font-size: var(--t-xs);
-  font-weight: 600;
+  font-weight: var(--w-strong);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -130,37 +130,36 @@
   color: inherit;
   font: inherit;
   text-align: left;
-  border-radius: 3px;
+  border-radius: var(--r-xs);
 }
 .wiki-prose .wiki-toc button:hover {
-  color: var(--accent);
+  color: var(--n-8);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 .wiki-prose code {
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--n-3);
   font-family: var(--mono);
   font-size: 0.9em;
 }
 .wiki-prose a,
 .wiki-prose .wikilink {
-  color: var(--accent);
+  color: var(--n-8);
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  text-decoration-color: var(--line-focus);
   text-underline-offset: 2px;
 }
 .wiki-prose a:hover,
 .wiki-prose .wikilink:hover {
-  color: var(--accent-hover);
   text-decoration-color: currentColor;
 }
 .wiki-prose .wikilink {
   display: inline;
   font: inherit;
   text-align: left;
-  border-radius: 3px;
+  border-radius: var(--r-xs);
 }
 .wiki-prose .wikilink.missing {
   color: var(--n-6);
@@ -194,7 +193,7 @@
   width: 16px;
   height: 16px;
   border: 1.5px solid var(--n-5);
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--n-0) center / 12px no-repeat;
 }
 .wiki-prose ul.tasks > li[data-checked='true']::before {
@@ -212,14 +211,14 @@
   flex-direction: column;
   gap: var(--s-2);
   padding-left: var(--s-3);
-  border-left: 3px solid var(--n-4);
+  border-left: 2px solid var(--n-5);
   color: var(--n-6);
 }
 .wiki-prose pre {
   padding: var(--s-3);
   border-radius: var(--r-sm);
   background: var(--n-0);
-  border: 1px solid var(--n-3);
+  border: 1px solid var(--line);
   font-family: var(--mono);
   font-size: var(--t-sm);
   line-height: 1.5;
@@ -233,7 +232,7 @@
 }
 .wiki-prose hr {
   border: none;
-  border-top: 1px solid var(--n-4);
+  border-top: 1px solid var(--line-strong);
 }
 .wiki-prose table {
   width: 100%;
@@ -245,7 +244,7 @@
 .wiki-prose td {
   position: relative;
   padding: var(--s-1) var(--s-2);
-  border: 1px solid var(--n-4);
+  border: 1px solid var(--line-strong);
   vertical-align: top;
   text-align: left;
   font-weight: inherit;
@@ -257,7 +256,7 @@
 .wiki-prose tr:first-child > * {
   background: var(--n-2);
   color: var(--n-8);
-  font-weight: 600;
+  font-weight: var(--w-strong);
 }
 
 /* Lo que solo hace falta mientras se escribe */
@@ -274,14 +273,14 @@
   content: attr(data-placeholder);
   float: left;
   height: 0;
-  color: var(--n-5);
+  color: var(--n-6);
   pointer-events: none;
 }
 .wiki-prose.ProseMirror ul.tasks > li::before {
   cursor: pointer;
 }
 .wiki-prose.ProseMirror ul.tasks > li:hover::before {
-  border-color: var(--accent);
+  border-color: var(--n-7);
 }
 .wiki-prose.ProseMirror a,
 .wiki-prose.ProseMirror .wikilink {
@@ -299,10 +298,10 @@
   cursor: default;
 }
 .wiki-prose.ProseMirror .selectedCell {
-  background: var(--accent-soft);
+  background: var(--line-strong);
 }
 .wiki-prose .ProseMirror-selectednode {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--n-7);
   outline-offset: 2px;
 }
 .ProseMirror-hideselection *::selection {

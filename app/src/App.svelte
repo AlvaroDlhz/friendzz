@@ -172,15 +172,23 @@
     transform: translateX(-50%);
     max-width: min(480px, calc(100vw - 32px));
     padding: var(--s-3) var(--s-4);
-    border-radius: var(--r-sm);
-    background: var(--n-8);
-    color: var(--n-0);
-    font-weight: 600;
+    border-radius: var(--r-md);
+    background: var(--primary);
+    color: var(--on-primary);
+    font-weight: var(--w-medium);
     box-shadow: var(--shadow-pop);
     z-index: 10;
+    animation: toast-in var(--enter);
+  }
+  /* Conserva el centrado, que también va en `transform`. */
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 8px);
+    }
   }
   .toast.bad {
     background: var(--danger);
-    color: #1d0b0c;
+    color: var(--on-danger);
   }
 </style>

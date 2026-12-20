@@ -283,11 +283,12 @@
 
 <style>
   .sidebar {
-    width: 240px;
+    width: var(--sidebar-w);
     flex: none;
     display: flex;
     flex-direction: column;
-    background: var(--n-1);
+    background: var(--panel);
+    border-left: 1px solid var(--line);
     min-height: 0;
   }
   header {
@@ -297,7 +298,7 @@
     gap: var(--s-1);
     height: 52px;
     padding: 0 var(--s-2) 0 var(--s-4);
-    border-bottom: 1px solid var(--n-0);
+    border-bottom: 1px solid var(--line);
   }
   h2 {
     flex: 1;
@@ -310,8 +311,12 @@
   .tabs {
     flex: none;
     display: flex;
-    gap: var(--s-1);
-    padding: var(--s-2);
+    gap: 2px;
+    margin: var(--s-2);
+    padding: 3px;
+    background: var(--n-0);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
   }
   .tabs button {
     flex: 1;
@@ -319,27 +324,29 @@
     align-items: center;
     justify-content: center;
     gap: var(--s-2);
-    height: 32px;
+    height: 28px;
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     color: var(--n-6);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     transition:
       background var(--fast),
       color var(--fast);
   }
   .tabs button:hover {
-    background: var(--n-3);
-    color: var(--n-7);
+    color: var(--n-8);
   }
   .tabs button[aria-selected='true'] {
     background: var(--n-3);
+    border-color: var(--line);
     color: var(--n-8);
   }
   .total {
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     color: var(--n-6);
+    font-variant-numeric: tabular-nums;
   }
   .row.create {
     color: var(--n-6);
@@ -370,51 +377,64 @@
     width: 32px;
     height: 32px;
     border-radius: var(--r-md);
-    background: var(--accent-soft);
-    color: var(--accent);
+    border: 1px solid var(--line);
+    background: var(--n-3);
+    color: var(--n-7);
   }
   .row {
     width: 100%;
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    height: 32px;
+    height: var(--row);
     padding: 0 var(--s-2);
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     color: var(--n-6);
     text-align: left;
     transition:
       background var(--fast),
+      border-color var(--fast),
       color var(--fast);
   }
   .row.tall {
-    height: 44px;
+    height: 48px;
     gap: var(--s-3);
   }
   .row:hover {
-    background: var(--n-3);
-    color: var(--n-7);
+    background: var(--n-2);
+    color: var(--n-8);
   }
   .row.active {
-    background: var(--n-4);
+    background: var(--n-3);
+    border-color: var(--line);
     color: var(--n-8);
   }
   .row.unread {
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-medium);
   }
   .row.joined {
     color: var(--accent);
   }
   .people {
     flex: none;
+    min-width: 22px;
+    padding: 1px 6px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-xs);
+    background: var(--n-2);
+    text-align: center;
     font-size: var(--t-xs);
+    font-variant-numeric: tabular-nums;
     color: var(--n-6);
   }
   ul.voices {
     flex: none;
     overflow: visible;
-    padding: 2px 0 var(--s-1) var(--s-5);
+    margin-left: var(--s-4);
+    padding: 2px 0 var(--s-1) var(--s-2);
+    border-left: 1px solid var(--line-strong);
     gap: 0;
   }
   .voice {
@@ -427,7 +447,7 @@
     font-size: var(--t-xs);
   }
   .voice :global(.avatar) {
-    border-radius: 8px;
+    border-radius: var(--r-sm);
     box-shadow: 0 0 0 2px transparent;
     transition: box-shadow var(--fast);
   }
@@ -448,7 +468,8 @@
     gap: var(--s-2);
     padding: var(--s-2);
     margin-bottom: var(--s-2);
-    border-radius: var(--r-sm);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
     background: var(--n-2);
   }
   .call-info {
@@ -460,7 +481,7 @@
   .call-state {
     color: var(--accent);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .call-state.warn {
     color: var(--warning);
@@ -495,7 +516,7 @@
   }
   .call-actions button.leave:hover {
     background: var(--danger);
-    color: var(--n-0);
+    color: var(--on-danger);
   }
   .name {
     flex: 1;
@@ -511,11 +532,12 @@
     padding: 0 6px;
     display: grid;
     place-items: center;
-    border-radius: var(--r-full);
+    border-radius: var(--r-xs);
     background: var(--accent);
     color: var(--on-accent);
     font-size: var(--t-xs);
-    font-weight: 700;
+    font-weight: var(--w-strong);
+    font-variant-numeric: tabular-nums;
   }
   .empty {
     flex: 1;
@@ -531,7 +553,7 @@
   footer {
     flex: none;
     padding: var(--s-2);
-    background: var(--n-0);
+    border-top: 1px solid var(--line);
   }
   .me {
     width: 100%;
@@ -544,10 +566,7 @@
     transition: background var(--fast);
   }
   .me:hover {
-    background: var(--n-3);
-  }
-  .me :global(.dot) {
-    border-color: var(--n-0);
+    background: var(--n-2);
   }
   .phrase {
     font-size: var(--t-xs);
@@ -570,6 +589,6 @@
   }
   .me .who .name {
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
 </style>

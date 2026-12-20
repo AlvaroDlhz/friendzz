@@ -51,7 +51,7 @@
     place-items: center;
     border-radius: var(--r-md);
     background: var(--n-2);
-    color: var(--n-5);
+    color: var(--n-6);
   }
   .spin {
     width: 18px;

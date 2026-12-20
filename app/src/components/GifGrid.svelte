@@ -136,10 +136,10 @@
     z-index: 2;
     margin: 0;
     padding: var(--s-2) var(--s-1) var(--s-1);
-    background: var(--n-1);
+    background: var(--raised);
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .grid {
     display: grid;
@@ -156,14 +156,14 @@
     height: 104px;
     overflow: hidden;
     border-radius: var(--r-md);
-    background: var(--n-2);
+    background: var(--n-3);
     outline: 2px solid transparent;
     outline-offset: -2px;
     transition: outline-color var(--fast);
   }
   .gif:hover,
   .gif:focus-visible {
-    outline-color: var(--accent);
+    outline-color: var(--n-7);
   }
   .gif img {
     width: 100%;
@@ -190,8 +190,8 @@
     display: grid;
     place-items: center;
     border-radius: var(--r-sm);
-    background: rgb(13 16 18 / 0.72);
-    color: #f2f5f6;
+    background: var(--veil);
+    color: var(--n-8);
     opacity: 0;
     transition: opacity var(--fast);
   }

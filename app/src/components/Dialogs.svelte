@@ -429,7 +429,7 @@
     row-gap: 2px;
     align-items: center;
     padding: var(--s-3);
-    border: 1px solid var(--n-4);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
     text-align: left;
     color: var(--n-8);
@@ -444,7 +444,7 @@
   .screens button:hover:not(:disabled),
   .screens button:focus-visible {
     background: var(--n-3);
-    border-color: var(--accent);
+    border-color: var(--line-focus);
   }
   .screens button:disabled {
     opacity: 0.6;
@@ -453,15 +453,16 @@
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .screens .tag {
     padding: 1px var(--s-2);
     border-radius: var(--r-full);
-    background: var(--accent-soft);
-    color: var(--accent);
+    border: 1px solid var(--line);
+    background: var(--n-3);
+    color: var(--n-7);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .screens .hint {
     overflow: hidden;
@@ -499,7 +500,7 @@
     width: 100%;
     margin: var(--s-2) 0;
     border: 0;
-    border-top: 1px solid var(--n-4);
+    border-top: 1px solid var(--line);
   }
   .kinds {
     display: grid;
@@ -512,7 +513,7 @@
     padding: var(--s-2) var(--s-3);
     border-radius: var(--r-sm);
     background: var(--n-0);
-    box-shadow: inset 0 0 0 1px var(--n-4);
+    box-shadow: inset 0 0 0 1px var(--line);
     color: var(--n-6);
     text-align: left;
     transition:
@@ -523,9 +524,9 @@
     background: var(--n-3);
   }
   .kinds button.on {
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px var(--accent);
-    color: var(--accent);
+    background: var(--n-3);
+    box-shadow: inset 0 0 0 1px var(--line-focus);
+    color: var(--n-8);
   }
   .kind-text {
     display: flex;
@@ -534,7 +535,7 @@
   }
   .kind-text strong {
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .kind-text span {
     color: var(--n-6);
@@ -583,15 +584,17 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: var(--s-1);
-    padding: var(--s-1);
+    padding: 3px;
     background: var(--n-0);
-    border-radius: var(--r-sm);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
   }
   .tabs button {
-    height: 32px;
-    border-radius: 4px;
+    height: 28px;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
     color: var(--n-6);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     transition:
       background var(--fast),
       color var(--fast);
@@ -600,7 +603,8 @@
     color: var(--n-8);
   }
   .tabs button.on {
-    background: var(--n-4);
+    background: var(--n-3);
+    border-color: var(--line);
     color: var(--n-8);
   }
 </style>

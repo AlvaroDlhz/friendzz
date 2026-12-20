@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
+  import { leaves } from '../lib/motion';
   // Tarjeta que sale al tocar un sticker del chat: de qué pack es y
   // guardarlo entre los míos.
   import { onMount, tick } from 'svelte';
@@ -70,6 +71,7 @@
   class="card"
   class:placed
   bind:this={card}
+  use:leaves
   style:left="{left}px"
   style:top="{top}px"
   role="dialog"
@@ -104,8 +106,8 @@
     flex-direction: column;
     gap: 2px;
     padding: var(--s-3);
-    background: var(--n-1);
-    border: 1px solid var(--n-4);
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
     box-shadow: var(--shadow-pop);
     visibility: hidden;
@@ -113,6 +115,7 @@
   }
   .card.placed {
     visibility: visible;
+    animation: pop-in var(--enter);
   }
   p {
     margin: 0;
@@ -120,14 +123,14 @@
   .kind {
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .note {
     margin-top: var(--s-2);

@@ -30,18 +30,19 @@
     height: 40px;
     padding: 0 var(--s-2);
     border-radius: var(--r-sm);
-    background: rgb(13 16 18 / 0.4);
-    color: var(--accent);
+    border: 1px solid var(--line);
+    background: var(--n-3);
+    color: var(--n-7);
   }
   .ext {
     font-size: var(--t-xs);
-    font-weight: 700;
+    font-weight: var(--w-strong);
     letter-spacing: 0.01em;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
   .long .ext {
-    font-size: 10px;
+    font-size: var(--t-2xs);
   }
   .program {
     color: var(--warning);

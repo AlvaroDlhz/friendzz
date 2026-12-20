@@ -410,44 +410,53 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    background: var(--n-1);
+    background: var(--canvas);
+    animation: fade-in var(--enter);
   }
   .bar {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--s-3);
+    gap: var(--s-2) var(--s-3);
     padding: var(--s-3) var(--s-4);
-    border-bottom: 1px solid var(--n-3);
+    border-bottom: 1px solid var(--line);
   }
   .grow {
     flex: 1;
   }
   .kinds {
+    flex: none;
     display: flex;
-    gap: var(--s-1);
+    gap: 2px;
+    padding: 3px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
   }
   .kinds button {
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    height: 32px;
+    height: 28px;
     padding: 0 var(--s-3);
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     color: var(--n-6);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     white-space: nowrap;
     transition:
       background var(--fast),
+      border-color var(--fast),
       color var(--fast);
   }
   .kinds button:hover:not(:disabled) {
     color: var(--n-8);
-    background: var(--n-2);
   }
   .kinds button[aria-selected='true'] {
     background: var(--n-3);
+    border-color: var(--line);
     color: var(--n-8);
   }
   .kinds button:disabled {
@@ -455,7 +464,7 @@
   }
   .count {
     font-size: var(--t-xs);
-    font-weight: 500;
+    font-weight: var(--w-medium);
     color: var(--n-6);
     font-variant-numeric: tabular-nums;
   }
@@ -463,16 +472,18 @@
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    width: min(280px, 40%);
-    height: 34px;
+    flex: 0 1 280px;
+    min-width: 180px;
+    height: var(--control);
     padding: 0 var(--s-1) 0 var(--s-3);
-    background: var(--n-0);
-    border: 1px solid var(--n-4);
+    transition: border-color var(--fast);
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
     color: var(--n-6);
   }
   .filter:focus-within {
-    border-color: var(--accent);
+    border-color: var(--line-focus);
   }
   .filter input {
     flex: 1;
@@ -484,7 +495,7 @@
     font-size: var(--t-sm);
   }
   .filter input::placeholder {
-    color: var(--n-5);
+    color: var(--n-6);
   }
   .filter .icon-btn {
     width: 24px;
@@ -547,7 +558,7 @@
     height: 100%;
     object-fit: cover;
     display: block;
-    transition: transform 200ms ease-out;
+    transition: transform var(--enter-slow);
   }
   .tile:hover .shot img {
     transform: scale(1.03);
@@ -557,7 +568,7 @@
     inset: 0;
     display: grid;
     place-items: center;
-    color: var(--n-5);
+    color: var(--n-6);
   }
   .veil {
     position: absolute;
@@ -567,10 +578,10 @@
     align-items: center;
     justify-content: center;
     gap: var(--s-2);
-    background: rgb(13 16 18 / 0.55);
+    background: var(--veil);
     color: var(--n-8);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .badge {
     display: grid;
@@ -578,7 +589,7 @@
     width: 40px;
     height: 40px;
     border-radius: 50%;
-    background: rgb(13 16 18 / 0.7);
+    background: var(--veil);
     color: var(--n-8);
   }
   .badge.center {
@@ -595,7 +606,7 @@
     align-items: flex-end;
     gap: var(--s-2);
     padding: var(--s-5) var(--s-2) var(--s-2) var(--s-3);
-    background: linear-gradient(transparent, rgb(13 16 18 / 0.85));
+    background: linear-gradient(transparent, var(--veil-strong));
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--fast);
@@ -619,14 +630,14 @@
   .author {
     color: var(--n-8);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .date {
     color: var(--n-7);
-    font-size: 11px;
+    font-size: var(--t-2xs);
     white-space: nowrap;
   }
 
@@ -645,8 +656,8 @@
     align-items: center;
     gap: var(--s-3);
     padding: var(--s-3);
-    background: var(--n-2);
-    border: 1px solid var(--n-3);
+    background: var(--panel);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
   }
   .info {
@@ -657,7 +668,7 @@
   }
   .name {
     color: var(--n-8);
-    font-weight: 500;
+    font-weight: var(--w-medium);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

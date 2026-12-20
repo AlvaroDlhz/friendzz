@@ -105,7 +105,7 @@
     display: flex;
     justify-content: space-between;
     padding: 0 var(--s-2) var(--s-1);
-    border-bottom: 1px solid var(--n-3);
+    border-bottom: 1px solid var(--line);
   }
   nav button {
     width: 30px;
@@ -142,10 +142,10 @@
     z-index: 1;
     margin: 0;
     padding: var(--s-2) var(--s-1) var(--s-1);
-    background: var(--n-1);
+    background: var(--raised);
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   h3::first-letter {
     text-transform: uppercase;
@@ -161,6 +161,7 @@
     border-radius: var(--r-sm);
     font-size: 22px;
     line-height: 1;
+    transition: background var(--fast);
   }
   .grid button:hover,
   .grid button:focus-visible {

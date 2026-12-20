@@ -10,16 +10,15 @@
     type AudioDevices,
     type Cameras,
     type Games,
-    type OwnStatus,
     type Security, inTauri } from '../lib/api';
-  import { playingLabel, statusLabel } from '../lib/format';
+  import { playingLabel } from '../lib/format';
   import { notices } from '../lib/notices.svelte';
+  import { draft } from '../lib/profile.svelte';
   import { app, message as errorText, type SettingsSection } from '../lib/state.svelte';
   import { updates } from '../lib/update.svelte';
-  import CodeBox from './CodeBox.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import PhotoPicker from './PhotoPicker.svelte';
+  import Profile from './Profile.svelte';
   import VideoProbe from './VideoProbe.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -48,6 +47,8 @@
   const section = $derived(app.settingsSection);
 
   let busy = $state(false);
+
+  untrack(() => draft.restore());
 
   // Lo que hay que pedir al programa. Si la petición falla se guarda el
   // motivo, para decirlo y dejar reintentar en vez de esperar sin fin.
@@ -116,57 +117,6 @@
       }
     };
   });
-
-  // ── Perfil ────────────────────────────────────────────────────────────
-
-  const STATUSES: OwnStatus[] = ['online', 'away', 'dnd', 'invisible'];
-
-  let name = $state(untrack(() => app.me?.name ?? ''));
-  let phrase = $state(untrack(() => app.me?.statusText ?? ''));
-  let handle = $state(untrack(() => app.me?.handle ?? ''));
-  /** El @ tal como se guarda: sin arroba, espacios ni mayúsculas. */
-  const cleanHandle = $derived(handle.trim().replace(/^@+/, '').toLowerCase());
-  let profileError = $state('');
-  const profileChanged = $derived(
-    name.trim() !== app.me?.name ||
-      phrase.trim() !== app.me?.statusText ||
-      cleanHandle !== app.me?.handle,
-  );
-
-  async function profile(action: () => Promise<void>) {
-    if (busy) return;
-    busy = true;
-    profileError = '';
-    try {
-      await action();
-    } catch (e) {
-      profileError = errorText(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  /** El estado se aplica al elegirlo; la frase guardada se conserva. */
-  const pickStatus = (status: OwnStatus) =>
-    profile(async () => {
-      if (app.me && app.me.status !== status) await app.setStatus(status, app.me.statusText);
-    });
-
-  function saveProfile(e: SubmitEvent) {
-    e.preventDefault();
-    void profile(async () => {
-      if (!app.me) return;
-      // El @ primero: si no vale, no se cambia nada más.
-      if (cleanHandle !== app.me.handle) await call('setHandle', { text: cleanHandle });
-      if (name.trim() !== app.me.name) await call('setName', { name: name.trim() });
-      if (phrase.trim() !== app.me.statusText) await app.setStatus(app.me.status, phrase.trim());
-      await app.refresh();
-      name = name.trim();
-      phrase = phrase.trim();
-      handle = app.me?.handle ?? cleanHandle;
-      app.notify(t('Perfil actualizado'));
-    });
-  }
 
   // ── Voz y vídeo ───────────────────────────────────────────────────────
 
@@ -328,94 +278,16 @@
           onclick={() => (app.settingsSection = s.id)}
         >
           {s.label}
+          {#if s.id === 'profile' && draft.changed}
+            <span class="pending-dot" title={t('Cambios sin guardar')}></span>
+          {/if}
         </button>
       {/each}
     </div>
 
     <div class="content" role="tabpanel">
       {#if section === 'profile'}
-        <PhotoPicker
-          label={t('Foto de perfil')}
-          id={app.me?.id ?? ''}
-          name={app.me?.name ?? ''}
-          image={app.me?.avatar ?? null}
-          save={(data) => app.setAvatar(data)}
-        />
-        <div class="field">
-          <span class="label" id="status-label">{t('Estado')}</span>
-          <div class="statuses" role="radiogroup" aria-labelledby="status-label">
-            {#each STATUSES as status (status)}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={app.me?.status === status}
-                class:on={app.me?.status === status}
-                disabled={busy}
-                onclick={() => pickStatus(status)}
-              >
-                <span class="status-dot {status}"></span>
-                {statusLabel(status)}
-              </button>
-            {/each}
-          </div>
-          {#if app.me?.status === 'invisible'}
-            <p class="hint">
-              {t('Los demás te ven desconectado, pero sigues recibiendo mensajes.')}
-            </p>
-          {/if}
-        </div>
-        <form onsubmit={saveProfile}>
-          <div class="field">
-            <label for="my-name">{t('Nombre')}</label>
-            <input id="my-name" class="input" bind:value={name} maxlength="64" autocomplete="off" />
-          </div>
-          <div class="field">
-            <label for="my-handle">{t('Tu @')}</label>
-            <div class="at">
-              <span aria-hidden="true">@</span>
-              <input
-                id="my-handle"
-                bind:value={handle}
-                maxlength="21"
-                autocomplete="off"
-                autocapitalize="off"
-                spellcheck="false"
-              />
-            </div>
-            <p class="hint">
-              {t(
-                'Con él te mencionan y te encuentran en los servidores que compartís. De 3 a 20 letras minúsculas, números, puntos o guiones bajos.',
-              )}
-            </p>
-          </div>
-          <div class="field">
-            <label for="my-phrase">{t('Frase de estado')}</label>
-            <input
-              id="my-phrase"
-              class="input"
-              spellcheck={spell.on}
-              bind:value={phrase}
-              maxlength="80"
-              placeholder={t('En clase, jugando, de viaje…')}
-              autocomplete="off"
-            />
-            {#if profileError}<p class="error">{profileError}</p>{/if}
-          </div>
-          <button
-            class="btn primary"
-            type="submit"
-            disabled={!name.trim() || cleanHandle.length < 3 || busy || !profileChanged}
-          >
-            {t('Guardar cambios')}
-          </button>
-        </form>
-        <hr />
-        {#if codeError}
-          {@render pending(codeError, loadCode)}
-        {:else}
-          <CodeBox label={t('Tu código de contacto')} {code} />
-          <p class="hint">{t('Compártelo con quien quieras que te añada.')}</p>
-        {/if}
+        <Profile {code} {codeError} retryCode={loadCode} {pending} />
       {:else if section === 'language'}
         <div class="field">
           <label for="language">{t('Idioma de friendzz')}</label>
@@ -942,12 +814,17 @@
     gap: 2px;
   }
   .nav button {
-    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-2);
+    height: var(--row);
     padding: 0 var(--s-3);
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     color: var(--n-6);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     text-align: left;
     white-space: nowrap;
     transition:
@@ -959,8 +836,16 @@
     color: var(--n-8);
   }
   .nav button[aria-selected='true'] {
-    background: var(--n-4);
+    background: var(--n-3);
+    border-color: var(--line);
     color: var(--n-8);
+  }
+  .pending-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-full);
+    background: var(--n-8);
   }
   .content {
     display: flex;
@@ -987,20 +872,6 @@
     }
   }
 
-  form {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-4);
-  }
-  form .btn {
-    align-self: flex-end;
-  }
-  hr {
-    width: 100%;
-    margin: var(--s-2) 0;
-    border: 0;
-    border-top: 1px solid var(--n-4);
-  }
   .failed {
     display: flex;
     align-items: center;
@@ -1018,38 +889,6 @@
   }
   .failed .btn {
     flex: none;
-  }
-
-  .statuses {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--s-2);
-  }
-  .statuses button {
-    display: flex;
-    align-items: center;
-    gap: var(--s-2);
-    height: 36px;
-    padding: 0 var(--s-3);
-    border-radius: var(--r-sm);
-    background: var(--n-0);
-    box-shadow: inset 0 0 0 1px var(--n-4);
-    color: var(--n-7);
-    text-align: left;
-    transition:
-      background var(--fast),
-      box-shadow var(--fast),
-      color var(--fast);
-  }
-  .statuses button:hover:not(:disabled) {
-    background: var(--n-3);
-    color: var(--n-8);
-  }
-  .statuses button.on {
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px var(--accent);
-    color: var(--n-8);
-    font-weight: 600;
   }
 
   .device {
@@ -1101,13 +940,17 @@
     gap: var(--s-4);
     width: 100%;
     padding: var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--n-0);
     text-align: left;
-    transition: background var(--fast);
+    transition:
+      background var(--fast),
+      border-color var(--fast);
   }
   .switch-row:hover:not(:disabled) {
     background: var(--n-1);
+    border-color: var(--line-strong);
   }
   .switch-row:disabled {
     opacity: 0.6;
@@ -1121,39 +964,12 @@
     min-width: 0;
   }
   .switch-title {
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .switch-hint {
     color: var(--n-6);
     font-size: var(--t-xs);
     line-height: 1.5;
-  }
-  .switch {
-    flex: none;
-    position: relative;
-    width: 36px;
-    height: 20px;
-    border-radius: var(--r-full);
-    background: var(--n-4);
-    transition: background var(--fast);
-  }
-  .switch::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--n-8);
-    transition: transform var(--fast);
-  }
-  .switch.on {
-    background: var(--accent);
-  }
-  .switch.on::after {
-    transform: translateX(16px);
-    background: var(--on-accent);
   }
   .games {
     display: flex;
@@ -1173,7 +989,7 @@
   }
   .now.playing {
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .manual {
     display: flex;
@@ -1188,6 +1004,7 @@
     align-items: center;
     gap: var(--s-2);
     padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-sm);
     background: var(--n-0);
   }
@@ -1205,7 +1022,7 @@
     white-space: nowrap;
   }
   .game-name {
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .game-text .hint {
     font-size: var(--t-xs);
@@ -1223,7 +1040,7 @@
       color var(--fast);
   }
   .icon-btn:hover:not(:disabled) {
-    background: var(--n-2);
+    background: var(--danger-soft);
     color: var(--danger);
   }
   .add-game {
@@ -1231,12 +1048,13 @@
     flex-direction: column;
     gap: var(--s-2);
     padding: var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--n-0);
   }
   .add-game label {
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .add-actions {
     display: flex;
@@ -1265,9 +1083,6 @@
     font-size: var(--t-sm);
     cursor: pointer;
   }
-  .lang input {
-    accent-color: var(--accent);
-  }
   .notice {
     margin: 0;
     color: var(--warning);
@@ -1276,6 +1091,7 @@
 
   .identity {
     padding: var(--s-2) var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-sm);
     background: var(--n-0);
     color: var(--n-6);
@@ -1298,7 +1114,7 @@
   .facts strong {
     display: block;
     color: var(--n-7);
-    font-weight: 500;
+    font-weight: var(--w-medium);
   }
 
   .version {
@@ -1312,27 +1128,5 @@
   }
   .project {
     align-self: flex-start;
-  }
-  .at {
-    display: flex;
-    align-items: center;
-    height: 40px;
-    padding: 0 var(--s-3);
-    border: 1px solid var(--n-4);
-    border-radius: var(--r-sm);
-    background: var(--n-0);
-    color: var(--n-6);
-  }
-  .at:focus-within {
-    border-color: var(--accent);
-  }
-  .at input {
-    flex: 1;
-    min-width: 0;
-    background: none;
-    border: none;
-    outline: none;
-    color: var(--n-8);
-    font: inherit;
   }
 </style>

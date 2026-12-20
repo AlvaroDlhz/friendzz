@@ -398,6 +398,20 @@
     void tick().then(() => input?.focus());
   });
 
+  /** El último mensaje llegado con el chat delante: entra con suavidad. */
+  let fresh = $state<string | null>(null);
+  let before: { chat: unknown; id: string; ts: number } | null = null;
+  $effect.pre(() => {
+    const chat = thread ? app.thread?.root.id : app.chatKey;
+    const last = list.at(-1);
+    // Lo que viene al abrir el chat no cuenta como recién llegado.
+    const arrived =
+      !!last && !!before && before.chat === chat && before.id !== last.id && last.ts >= before.ts;
+    const id = arrived ? last.id : before?.chat === chat && before?.id === last?.id ? undefined : null;
+    before = last ? { chat, id: last.id, ts: last.ts } : null;
+    if (id !== undefined) fresh = id;
+  });
+
   // Al llegar mensajes: seguir abajo solo si ya estábamos abajo.
   $effect(() => {
     void (thread ? app.threadArrivals : app.arrivals);
@@ -926,20 +940,35 @@
       <h1>{title}</h1>
     {/if}
     {#if tabs.length > 0 || app.hasMedia}
-      <div class="tabs" role="tablist" aria-label={t('Vistas de este chat')}>
-        <button role="tab" aria-selected={app.tab === 'chat'} onclick={() => app.setTab('chat')}>
-          <Icon name="message" size={16} /> {t('Chat')}
+      <div class="tabs" class:many={tabs.length > 2} role="tablist" aria-label={t('Vistas de este chat')}>
+        <button
+          role="tab"
+          aria-selected={app.tab === 'chat'}
+          title={t('Chat')}
+          onclick={() => app.setTab('chat')}
+        >
+          <Icon name="message" size={16} /> <span class="tab-name">{t('Chat')}</span>
         </button>
         {#each tabs as kind (kind)}
-          <button role="tab" aria-selected={app.tab === kind} onclick={() => app.setTab(kind)}>
+          <button
+            role="tab"
+            aria-selected={app.tab === kind}
+            title={TAB_NAMES[kind].label()}
+            onclick={() => app.setTab(kind)}
+          >
             <Icon name={TAB_NAMES[kind].icon} size={16} />
-            {TAB_NAMES[kind].label()}
+            <span class="tab-name">{TAB_NAMES[kind].label()}</span>
             {#if kind === 'tasks' && myTasks > 0}<span class="tab-count">{myTasks}</span>{/if}
           </button>
         {/each}
         {#if app.hasMedia}
-          <button role="tab" aria-selected={app.tab === 'media'} onclick={() => app.setTab('media')}>
-            <Icon name="image" size={16} /> {t('Multimedia')}
+          <button
+            role="tab"
+            aria-selected={app.tab === 'media'}
+            title={t('Multimedia')}
+            onclick={() => app.setTab('media')}
+          >
+            <Icon name="image" size={16} /> <span class="tab-name">{t('Multimedia')}</span>
           </button>
         {/if}
       </div>
@@ -1119,6 +1148,7 @@
             class:head
             class:mine={msg.mine}
             class:pinged={msg.mentionsMe}
+            class:fresh={fresh === msg.id}
             class:flash={flashed === msg.id}
             class:active={menu?.msg.id === msg.id || editing?.id === msg.id}
           >
@@ -1568,7 +1598,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    background: var(--n-2);
+    background: var(--canvas);
   }
   header {
     flex: none;
@@ -1577,7 +1607,7 @@
     gap: var(--s-3);
     height: 52px;
     padding: 0 var(--s-4);
-    border-bottom: 1px solid var(--n-0);
+    border-bottom: 1px solid var(--line);
   }
   h1 {
     font-size: var(--t-md);
@@ -1603,8 +1633,9 @@
     gap: 2px;
     margin-left: var(--s-2);
     padding: 3px;
-    background: var(--n-1);
-    border-radius: var(--r-sm);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
   }
   .tabs button {
     display: flex;
@@ -1612,12 +1643,14 @@
     gap: var(--s-2);
     height: 28px;
     padding: 0 var(--s-3);
-    border-radius: 6px;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
     color: var(--n-6);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     transition:
       background var(--fast),
+      border-color var(--fast),
       color var(--fast);
   }
   .tabs button:hover {
@@ -1625,7 +1658,20 @@
   }
   .tabs button[aria-selected='true'] {
     background: var(--n-3);
+    border-color: var(--line);
     color: var(--n-8);
+  }
+  /* A media pantalla no caben todas con su nombre: lo conserva la abierta, y
+     las demás lo dicen al pasar el ratón y a los lectores de pantalla. */
+  @media (max-width: 1439px) {
+    .tabs.many button[aria-selected='false'] .tab-name {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
   h1,
   header > .hint {
@@ -1642,15 +1688,15 @@
     align-items: center;
     gap: var(--s-2);
     width: min(320px, 46vw);
-    height: 34px;
+    height: var(--control);
     padding: 0 var(--s-1) 0 var(--s-3);
-    background: var(--n-0);
-    border: 1px solid var(--n-4);
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
     color: var(--n-6);
   }
   .find:focus-within {
-    border-color: var(--accent);
+    border-color: var(--line-focus);
   }
   .find input {
     flex: 1;
@@ -1662,7 +1708,7 @@
     font-size: var(--t-sm);
   }
   .find input::placeholder {
-    color: var(--n-5);
+    color: var(--n-6);
   }
   .find .icon-btn {
     width: 24px;
@@ -1685,8 +1731,8 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    background: var(--n-1);
-    border: 1px solid var(--n-4);
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
     box-shadow: var(--shadow-pop);
   }
@@ -1728,8 +1774,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: var(--t-sm);
-    font-weight: 600;
-    color: var(--accent);
+    font-weight: var(--w-strong);
+    color: var(--n-8);
   }
   .hit-top .hint {
     flex: none;
@@ -1747,9 +1793,9 @@
   .hit-text mark {
     background: var(--accent-soft);
     color: var(--n-8);
-    border-radius: 3px;
+    border-radius: var(--r-xs);
     padding: 0 1px;
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .more {
     margin: var(--s-1);
@@ -1759,7 +1805,7 @@
     margin-right: calc(var(--s-2) * -1);
   }
   header :global(.dot) {
-    border-color: var(--n-2);
+    border-color: var(--canvas);
   }
   .scroll-wrap {
     position: relative;
@@ -1779,22 +1825,11 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border: 1px solid var(--n-4);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-lg);
-    background: var(--n-1);
+    background: var(--raised);
     box-shadow: var(--shadow-pop);
-    animation: thread-in 160ms ease-out;
-  }
-  @keyframes thread-in {
-    from {
-      opacity: 0;
-      transform: translateY(8px);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .thread-panel {
-      animation: none;
-    }
+    animation: rise-in var(--enter);
   }
   /* Sin sitio para flotar, ocupa toda la zona de mensajes. */
   .narrow > .thread-panel {
@@ -1812,7 +1847,6 @@
     height: 44px;
     gap: var(--s-2);
     padding: 0 var(--s-2) 0 var(--s-3);
-    border-bottom-color: var(--n-3);
     color: var(--n-6);
   }
   .thread-head h1 {
@@ -1824,8 +1858,8 @@
     display: flex;
     gap: var(--s-2);
     padding: var(--s-3);
-    border-bottom: 1px solid var(--n-3);
-    background: var(--n-2);
+    border-bottom: 1px solid var(--line);
+    background: var(--raised);
   }
   .root-task {
     flex: none;
@@ -1844,11 +1878,11 @@
   .tab-count {
     min-width: 16px;
     padding: 0 4px;
-    border-radius: 8px;
+    border-radius: var(--r-xs);
     background: var(--accent);
     color: var(--on-accent);
-    font-size: 11px;
-    font-weight: 700;
+    font-size: var(--t-2xs);
+    font-weight: var(--w-strong);
     line-height: 16px;
     text-align: center;
   }
@@ -1900,6 +1934,7 @@
     flex-direction: column;
   }
   .state {
+    animation: fade-in var(--enter);
     margin: auto;
     max-width: 440px;
     padding: var(--s-6);
@@ -1909,6 +1944,10 @@
     gap: var(--s-2);
     text-align: center;
   }
+  /* Casi siempre carga al instante: el aviso solo sale si tarda. */
+  .state:has(> .spinner) {
+    animation: fade-in var(--enter) var(--d-slow) backwards;
+  }
   .state h2 {
     font-size: var(--t-lg);
   }
@@ -1916,6 +1955,7 @@
     font-size: var(--t-sm);
   }
   .messages {
+    animation: fade-in var(--enter);
     width: 100%;
     max-width: 920px;
     margin: auto auto 0;
@@ -1934,14 +1974,14 @@
     margin: var(--s-4) 0 var(--s-1);
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .day::before,
   .day::after {
     content: '';
     flex: 1;
     height: 1px;
-    background: var(--n-4);
+    background: var(--line);
   }
   /* Los mensajes ajenos van a la izquierda con avatar; los míos, a la
      derecha y sin él. */
@@ -1951,7 +1991,10 @@
     gap: var(--s-2);
     margin-top: 2px;
     border-radius: var(--r-md);
-    transition: background 400ms ease-out;
+    transition: background var(--d-slow) var(--ease);
+  }
+  .msg.fresh {
+    animation: rise-in var(--enter-slow);
   }
   .msg.flash {
     background: color-mix(in srgb, var(--accent) 26%, transparent);
@@ -1981,7 +2024,7 @@
   .author {
     padding-left: var(--s-3);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     line-height: 1.3;
   }
   .bubble {
@@ -1990,17 +2033,20 @@
     gap: var(--s-1);
     max-width: 100%;
     padding: var(--s-2) var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-lg);
     background: var(--bubble-other);
     color: var(--n-8);
   }
   .mine .bubble {
+    border-color: transparent;
     background: var(--bubble-mine);
   }
   /* Un sticker va suelto, sin globo. */
   .bubble.bare,
   .mine .bubble.bare {
     padding: 0;
+    border: 0;
     background: none;
   }
   .mine .bubble.bare {
@@ -2008,10 +2054,6 @@
   }
   .bare .quote {
     background: var(--n-2);
-  }
-  .bare .meta,
-  .mine .bare .meta {
-    color: var(--n-6);
   }
   .sticker {
     width: 144px;
@@ -2029,10 +2071,10 @@
   }
   /* La esquina junto al autor se afila en el primer mensaje del grupo. */
   .head:not(.mine) .bubble {
-    border-top-left-radius: var(--s-1);
+    border-top-left-radius: var(--r-xs);
   }
   .head.mine .bubble {
-    border-top-right-radius: var(--s-1);
+    border-top-right-radius: var(--r-xs);
   }
   .line {
     display: flex;
@@ -2059,13 +2101,10 @@
   }
   .meta {
     flex: none;
-    font-size: 11px;
+    font-size: var(--t-2xs);
     line-height: 1.6;
     color: var(--n-6);
     font-variant-numeric: tabular-nums;
-  }
-  .mine .meta {
-    color: #a8c2af;
   }
 
   /* Cita del mensaje al que se responde */
@@ -2075,24 +2114,24 @@
     min-width: 0;
     max-width: 100%;
     padding: 2px var(--s-2);
-    border-left: 2px solid var(--accent);
+    border-left: 2px solid var(--n-6);
     border-radius: 2px var(--r-sm) var(--r-sm) 2px;
-    background: rgba(0, 0, 0, 0.18);
+    background: var(--quote);
     text-align: left;
     font-size: var(--t-xs);
     line-height: 1.4;
     transition: background var(--fast);
   }
   .quote:hover:not(:disabled) {
-    background: rgba(0, 0, 0, 0.3);
+    background: var(--quote-hover);
   }
   .quote:disabled {
     border-left-color: var(--n-5);
     font-style: italic;
   }
   .quote-author {
-    color: var(--accent);
-    font-weight: 600;
+    color: var(--n-8);
+    font-weight: var(--w-strong);
   }
   .quote-text {
     color: var(--n-7);
@@ -2116,28 +2155,37 @@
     gap: var(--s-1);
     height: 24px;
     padding: 0 var(--s-2);
-    border: 1px solid transparent;
+    border: 1px solid var(--line);
     border-radius: var(--r-full);
-    background: var(--n-3);
+    background: var(--n-2);
     color: var(--n-7);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     font-variant-numeric: tabular-nums;
     transition:
       background var(--fast),
       border-color var(--fast);
   }
   .chip:hover {
-    background: var(--n-4);
+    background: var(--n-3);
+    border-color: var(--line-strong);
   }
   .chip.on {
-    background: var(--accent-soft);
-    border-color: var(--accent);
-    color: var(--accent);
+    background: var(--n-4);
+    border-color: var(--line-focus);
+    color: var(--n-8);
   }
-  .emoji {
-    font-size: 14px;
+  /* Deshace el tamaño de botón que comparte nombre en la zona de escritura. */
+  .chip .emoji {
+    display: inline;
+    width: auto;
+    height: auto;
+    color: inherit;
+    font-size: var(--t-sm);
     line-height: 1;
+  }
+  .chip:hover .emoji {
+    background: none;
   }
 
   /* Botones que aparecen al pasar el ratón, en el lado libre de la burbuja */
@@ -2146,9 +2194,9 @@
     align-self: center;
     display: flex;
     padding: 2px;
-    border-radius: var(--r-sm);
-    background: var(--n-1);
-    border: 1px solid var(--n-4);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
     /* Escondidos del todo, no solo transparentes: así no se pulsan sin
        verlos ni queda su dibujo en pantalla al quitar el ratón. */
     visibility: hidden;
@@ -2171,7 +2219,7 @@
     place-items: center;
     width: 28px;
     height: 28px;
-    border-radius: 4px;
+    border-radius: var(--r-sm);
     color: var(--n-6);
     transition:
       background var(--fast),
@@ -2232,8 +2280,8 @@
     border-radius: var(--r-full);
     background: var(--n-4);
     color: var(--n-8);
-    font-size: 10px;
-    font-weight: 700;
+    font-size: var(--t-2xs);
+    font-weight: var(--w-strong);
     line-height: 15px;
     text-align: center;
     font-variant-numeric: tabular-nums;
@@ -2246,19 +2294,20 @@
   /* Zona de escritura */
   .mention {
     padding: 0 3px;
-    border-radius: 4px;
+    border-radius: var(--r-xs);
     background: color-mix(in srgb, var(--accent) 18%, transparent);
     color: var(--accent);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .mention.me {
-    background: color-mix(in srgb, var(--accent) 34%, transparent);
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
   }
   .msg.mine .mention {
     background: color-mix(in srgb, var(--n-8) 16%, transparent);
     color: inherit;
   }
   .msg.pinged {
+    padding-block: var(--s-1);
     background: color-mix(in srgb, var(--accent) 9%, transparent);
     box-shadow: inset 2px 0 0 var(--accent);
   }
@@ -2273,8 +2322,8 @@
     list-style: none;
     max-height: 280px;
     overflow-y: auto;
-    background: var(--n-1);
-    border: 1px solid var(--n-4);
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
     box-shadow: var(--shadow-pop);
   }
@@ -2282,7 +2331,7 @@
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    height: 36px;
+    height: var(--row);
     padding: 0 var(--s-2);
     border-radius: var(--r-sm);
     cursor: pointer;
@@ -2295,7 +2344,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-weight: 500;
+    font-weight: var(--w-medium);
   }
   .mention-handle {
     flex: none;
@@ -2322,9 +2371,9 @@
     max-width: calc(920px - 2 * var(--s-4));
     margin: 0 auto var(--s-4);
     padding: var(--s-3) var(--s-4);
-    border: 1px solid var(--n-4);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
-    background: var(--n-1);
+    background: var(--panel);
     color: var(--n-6);
     font-size: var(--t-sm);
   }
@@ -2345,8 +2394,8 @@
     align-items: center;
     gap: var(--s-2);
     padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3);
-    background: var(--n-1);
-    border: 1px solid var(--n-4);
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
     border-bottom: 0;
     border-radius: var(--r-md) var(--r-md) 0 0;
     color: var(--n-6);
@@ -2361,7 +2410,7 @@
   }
   .banner :global(strong) {
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .banner .icon-btn {
     width: 24px;
@@ -2376,8 +2425,8 @@
     align-items: center;
     gap: var(--s-3);
     padding: var(--s-2);
-    background: var(--n-1);
-    border: 1px solid var(--n-4);
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
     border-bottom: 0;
     border-radius: var(--r-md) var(--r-md) 0 0;
   }
@@ -2401,7 +2450,7 @@
     overflow: hidden;
     border-radius: var(--r-sm);
     background: var(--n-3);
-    color: var(--accent);
+    color: var(--n-7);
   }
   .staged-thumb img {
     width: 100%;
@@ -2419,7 +2468,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-weight: 500;
+    font-weight: var(--w-medium);
     color: var(--n-8);
   }
   .staged-sub {
@@ -2451,7 +2500,7 @@
     gap: var(--s-2);
     border: 2px dashed var(--accent);
     border-radius: var(--r-lg);
-    background: rgb(13 16 18 / 0.86);
+    background: color-mix(in srgb, var(--n-0) 88%, transparent);
     color: var(--accent);
     text-align: center;
     pointer-events: none;
@@ -2492,20 +2541,20 @@
     place-items: center;
     width: 48px;
     height: 48px;
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
-    background: var(--n-3);
+    background: var(--n-2);
     color: var(--n-6);
     transition:
       background var(--fast),
+      border-color var(--fast),
       color var(--fast);
   }
   .extra:hover,
   .extra.open {
-    background: var(--n-4);
+    background: var(--n-3);
+    border-color: var(--line-strong);
     color: var(--n-8);
-  }
-  .extra.open {
-    color: var(--accent);
   }
   .composer {
     flex: none;
@@ -2513,13 +2562,13 @@
     align-items: flex-end;
     gap: var(--s-2);
     padding: var(--s-1);
-    background: var(--n-3);
-    border: 1px solid transparent;
+    background: var(--n-2);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
     transition: border-color var(--fast);
   }
   .composer:focus-within {
-    border-color: var(--n-5);
+    border-color: var(--line-focus);
   }
   textarea {
     flex: 1;
@@ -2563,14 +2612,18 @@
     width: 38px;
     height: 38px;
     border-radius: var(--r-sm);
-    background: var(--accent);
-    color: var(--on-accent);
+    background: var(--primary);
+    color: var(--on-primary);
     transition:
       background var(--fast),
-      color var(--fast);
+      color var(--fast),
+      transform var(--fast);
+  }
+  .send:active:not(:disabled) {
+    transform: scale(0.94);
   }
   .send:hover:not(:disabled) {
-    background: var(--accent-hover);
+    background: var(--primary-hover);
   }
   .send:disabled {
     background: transparent;

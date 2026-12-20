@@ -6,6 +6,7 @@
   import { rememberEmoji } from '../lib/emoji';
   import EmojiGrid from './EmojiGrid.svelte';
   import GifGrid from './GifGrid.svelte';
+  import { leaves } from '../lib/motion';
   import Icon from './Icon.svelte';
   import StickerGrid from './StickerGrid.svelte';
 
@@ -100,6 +101,7 @@
   class="picker"
   class:placed
   bind:this={panel}
+  use:leaves
   style:left="{left}px"
   style:top="{top}px"
   role="dialog"
@@ -159,33 +161,38 @@
     gap: var(--s-2);
     padding-top: var(--s-2);
     overflow: hidden;
-    background: var(--n-1);
-    border: 1px solid var(--n-3);
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
-    box-shadow:
-      0 2px 6px rgb(0 0 0 / 0.3),
-      0 12px 32px rgb(0 0 0 / 0.35);
+    box-shadow: var(--shadow-pop);
     visibility: hidden;
     outline: none;
   }
   .picker.placed {
     visibility: visible;
+    animation: pop-in var(--enter);
   }
   .tabs {
     flex: none;
     display: flex;
-    gap: var(--s-1);
-    padding: 0 var(--s-2);
+    gap: 2px;
+    margin: 0 var(--s-2);
+    padding: 3px;
+    background: var(--n-0);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
   }
   .tabs button {
     flex: 1;
-    height: 30px;
+    height: 28px;
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     color: var(--n-6);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     transition:
       background var(--fast),
+      border-color var(--fast),
       color var(--fast);
   }
   .tabs button:hover {
@@ -193,6 +200,7 @@
   }
   .tabs button[aria-selected='true'] {
     background: var(--n-3);
+    border-color: var(--line);
     color: var(--n-8);
   }
   .filter {
@@ -200,16 +208,16 @@
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    height: 34px;
+    height: var(--control);
     margin: 0 var(--s-2);
     padding: 0 var(--s-2) 0 var(--s-3);
     background: var(--n-0);
-    border: 1px solid var(--n-3);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
     color: var(--n-6);
   }
   .filter:focus-within {
-    border-color: var(--n-5);
+    border-color: var(--line-focus);
   }
   .filter input {
     flex: 1;

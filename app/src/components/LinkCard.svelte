@@ -26,12 +26,16 @@
     margin-top: var(--s-2);
     overflow: hidden;
     text-align: left;
-    border-radius: var(--r-sm);
-    background: rgb(0 0 0 / 0.22);
-    transition: background var(--fast);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--quote);
+    transition:
+      background var(--fast),
+      border-color var(--fast);
   }
   .card:hover {
-    background: rgb(0 0 0 / 0.34);
+    background: var(--quote-hover);
+    border-color: var(--line-strong);
   }
   img {
     flex: none;
@@ -56,7 +60,7 @@
   }
   .title {
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     color: var(--n-8);
     line-height: 1.3;
     display: -webkit-box;

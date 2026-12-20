@@ -1095,7 +1095,8 @@
     display: grid;
     grid-template-columns: 148px minmax(0, 1fr);
     gap: var(--s-5);
-    min-height: 340px;
+    /* Alto fijo, como en Ajustes: no salta al cambiar de sección. */
+    height: min(580px, calc(100dvh - 200px));
   }
   .nav {
     display: flex;
@@ -1103,12 +1104,13 @@
     gap: 2px;
   }
   .nav button {
-    height: 34px;
+    height: var(--row);
     padding: 0 var(--s-3);
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     color: var(--n-6);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     text-align: left;
     transition:
       background var(--fast),
@@ -1119,7 +1121,8 @@
     color: var(--n-8);
   }
   .nav button[aria-selected='true'] {
-    background: var(--n-4);
+    background: var(--n-3);
+    border-color: var(--line);
     color: var(--n-8);
   }
   .content {
@@ -1127,10 +1130,15 @@
     flex-direction: column;
     gap: var(--s-4);
     min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    /* Sitio para el anillo de foco y la barra de desplazamiento. */
+    padding: 2px var(--s-2) 2px 2px;
   }
   @media (max-width: 600px) {
     .layout {
       grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
       gap: var(--s-4);
     }
     .nav {
@@ -1152,7 +1160,7 @@
     gap: var(--s-3);
     margin-top: var(--s-5);
     padding-top: var(--s-5);
-    border-top: 1px solid var(--n-4);
+    border-top: 1px solid var(--line-strong);
   }
   .file-limit select {
     max-width: 240px;
@@ -1174,11 +1182,12 @@
     display: grid;
     place-items: center;
     overflow: hidden;
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-lg);
-    background: var(--n-4);
+    background: var(--n-3);
     color: var(--n-8);
     font-size: var(--t-xl);
-    font-weight: 700;
+    font-weight: var(--w-strong);
   }
   .badge img {
     width: 100%;
@@ -1216,6 +1225,7 @@
     gap: var(--s-1);
     min-height: 44px;
     padding: var(--s-1) var(--s-2);
+    border: 1px solid var(--line);
     border-radius: var(--r-sm);
     background: var(--n-1);
   }
@@ -1232,7 +1242,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-weight: 500;
+    font-weight: var(--w-medium);
   }
   .icon-btn:disabled {
     opacity: 0.35;
@@ -1254,11 +1264,13 @@
     gap: var(--s-2);
     min-height: 48px;
     padding: var(--s-1) var(--s-2);
+    border: 1px solid var(--line);
     border-radius: var(--r-sm);
     background: var(--n-1);
   }
   .rows li.none {
     justify-content: center;
+    border-color: transparent;
     background: none;
     color: var(--n-6);
     font-size: var(--t-sm);
@@ -1270,7 +1282,8 @@
   }
   .people li.open {
     padding-bottom: var(--s-3);
-    background: var(--n-2);
+    border-color: var(--line-strong);
+    background: var(--n-0);
   }
   .who {
     flex: 1;
@@ -1296,7 +1309,7 @@
   .tool-label {
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .grow {
     flex: 1;
@@ -1313,7 +1326,7 @@
   .input.fix {
     flex: 1;
     min-width: 120px;
-    height: 30px;
+    height: 28px;
     font-size: var(--t-xs);
   }
   .role.muted {
@@ -1328,14 +1341,14 @@
     margin: 0;
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .host-ask {
     display: flex;
     flex-direction: column;
     gap: var(--s-3);
     padding: var(--s-4);
-    border: 1px solid var(--n-4);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
   }
   .host-ask ul,
@@ -1361,6 +1374,7 @@
     align-items: center;
     gap: var(--s-3);
     padding: var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--n-1);
   }
@@ -1371,8 +1385,9 @@
     width: 40px;
     height: 40px;
     border-radius: var(--r-sm);
-    background: var(--n-2);
-    color: var(--accent);
+    border: 1px solid var(--line);
+    background: var(--n-3);
+    color: var(--n-7);
   }
   .host-text {
     flex: 1;
@@ -1385,7 +1400,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .host-state {
     display: flex;
@@ -1401,11 +1416,11 @@
     background: var(--n-5);
   }
   .host-state.on .dot {
-    background: var(--accent);
+    background: var(--success);
   }
   .doom {
     padding: var(--s-4);
-    border: 1px solid var(--danger);
+    border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
     border-radius: var(--r-md);
   }
   .doom p {
@@ -1420,27 +1435,25 @@
     gap: var(--s-1);
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .btn.small {
     flex: none;
-    height: 30px;
-    padding: 0 var(--s-3);
-    font-size: var(--t-xs);
   }
   .search {
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    height: 36px;
+    height: var(--control);
     padding: 0 var(--s-3);
-    border: 1px solid var(--n-4);
+    transition: border-color var(--fast);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
     background: var(--n-0);
     color: var(--n-6);
   }
   .search:focus-within {
-    border-color: var(--accent);
+    border-color: var(--line-focus);
   }
   .search input {
     flex: 1;
@@ -1460,7 +1473,7 @@
     min-width: 0;
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .inline .pick .input {
     flex: none;
@@ -1478,7 +1491,7 @@
   }
   .terms {
     font-size: var(--t-sm);
-    font-weight: 500;
+    font-weight: var(--w-medium);
   }
   .meta {
     color: var(--n-6);
@@ -1487,7 +1500,7 @@
   .empty {
     margin: 0;
     padding: var(--s-5) var(--s-4);
-    border: 1px dashed var(--n-4);
+    border: 1px dashed var(--line-strong);
     border-radius: var(--r-md);
     color: var(--n-6);
     font-size: var(--t-sm);
@@ -1517,7 +1530,7 @@
   .inline .input {
     flex: 1;
     min-width: 0;
-    height: 36px;
+    height: var(--control);
   }
   .inline .kind {
     flex: none;
@@ -1534,13 +1547,17 @@
     gap: var(--s-4);
     width: 100%;
     padding: var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--n-0);
     text-align: left;
-    transition: background var(--fast);
+    transition:
+      background var(--fast),
+      border-color var(--fast);
   }
   .switch-row:hover:not(:disabled) {
     background: var(--n-1);
+    border-color: var(--line-strong);
   }
   .switch-text {
     flex: 1;
@@ -1550,38 +1567,11 @@
     min-width: 0;
   }
   .switch-title {
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .switch-hint {
     color: var(--n-6);
     font-size: var(--t-xs);
-  }
-  .switch {
-    flex: none;
-    position: relative;
-    width: 36px;
-    height: 20px;
-    border-radius: var(--r-full);
-    background: var(--n-4);
-    transition: background var(--fast);
-  }
-  .switch::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--n-8);
-    transition: transform var(--fast);
-  }
-  .switch.on {
-    background: var(--accent);
-  }
-  .switch.on::after {
-    transform: translateX(16px);
-    background: var(--on-accent);
   }
 
   .levels {
@@ -1595,16 +1585,20 @@
     gap: var(--s-3);
     width: 100%;
     padding: var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--n-0);
     text-align: left;
-    transition: background var(--fast);
+    transition:
+      background var(--fast),
+      border-color var(--fast);
   }
   .level:hover:not(:disabled) {
     background: var(--n-1);
   }
   .level[aria-checked='true'] {
-    box-shadow: inset 0 0 0 1px var(--accent);
+    border-color: var(--line-focus);
+    background: var(--n-1);
   }
   .radio {
     flex: none;
@@ -1615,15 +1609,15 @@
     border: 2px solid var(--n-5);
   }
   .radio.on {
-    border-color: var(--accent);
-    background: radial-gradient(circle, var(--accent) 0 4px, transparent 5px);
+    border-color: var(--n-8);
+    background: radial-gradient(circle, var(--n-8) 0 4px, transparent 5px);
   }
   .leave {
     display: flex;
     align-items: center;
     gap: var(--s-3);
     padding: var(--s-3);
-    border: 1px solid var(--n-4);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
   }
   .leave-text {

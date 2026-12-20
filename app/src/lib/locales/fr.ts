@@ -230,14 +230,11 @@ const messages: Messages = {
     'le serveur a besoin d\'au moins un salon textuel',
   'El servidor necesita al menos un canal de texto':
     'Le serveur a besoin d\'au moins un salon textuel',
-  'El tablero está vacío': 'Le tableau est vide',
   'el tamaño del vídeo debe ser par y mayor que cero':
     'la taille de la vidéo doit être paire et supérieure à zéro',
   'Elegir un emoji': 'Choisir un emoji',
   'elemento no válido': 'élément non valide',
   'elige antes un nombre': 'choisis d\'abord un nom',
-  'Elige una herramienta y dibuja. Todos los de este chat ven lo mismo, al momento.':
-    'Choisis un outil et dessine. Tous les membres de cette discussion voient la même chose, en direct.',
   'Elige una imagen PNG, JPG o WebP.': 'Choisis une image PNG, JPG ou WebP.',
   'Eliminar': 'Supprimer',
   'Eliminar (Supr)': 'Supprimer (Suppr)',
@@ -331,7 +328,6 @@ const messages: Messages = {
   'formato de audio no admitido': 'format audio non pris en charge',
   'formato de cámara desconocido': 'format de caméra inconnu',
   'formato de imagen de la cámara': 'format d\'image de la caméra',
-  'Foto de perfil': 'Photo de profil',
   'Fotos': 'Photos',
   'Fotos y capturas': 'Photos et captures',
   'Frase de estado': 'Message de statut',
@@ -1285,6 +1281,11 @@ const messages: Messages = {
   'Traer al frente': 'Mettre au premier plan',
   'Enviar al fondo ([)': 'Mettre à l\'arrière-plan ([)',
   'Enviar al fondo': 'Mettre à l\'arrière-plan',
+  'Cambios sin guardar': 'Modifications non enregistrées',
+  'Descartar': 'Annuler les modifications',
+  'Así te ven los demás': 'Comment les autres te voient',
+  'Quitar foto': 'Retirer la photo',
+  'Suelta la foto aquí': 'Dépose la photo ici',
 };
 
 export default messages;

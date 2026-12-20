@@ -4,6 +4,7 @@
   // que aparecen al pasar el ratón.
   import { onMount, tick } from 'svelte';
   import type { Message } from '../lib/api';
+  import { leaves } from '../lib/motion';
   import Icon from './Icon.svelte';
 
   const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🎉'];
@@ -100,6 +101,7 @@
   class="menu"
   class:placed
   bind:this={menu}
+  use:leaves
   style:left="{left}px"
   style:top="{top}px"
   role="menu"
@@ -170,28 +172,23 @@
     z-index: 20;
     min-width: 200px;
     padding: var(--s-1);
-    background: var(--n-1);
-    border: 1px solid var(--n-4);
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
     box-shadow: var(--shadow-pop);
     visibility: hidden;
   }
   .menu.placed {
     visibility: visible;
-    animation: pop 100ms ease-out;
-  }
-  @keyframes pop {
-    from {
-      opacity: 0;
-      transform: scale(0.97);
-    }
+    transform-origin: top left;
+    animation: pop-in var(--enter);
   }
   .emojis {
     display: flex;
     gap: 2px;
     padding-bottom: var(--s-1);
     margin-bottom: var(--s-1);
-    border-bottom: 1px solid var(--n-4);
+    border-bottom: 1px solid var(--line);
   }
   .emojis.only {
     padding: 0;
@@ -217,7 +214,7 @@
     color: var(--n-6);
   }
   .emojis button.mine {
-    background: var(--accent-soft);
+    background: var(--n-4);
   }
   .items {
     display: flex;
@@ -227,7 +224,7 @@
     display: flex;
     align-items: center;
     gap: var(--s-3);
-    height: 32px;
+    height: var(--row);
     padding: 0 var(--s-2);
     border-radius: var(--r-sm);
     color: var(--n-7);

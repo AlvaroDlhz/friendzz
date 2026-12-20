@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { t } from '../lib/i18n.svelte';
   import { message as errorText } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
@@ -10,8 +11,9 @@
     name,
     image,
     save,
+    card,
   }: {
-    label: string;
+    label?: string;
     /** Para el color y la inicial cuando no hay imagen. */
     id: string;
     name: string;
@@ -19,6 +21,11 @@
     image: string | null;
     /** Guarda la imagen nueva (JPEG en base64) o la quita con `null`. */
     save: (data: string | null) => Promise<void>;
+    /**
+     * Otra forma de enseñar la imagen actual, en lugar de la foto con sus
+     * botones. También admite soltarle una imagen encima (`over`).
+     */
+    card?: Snippet<[{ pick: () => void; remove: () => void; busy: boolean; over: boolean }]>;
   } = $props();
 
   const MAX_FILE = 20 * 1024 * 1024;
@@ -32,7 +39,27 @@
     const file = (e.currentTarget as HTMLInputElement).files?.[0];
     // Permite volver a elegir el mismo archivo.
     if (input) input.value = '';
-    if (!file) return;
+    if (file) take(file);
+  }
+
+  /** Hay un archivo arrastrado encima. */
+  let over = $state(false);
+
+  function onDrag(e: DragEvent) {
+    if (!card || source || busy || !e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    over = true;
+  }
+
+  function onDrop(e: DragEvent) {
+    if (!over) return;
+    e.preventDefault();
+    over = false;
+    const file = e.dataTransfer?.files[0];
+    if (file) take(file);
+  }
+
+  function take(file: File) {
     error = '';
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
       error = t('Elige una imagen PNG, JPG o WebP.');
@@ -64,8 +91,16 @@
   }
 </script>
 
-<div class="field">
-  <span class="label">{label}</span>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="field"
+  ondragover={onDrag}
+  ondragleave={(e) => {
+    if (!(e.currentTarget as Node).contains(e.relatedTarget as Node | null)) over = false;
+  }}
+  ondrop={onDrop}
+>
+  {#if label}<span class="label">{label}</span>{/if}
   {#if source}
     <ImageCropper
       src={source}
@@ -77,6 +112,8 @@
         error = t('No se pudo abrir esa imagen. Prueba con otra.');
       }}
     />
+  {:else if card}
+    {@render card({ pick: () => input?.click(), remove: () => apply(null), busy, over })}
   {:else}
     <div class="current">
       <Avatar {id} {name} size={72} {image} />

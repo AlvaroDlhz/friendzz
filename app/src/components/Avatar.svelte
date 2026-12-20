@@ -51,8 +51,8 @@
     place-items: center;
     width: 100%;
     height: 100%;
-    color: #1a1d20;
-    font-weight: 700;
+    color: var(--on-primary);
+    font-weight: var(--w-strong);
     line-height: 1;
     user-select: none;
   }

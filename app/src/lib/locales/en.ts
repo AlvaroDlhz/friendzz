@@ -225,14 +225,11 @@ const messages: Messages = {
   'El servidor es tuyo: no puedes salir de él.': 'The server is yours: you can\'t leave it.',
   'el servidor necesita al menos un canal de texto': 'the server needs at least one text channel',
   'El servidor necesita al menos un canal de texto': 'The server needs at least one text channel',
-  'El tablero está vacío': 'The board is empty',
   'el tamaño del vídeo debe ser par y mayor que cero':
     'the video size must be even and greater than zero',
   'Elegir un emoji': 'Choose an emoji',
   'elemento no válido': 'invalid item',
   'elige antes un nombre': 'choose a name first',
-  'Elige una herramienta y dibuja. Todos los de este chat ven lo mismo, al momento.':
-    'Pick a tool and draw. Everyone in this chat sees the same thing, instantly.',
   'Elige una imagen PNG, JPG o WebP.': 'Choose a PNG, JPG or WebP image.',
   'Eliminar': 'Delete',
   'Eliminar (Supr)': 'Delete (Del)',
@@ -324,7 +321,6 @@ const messages: Messages = {
   'formato de audio no admitido': 'unsupported audio format',
   'formato de cámara desconocido': 'unknown camera format',
   'formato de imagen de la cámara': 'camera image format',
-  'Foto de perfil': 'Profile photo',
   'Fotos': 'Photos',
   'Fotos y capturas': 'Photos and screenshots',
   'Frase de estado': 'Status message',
@@ -1264,6 +1260,11 @@ const messages: Messages = {
   'Traer al frente': 'Bring to front',
   'Enviar al fondo ([)': 'Send to back ([)',
   'Enviar al fondo': 'Send to back',
+  'Cambios sin guardar': 'Unsaved changes',
+  'Descartar': 'Discard',
+  'Así te ven los demás': 'How others see you',
+  'Quitar foto': 'Remove photo',
+  'Suelta la foto aquí': 'Drop the photo here',
 };
 
 export default messages;

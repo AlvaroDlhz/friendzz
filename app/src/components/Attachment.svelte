@@ -156,10 +156,6 @@
     border-radius: var(--r-md);
     background: var(--n-0);
   }
-  .media:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
   .media img {
     display: block;
     width: 100%;
@@ -181,10 +177,10 @@
     align-items: center;
     justify-content: center;
     gap: var(--s-2);
-    background: rgb(13 16 18 / 0.62);
+    background: var(--veil);
     color: var(--n-8);
     font-size: var(--t-xs);
-    font-weight: 500;
+    font-weight: var(--w-medium);
   }
   .badge {
     display: grid;
@@ -192,8 +188,11 @@
     width: 44px;
     height: 44px;
     border-radius: 50%;
-    background: rgb(13 16 18 / 0.72);
+    background: var(--veil);
     color: var(--n-8);
+    transition:
+      background var(--fast),
+      color var(--fast);
   }
   .media > .badge {
     position: absolute;
@@ -201,8 +200,8 @@
     margin: auto;
   }
   .media:hover:not(:disabled) .badge {
-    background: var(--accent);
-    color: var(--n-0);
+    background: var(--primary);
+    color: var(--on-primary);
   }
   .note {
     font-size: var(--t-xs);
@@ -215,17 +214,14 @@
     width: 280px;
     max-width: 100%;
     padding: var(--s-2);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
-    background: rgb(13 16 18 / 0.28);
+    background: var(--quote);
     text-align: left;
     transition: background var(--fast);
   }
   .card:hover:not(:disabled) {
-    background: rgb(13 16 18 / 0.45);
-  }
-  .card:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+    background: var(--quote-hover);
   }
   .info {
     min-width: 0;
@@ -238,7 +234,7 @@
   .name {
     display: flex;
     min-width: 0;
-    font-weight: 500;
+    font-weight: var(--w-medium);
     color: var(--n-8);
   }
   .stem {
@@ -255,7 +251,7 @@
   .program .ext,
   .warn {
     color: var(--warning);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .sub {
     font-size: var(--t-xs);
@@ -264,8 +260,8 @@
   .track {
     display: block;
     height: 3px;
-    border-radius: 2px;
-    background: rgb(13 16 18 / 0.4);
+    border-radius: var(--r-full);
+    background: var(--line-strong);
     overflow: hidden;
   }
   .fill {

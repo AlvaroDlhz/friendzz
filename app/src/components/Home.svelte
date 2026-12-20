@@ -561,6 +561,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--s-6);
+    animation: fade-in var(--enter-slow);
   }
   header {
     display: flex;
@@ -593,13 +594,13 @@
     align-items: center;
     gap: var(--s-2);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--n-6);
   }
   h2 .n {
-    color: var(--n-5);
+    color: var(--n-6);
   }
   ul {
     list-style: none;
@@ -607,12 +608,13 @@
     padding: 0;
   }
   .card {
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
-    background: var(--n-2);
+    background: var(--panel);
     overflow: hidden;
   }
   .card li + li {
-    border-top: 1px solid var(--n-3);
+    border-top: 1px solid var(--line);
   }
   .row,
   .room {
@@ -627,7 +629,7 @@
     transition: background var(--fast);
   }
   .row:hover {
-    background: var(--n-3);
+    background: var(--n-2);
   }
   .mark {
     flex: none;
@@ -635,7 +637,8 @@
     height: 40px;
     display: grid;
     place-items: center;
-    border-radius: 11px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
     background: var(--n-3);
     color: var(--n-6);
   }
@@ -661,7 +664,7 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .channel {
     flex: none;
@@ -703,7 +706,7 @@
     background: var(--accent-soft);
     color: var(--accent);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .meta {
     flex: none;
@@ -720,10 +723,10 @@
     padding: 0 6px;
     display: grid;
     place-items: center;
-    border-radius: var(--r-full);
+    border-radius: var(--r-xs);
     background: var(--accent);
     color: var(--on-accent);
-    font-weight: 700;
+    font-weight: var(--w-strong);
   }
   .faces {
     flex: none;
@@ -735,8 +738,8 @@
     position: relative;
     display: flex;
     margin-left: -6px;
-    border-radius: 9px;
-    box-shadow: 0 0 0 2px var(--n-2);
+    border-radius: var(--r-sm);
+    box-shadow: 0 0 0 2px var(--panel);
     transition: box-shadow var(--fast);
   }
   .face.speaking {
@@ -759,7 +762,7 @@
     margin-left: var(--s-2);
     color: var(--n-6);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .chevron {
     flex: none;
@@ -779,7 +782,7 @@
     align-items: center;
     gap: var(--s-3);
     padding: var(--s-2) 0;
-    border-top: 1px solid var(--n-3);
+    border-top: 1px solid var(--line);
   }
   .players .btn {
     flex: none;
@@ -794,7 +797,7 @@
     flex: none;
     color: var(--accent);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .none {
     color: var(--n-6);
@@ -811,13 +814,17 @@
     align-items: center;
     gap: var(--s-3);
     padding: var(--s-2) var(--s-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
-    background: var(--n-2);
+    background: var(--panel);
     text-align: left;
-    transition: background var(--fast);
+    transition:
+      background var(--fast),
+      border-color var(--fast);
   }
   .person:hover {
-    background: var(--n-3);
+    background: var(--n-2);
+    border-color: var(--line-strong);
   }
   .person .preview {
     font-size: var(--t-xs);

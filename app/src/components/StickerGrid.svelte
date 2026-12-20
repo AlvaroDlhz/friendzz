@@ -408,7 +408,7 @@
     padding: 0 var(--s-2) var(--s-1);
     overflow-x: auto;
     scrollbar-width: none;
-    border-bottom: 1px solid var(--n-3);
+    border-bottom: 1px solid var(--line);
   }
   .nav button {
     flex: none;
@@ -440,7 +440,7 @@
     gap: var(--s-1);
     min-height: 32px;
     padding: var(--s-1) var(--s-1) 0;
-    background: var(--n-1);
+    background: var(--raised);
   }
   h3 {
     flex: 1;
@@ -450,7 +450,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     color: var(--n-6);
   }
   .icon {
@@ -473,14 +473,14 @@
     height: 28px;
     padding: 0 var(--s-2);
     background: var(--n-0);
-    border: 1px solid var(--n-4);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
     color: var(--n-8);
     font-size: var(--t-sm);
   }
   .rename:focus {
     outline: none;
-    border-color: var(--accent);
+    border-color: var(--line-focus);
   }
   .tools {
     display: flex;
@@ -494,16 +494,17 @@
     display: inline-flex;
     align-items: center;
     gap: var(--s-1);
-    height: 26px;
+    height: 28px;
     padding: 0 var(--s-2);
     border-radius: var(--r-sm);
-    color: var(--accent);
+    color: var(--n-8);
+    transition: background var(--fast);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .text:hover:not(:disabled),
   .text:focus-visible {
-    background: var(--accent-soft);
+    background: var(--n-3);
   }
   .text.danger {
     color: var(--danger);
@@ -568,7 +569,7 @@
   .drop:hover:not(:disabled),
   .drop:focus-visible {
     background: var(--danger);
-    color: #1d0b0c;
+    color: var(--on-danger);
   }
   .saving {
     display: flex;
@@ -609,7 +610,6 @@
   }
   .new .input {
     flex: none;
-    height: 36px;
   }
   .new .scroll {
     padding: 0;

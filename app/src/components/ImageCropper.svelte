@@ -95,7 +95,7 @@
     const ctx = canvas.getContext('2d');
     if (!ctx) return onerror();
     // Fondo para las imágenes con transparencia, que el JPEG no conserva.
-    ctx.fillStyle = '#1c1f22';
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--n-3').trim();
     ctx.fillRect(0, 0, OUTPUT, OUTPUT);
     ctx.imageSmoothingQuality = 'high';
     const side = FRAME / scale;
@@ -180,17 +180,13 @@
     /* La misma proporción de esquinas que los avatares. */
     border-radius: 28%;
     background: var(--n-0);
-    box-shadow: 0 0 0 1px var(--n-4);
+    box-shadow: 0 0 0 1px var(--line-strong);
     cursor: grab;
     touch-action: none;
     user-select: none;
   }
   .frame:active {
     cursor: grabbing;
-  }
-  .frame:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
   }
   img {
     position: absolute;
@@ -213,7 +209,6 @@
   .zoom input {
     flex: 1;
     min-width: 0;
-    accent-color: var(--accent);
   }
   .buttons {
     display: flex;

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
   import type { Snippet } from 'svelte';
+  import { leaves } from '../lib/motion';
   import Icon from './Icon.svelte';
 
   let {
@@ -21,21 +22,38 @@
   $effect(() => {
     dialog?.showModal();
   });
+
+  // Se avisa en el momento: el evento `close` del navegador llega un poco
+  // después y dejaría un hueco antes de la animación de salida.
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    dialog?.close();
+    onclose();
+  }
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog
   class:wide
   bind:this={dialog}
-  onclose={onclose}
+  use:leaves={{ veil: true }}
+  onclose={close}
+  oncancel={(e) => {
+    // El de un selector de archivos también sube hasta aquí.
+    if (e.target !== dialog) return;
+    e.preventDefault();
+    close();
+  }}
   onclick={(e) => {
-    if (e.target === dialog) dialog?.close();
+    if (e.target === dialog) close();
   }}
 >
   <div class="panel">
     <header>
       <h2>{title}</h2>
-      <button class="icon-btn" onclick={() => dialog?.close()} aria-label={t('Cerrar')}>
+      <button class="icon-btn" onclick={close} aria-label={t('Cerrar')}>
         <Icon name="x" />
       </button>
     </header>
@@ -47,9 +65,9 @@
   dialog {
     width: min(440px, calc(100vw - 32px));
     padding: 0;
-    border: 1px solid var(--n-4);
-    border-radius: var(--r-md);
-    background: var(--n-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-xl);
+    background: var(--raised);
     color: inherit;
     box-shadow: var(--shadow-pop);
   }
@@ -57,16 +75,14 @@
     width: min(720px, calc(100vw - 32px));
   }
   dialog::backdrop {
-    background: rgba(5, 7, 8, 0.7);
+    background: var(--scrim);
+    backdrop-filter: blur(6px);
   }
   dialog[open] {
-    animation: pop 160ms ease-out;
+    animation: pop-in var(--enter);
   }
-  @keyframes pop {
-    from {
-      opacity: 0;
-      transform: translateY(8px);
-    }
+  dialog[open]::backdrop {
+    animation: fade-in var(--enter);
   }
   .panel {
     display: flex;

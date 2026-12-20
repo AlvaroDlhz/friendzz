@@ -232,14 +232,11 @@ const messages: Messages = {
     'der Server braucht mindestens einen Textkanal',
   'El servidor necesita al menos un canal de texto':
     'Der Server braucht mindestens einen Textkanal',
-  'El tablero está vacío': 'Das Board ist leer',
   'el tamaño del vídeo debe ser par y mayor que cero':
     'die Videogröße muss gerade und größer als null sein',
   'Elegir un emoji': 'Emoji auswählen',
   'elemento no válido': 'ungültiges Element',
   'elige antes un nombre': 'wähle zuerst einen Namen',
-  'Elige una herramienta y dibuja. Todos los de este chat ven lo mismo, al momento.':
-    'Wähle ein Werkzeug und zeichne. Alle in diesem Chat sehen sofort dasselbe.',
   'Elige una imagen PNG, JPG o WebP.': 'Wähle ein PNG-, JPG- oder WebP-Bild.',
   'Eliminar': 'Löschen',
   'Eliminar (Supr)': 'Löschen (Entf)',
@@ -330,7 +327,6 @@ const messages: Messages = {
   'formato de audio no admitido': 'nicht unterstütztes Audioformat',
   'formato de cámara desconocido': 'unbekanntes Kameraformat',
   'formato de imagen de la cámara': 'Bildformat der Kamera',
-  'Foto de perfil': 'Profilbild',
   'Fotos': 'Fotos',
   'Fotos y capturas': 'Fotos und Screenshots',
   'Frase de estado': 'Statusnachricht',
@@ -1287,6 +1283,11 @@ const messages: Messages = {
   'Traer al frente': 'In den Vordergrund',
   'Enviar al fondo ([)': 'In den Hintergrund ([)',
   'Enviar al fondo': 'In den Hintergrund',
+  'Cambios sin guardar': 'Nicht gespeicherte Änderungen',
+  'Descartar': 'Verwerfen',
+  'Así te ven los demás': 'So sehen dich die anderen',
+  'Quitar foto': 'Foto entfernen',
+  'Suelta la foto aquí': 'Foto hier ablegen',
 };
 
 export default messages;

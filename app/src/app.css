@@ -1,18 +1,42 @@
-/* Sistema visual de friendzz: tranquilo, compacto y cálido.
-   Neutros fríos y oscuros hacen casi todo el trabajo; el verde pastel se reserva
-   para la acción principal, la selección y los avisos de no leído. */
+/* Sistema visual de friendzz: sobrio, preciso y callado.
+   Grises neutros y negro hacen casi todo el trabajo: la zona central es lo más
+   oscuro y los paneles van un punto por encima, separados por líneas finas. La
+   acción principal es casi blanca; el verde se reserva para lo que está vivo:
+   en línea, no leído y menciones. */
 
 :root {
   /* Neutros, de más oscuro a más claro */
-  --n-0: #0d1012;
-  --n-1: #13171a;
-  --n-2: #191e22;
-  --n-3: #21282e;
-  --n-4: #2c353d;
-  --n-5: #4a5661;
-  --n-6: #93a0ac;
-  --n-7: #cdd5dc;
-  --n-8: #f1f4f7;
+  --n-0: #0a0a0a;
+  --n-1: #121212;
+  --n-2: #181818;
+  --n-3: #222222;
+  --n-4: #2e2e2e;
+  /* Solo para adornos y bordes: como texto no llega al contraste mínimo. */
+  --n-5: #666666;
+  --n-6: #a1a1a1;
+  --n-7: #d4d4d4;
+  --n-8: #f5f5f5;
+
+  /* Superficies */
+  --canvas: var(--n-0);
+  --panel: var(--n-1);
+  --raised: #1b1b1b;
+  --scrim: rgba(0, 0, 0, 0.6);
+  /* Velos sobre fotos y vídeos, para que se lean los rótulos */
+  --veil-soft: rgba(10, 10, 10, 0.4);
+  --veil: rgba(10, 10, 10, 0.72);
+  --veil-strong: rgba(10, 10, 10, 0.93);
+
+  /* Líneas: blancas y casi transparentes, valen sobre cualquier superficie */
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --line-focus: rgba(255, 255, 255, 0.36);
+
+  /* Acción principal */
+  --primary: #ededed;
+  --primary-hover: #ffffff;
+  --primary-press: #cfcfcf;
+  --on-primary: #111111;
 
   /* Acento */
   --accent: #9fd0ab;
@@ -21,15 +45,19 @@
   --accent-soft: rgba(159, 208, 171, 0.14);
   --on-accent: #0f2016;
 
-  /* Burbujas de chat: las mías llevan un tinte del acento */
-  --bubble-mine: #263a2d;
-  --bubble-other: var(--n-3);
+  /* Burbujas de chat: las mías, un gris más claro; las demás, casi el fondo */
+  --bubble-mine: #2a2a2a;
+  --bubble-other: var(--n-2);
+  --quote: rgba(0, 0, 0, 0.22);
+  --quote-hover: rgba(0, 0, 0, 0.4);
 
   /* Semánticos */
   --success: #4cc38a;
   --warning: #e3b55f;
   --danger: #f07178;
+  --danger-hover: #f58a90;
   --danger-soft: rgba(240, 113, 120, 0.14);
+  --on-danger: #1d0b0c;
 
   /* Espaciado (base 4) */
   --s-1: 4px;
@@ -40,23 +68,50 @@
   --s-6: 32px;
   --s-7: 48px;
 
+  /* Anchos de las barras laterales */
+  --sidebar-w: 280px;
+  /* A media pantalla se estrecha para dejar sitio al chat. */
+  --rail-w: clamp(200px, 20vw, 288px);
+
   /* Tipografía */
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
   --mono: ui-monospace, 'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+  --t-2xs: 11px;
   --t-xs: 12px;
   --t-sm: 14px;
   --t-md: 16px;
   --t-lg: 20px;
   --t-xl: 24px;
+  --w-medium: 500;
+  --w-strong: 600;
 
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 16px;
+  --r-xs: 5px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --r-xl: 22px;
   --r-full: 999px;
 
-  --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.35), 0 16px 40px rgba(0, 0, 0, 0.45);
+  /* Corta a propósito: sobre un fondo casi negro no hay tonos para un
+     difuminado ancho y se ve a franjas. Lo que flota se separa por su gris y
+     su línea. */
+  --shadow-pop: 0 1px 3px rgba(0, 0, 0, 0.5);
 
-  --fast: 120ms ease-out;
+  /* Alturas comunes: controles (botones, campos, pestañas) y filas de lista */
+  --control: 36px;
+  --row: 34px;
+
+  /* Movimiento: breve y sin rebotes. Se entra frenando y se sale acelerando.
+     Las duraciones van en ms: `lib/motion.ts` las lee. */
+  --d-fast: 130ms;
+  --d-base: 190ms;
+  --d-slow: 240ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --fast: var(--d-fast) var(--ease);
+  --enter: var(--d-base) var(--ease-out);
+  --enter-slow: var(--d-slow) var(--ease-out);
 }
 
 *,
@@ -73,7 +128,7 @@ body,
 }
 
 body {
-  background: var(--n-2);
+  background: var(--canvas);
   color: var(--n-7);
   font: 400 var(--t-sm) / 1.5 var(--font);
   -webkit-font-smoothing: antialiased;
@@ -92,11 +147,13 @@ h2,
 h3 {
   color: var(--n-8);
   line-height: 1.25;
-  font-weight: 600;
+  font-weight: var(--w-strong);
+  letter-spacing: -0.01em;
 }
 
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -114,12 +171,12 @@ button:disabled {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--n-7);
   outline-offset: 2px;
 }
 
 ::selection {
-  background: var(--accent-soft);
+  background: var(--line-focus);
 }
 
 /* Barras de desplazamiento discretas */
@@ -135,46 +192,95 @@ button:disabled {
   align-items: center;
   justify-content: center;
   gap: var(--s-2);
-  height: 36px;
+  height: var(--control);
   padding: 0 var(--s-4);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
-  font-weight: 600;
+  font-weight: var(--w-medium);
   white-space: nowrap;
   transition:
     background var(--fast),
-    color var(--fast);
+    border-color var(--fast),
+    color var(--fast),
+    transform var(--fast);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .btn.primary {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 .btn.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--primary-hover);
 }
 .btn.primary:active:not(:disabled) {
-  background: var(--accent-press);
+  background: var(--primary-press);
 }
 
 .btn.quiet {
   background: var(--n-3);
+  border-color: var(--line);
   color: var(--n-7);
 }
 .btn.quiet:hover:not(:disabled) {
   background: var(--n-4);
+  border-color: var(--line-strong);
   color: var(--n-8);
 }
 
 .btn.danger {
   background: var(--danger);
-  color: #1d0b0c;
+  color: var(--on-danger);
 }
 .btn.danger:hover:not(:disabled) {
-  background: #f58a90;
+  background: var(--danger-hover);
 }
 
 .btn:disabled {
   opacity: 0.45;
+}
+
+.btn.small {
+  height: 28px;
+  padding: 0 var(--s-3);
+  font-size: var(--t-xs);
+}
+
+/* Interruptor: encendido es algo vivo, por eso va en verde. */
+.switch {
+  flex: none;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: var(--r-full);
+  background: var(--n-4);
+  transition: background var(--fast);
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--n-8);
+  transition: transform var(--fast);
+}
+.switch.on {
+  background: var(--accent);
+}
+.switch.on::after {
+  transform: translateX(16px);
+  background: var(--on-accent);
+}
+
+input[type='checkbox'],
+input[type='radio'],
+input[type='range'] {
+  accent-color: var(--primary);
 }
 
 .field {
@@ -186,30 +292,33 @@ button:disabled {
 .field > label,
 .label {
   font-size: var(--t-xs);
-  font-weight: 600;
+  font-weight: var(--w-medium);
   color: var(--n-6);
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
 }
 
 .input {
   width: 100%;
-  height: 40px;
+  height: var(--control);
   padding: 0 var(--s-3);
   background: var(--n-0);
-  border: 1px solid var(--n-4);
+  border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
   color: var(--n-8);
-  transition: border-color var(--fast);
+  transition:
+    border-color var(--fast),
+    box-shadow var(--fast);
 }
 .input::placeholder {
-  color: var(--n-5);
+  color: var(--n-6);
 }
 .input:hover {
   border-color: var(--n-5);
 }
 .input:focus-visible {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--line-focus);
+  box-shadow: 0 0 0 3px var(--line);
 }
 
 .hint {
@@ -231,7 +340,11 @@ button:disabled {
   color: var(--n-6);
   transition:
     background var(--fast),
-    color var(--fast);
+    color var(--fast),
+    transform var(--fast);
+}
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.92);
 }
 .icon-btn:hover {
   background: var(--n-3);
@@ -253,10 +366,37 @@ button:disabled {
   }
 }
 
+/* Entradas comunes: todas las piezas aparecen igual. */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after,
+  *::backdrop {
     transition: none !important;
     animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+  }
+  /* Sigue indicando que se espera, pero despacio. */
+  .spinner {
+    animation-duration: 2.4s !important;
   }
 }
 

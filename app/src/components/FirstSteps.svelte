@@ -135,24 +135,21 @@
     align-items: center;
     gap: var(--s-2);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--n-6);
   }
   h2 .n {
-    color: var(--n-5);
-  }
-  .small {
-    padding: var(--s-1) var(--s-2);
-    font-size: var(--t-xs);
+    color: var(--n-6);
   }
   ol {
     list-style: none;
     margin: 0;
     padding: 0;
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
-    background: var(--n-2);
+    background: var(--panel);
     overflow: hidden;
   }
   li {
@@ -163,7 +160,7 @@
     padding: var(--s-4);
   }
   li + li {
-    border-top: 1px solid var(--n-3);
+    border-top: 1px solid var(--line);
   }
   li.ok {
     padding-block: var(--s-3);
@@ -178,7 +175,7 @@
     background: var(--n-3);
     color: var(--n-7);
     font-size: var(--t-sm);
-    font-weight: 700;
+    font-weight: var(--w-strong);
   }
   .num.ok {
     background: var(--accent-soft);
@@ -192,7 +189,7 @@
   }
   .title {
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   li.ok .title {
     color: var(--n-6);

@@ -5,8 +5,10 @@
   import type { CalendarEvent } from '../lib/api';
   import { formatTime } from '../lib/format';
   import { compare, dateFormat, i18n, t, tn } from '../lib/i18n.svelte';
+  import { arrives } from '../lib/motion';
   import { spell } from '../lib/spell.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
+  import { stepper } from '../lib/wheel';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -88,19 +90,33 @@
   const fullDay = (day: Day) =>
     dateFormat({ weekday: 'long', day: 'numeric', month: 'long' }).format(dateOf(day));
 
-  function shift(by: number) {
-    const next = new Date(month.y, month.m + by, 1);
-    month = { y: next.getFullYear(), m: next.getMonth() };
+  let root = $state<HTMLElement>();
+  let sheet = $state<HTMLElement>();
+
+  /** Cambia el mes a la vista; llega del lado hacia el que se va. */
+  function show(y: number, m: number) {
+    const ahead = y * 12 + m - (month.y * 12 + month.m);
+    if (ahead === 0) return;
+    month = { y, m };
+    if (sheet) arrives(sheet, ahead > 0 ? 1 : -1);
   }
 
+  function shift(by: number) {
+    const next = new Date(month.y, month.m + by, 1);
+    show(next.getFullYear(), next.getMonth());
+  }
+
+  // La rueda también pasa los meses: abajo, el siguiente; arriba, el anterior.
+  const onWheel = stepper(shift, () => root);
+
   function goToday() {
-    month = { y: today.y, m: today.m };
+    show(today.y, today.m);
     selected = today;
   }
 
   function pick(day: Day) {
     selected = day;
-    if (day.m !== month.m || day.y !== month.y) month = { y: day.y, m: day.m };
+    show(day.y, day.m);
   }
 
   // ── Eventos ───────────────────────────────────────────────────────────
@@ -265,8 +281,8 @@
   let width = $state(0);
 </script>
 
-<section class="calendar" class:narrow={width > 0 && width < 760} bind:clientWidth={width}>
-  <div class="main">
+<section class="calendar" class:narrow={width > 0 && width < 760} bind:clientWidth={width} bind:this={root}>
+  <div class="main" onwheel={onWheel}>
     <div class="bar">
       <button class="icon-btn" onclick={() => shift(-1)} title={t('Mes anterior')} aria-label={t('Mes anterior')}>
         <Icon name="chevronLeft" size={18} />
@@ -291,44 +307,46 @@
           <span role="columnheader">{name}</span>
         {/each}
       </div>
-      {#each weeks as week, w (w)}
-        <div class="week" role="row">
-          {#each week as day (keyOf(day))}
-            {@const list = byDay[keyOf(day)] ?? []}
-            <button
-              class="day"
-              class:other={day.m !== month.m}
-              class:today={sameDay(day, today)}
-              class:selected={sameDay(day, selected)}
-              role="gridcell"
-              aria-selected={sameDay(day, selected)}
-              aria-label={list.length > 0
-                ? `${fullDay(day)}, ${tn(list.length, '{n} evento', '{n} eventos')}`
-                : fullDay(day)}
-              onclick={() => pick(day)}
-            >
-              <span class="num">{day.d}</span>
-              {#each list.slice(0, list.length > 3 ? 2 : 3) as event (event.id)}
-                <span class="chip" style:--c={COLORS[event.color] ?? COLORS[0]}>
-                  {#if event.private}<Icon name="lock" size={10} />{/if}
-                  {#if !event.allDay}<span class="at">{formatTime(event.start)}</span>{/if}
-                  <span class="what">{event.title}</span>
-                </span>
-              {/each}
-              {#if list.length > 3}
-                <span class="more">{t('{n} más', { n: list.length - 2 })}</span>
-              {/if}
-              {#if list.length > 0}
-                <span class="dots" aria-hidden="true">
-                  {#each list.slice(0, 4) as event (event.id)}
-                    <span style:--c={COLORS[event.color] ?? COLORS[0]}></span>
-                  {/each}
-                </span>
-              {/if}
-            </button>
-          {/each}
-        </div>
-      {/each}
+      <div class="sheet" role="rowgroup" bind:this={sheet}>
+        {#each weeks as week, w (w)}
+          <div class="week" role="row">
+            {#each week as day (keyOf(day))}
+              {@const list = byDay[keyOf(day)] ?? []}
+              <button
+                class="day"
+                class:other={day.m !== month.m}
+                class:today={sameDay(day, today)}
+                class:selected={sameDay(day, selected)}
+                role="gridcell"
+                aria-selected={sameDay(day, selected)}
+                aria-label={list.length > 0
+                  ? `${fullDay(day)}, ${tn(list.length, '{n} evento', '{n} eventos')}`
+                  : fullDay(day)}
+                onclick={() => pick(day)}
+              >
+                <span class="num">{day.d}</span>
+                {#each list.slice(0, list.length > 3 ? 2 : 3) as event (event.id)}
+                  <span class="chip" style:--c={COLORS[event.color] ?? COLORS[0]}>
+                    {#if event.private}<Icon name="lock" size={10} />{/if}
+                    {#if !event.allDay}<span class="at">{formatTime(event.start)}</span>{/if}
+                    <span class="what">{event.title}</span>
+                  </span>
+                {/each}
+                {#if list.length > 3}
+                  <span class="more">{t('{n} más', { n: list.length - 2 })}</span>
+                {/if}
+                {#if list.length > 0}
+                  <span class="dots" aria-hidden="true">
+                    {#each list.slice(0, 4) as event (event.id)}
+                      <span style:--c={COLORS[event.color] ?? COLORS[0]}></span>
+                    {/each}
+                  </span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/each}
+      </div>
     </div>
   </div>
 
@@ -520,7 +538,8 @@
     flex: 1;
     min-height: 0;
     display: flex;
-    background: var(--n-1);
+    background: var(--canvas);
+    animation: fade-in var(--enter);
   }
   .main {
     flex: 1;
@@ -538,8 +557,13 @@
   .bar h2 {
     margin: 0 var(--s-2);
     font-size: var(--t-lg);
-    font-weight: 700;
+    font-weight: var(--w-strong);
     color: var(--n-8);
+    /* En una línea: si no, la cuadrícula saltaría con los meses largos. */
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .bar h2::first-letter {
     text-transform: uppercase;
@@ -548,6 +572,7 @@
     flex: 1;
   }
   .btn {
+    flex: none;
     display: inline-flex;
     align-items: center;
     gap: var(--s-2);
@@ -558,20 +583,27 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--n-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
     overflow: hidden;
-    background: var(--n-2);
+    background: var(--panel);
   }
   .weekdays,
   .week {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
   }
+  /* Las semanas: lo que se mueve al cambiar de mes. */
+  .sheet {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
   .weekdays span {
     padding: var(--s-2) var(--s-2);
     font-size: var(--t-xs);
-    font-weight: 700;
+    font-weight: var(--w-strong);
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--n-6);
@@ -579,7 +611,7 @@
   .week {
     flex: 1;
     min-height: 0;
-    border-top: 1px solid var(--n-3);
+    border-top: 1px solid var(--line);
   }
   .day {
     min-width: 0;
@@ -591,18 +623,22 @@
     padding: var(--s-1);
     text-align: left;
     overflow: hidden;
-    border-left: 1px solid var(--n-3);
+    border-left: 1px solid var(--line);
     transition: background var(--fast);
   }
   .day:first-child {
     border-left: none;
   }
   .day:hover {
-    background: var(--n-3);
+    background: var(--n-2);
+  }
+  /* La cuadrícula recorta lo que sale: el marco del foco va por dentro. */
+  .day:focus-visible {
+    outline-offset: -2px;
   }
   .day.selected {
     background: var(--n-3);
-    box-shadow: inset 0 0 0 1px var(--accent);
+    box-shadow: inset 0 0 0 1px var(--line-focus);
   }
   .num {
     align-self: flex-start;
@@ -613,16 +649,23 @@
     place-items: center;
     border-radius: var(--r-full);
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     font-variant-numeric: tabular-nums;
     color: var(--n-8);
   }
+  /* Los días de los meses vecinos, apagados: de un vistazo se ve cuál es el
+     mes. Al señalarlos suben, porque se pueden pulsar. */
   .other .num {
     color: var(--n-5);
   }
+  .other:hover .num,
+  .other:focus-visible .num,
+  .other.selected .num {
+    color: var(--n-7);
+  }
   .today .num {
-    background: var(--accent);
-    color: var(--on-accent);
+    background: var(--primary);
+    color: var(--on-primary);
   }
   .chip {
     display: flex;
@@ -630,15 +673,21 @@
     gap: var(--s-1);
     min-width: 0;
     padding: 1px var(--s-1);
-    border-left: 3px solid var(--c);
-    border-radius: 3px;
+    border-left: 2px solid var(--c);
+    border-radius: var(--r-xs);
     background: color-mix(in srgb, var(--c) 16%, transparent);
     color: var(--n-8);
     font-size: var(--t-xs);
     line-height: 1.5;
   }
-  .other .chip {
-    opacity: 0.55;
+  .other .chip,
+  .other .more,
+  .other .dots {
+    opacity: 0.45;
+    transition: opacity var(--fast);
+  }
+  .other:is(:hover, :focus-visible, .selected) :is(.chip, .more, .dots) {
+    opacity: 1;
   }
   .at {
     flex: none;
@@ -649,7 +698,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-weight: 600;
+    font-weight: var(--w-strong);
   }
   .more {
     padding: 0 var(--s-1);
@@ -676,19 +725,20 @@
     flex-direction: column;
     gap: var(--s-3);
     padding: var(--s-4);
-    border-left: 1px solid var(--n-3);
+    border-left: 1px solid var(--line);
+    background: var(--panel);
     overflow-y: auto;
   }
   .agenda header {
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    min-height: 34px;
+    min-height: var(--control);
   }
   .agenda h3 {
     margin: 0;
-    font-size: var(--t-md, 1rem);
-    font-weight: 700;
+    font-size: var(--t-md);
+    font-weight: var(--w-strong);
     color: var(--n-8);
   }
   .agenda h3::first-letter {
@@ -696,11 +746,12 @@
   }
   .tag {
     padding: 1px var(--s-2);
-    border-radius: var(--r-full);
-    background: var(--accent);
-    color: var(--on-accent);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xs);
+    background: var(--n-3);
+    color: var(--n-7);
     font-size: var(--t-xs);
-    font-weight: 700;
+    font-weight: var(--w-strong);
   }
   ul {
     list-style: none;
@@ -715,7 +766,7 @@
     align-items: flex-start;
     gap: var(--s-2);
     padding: var(--s-3);
-    border: 1px solid var(--n-3);
+    border: 1px solid var(--line);
     border-left: 3px solid var(--c);
     border-radius: var(--r-md);
     background: var(--n-2);
@@ -731,7 +782,7 @@
     margin: 0;
   }
   .title {
-    font-weight: 600;
+    font-weight: var(--w-strong);
     color: var(--n-8);
     overflow-wrap: anywhere;
   }
@@ -778,11 +829,16 @@
     flex-direction: column;
     overflow-y: auto;
   }
+  .narrow .bar h2 {
+    margin: 0 var(--s-1);
+    font-size: var(--t-md);
+  }
   .narrow .main {
     flex: none;
     padding: var(--s-3);
   }
-  .narrow .grid {
+  .narrow .grid,
+  .narrow .sheet {
     flex: none;
   }
   .narrow .week {
@@ -806,7 +862,7 @@
   .narrow .agenda {
     width: auto;
     border-left: none;
-    border-top: 1px solid var(--n-3);
+    border-top: 1px solid var(--line);
     overflow: visible;
     padding: var(--s-3);
   }
@@ -838,14 +894,10 @@
     color: var(--n-8);
     cursor: pointer;
   }
-  .tick input,
-  .person input {
-    accent-color: var(--accent);
-  }
   .label,
   legend {
     font-size: var(--t-sm);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     color: var(--n-7);
   }
   .colors {
@@ -857,15 +909,15 @@
     height: 24px;
     border-radius: var(--r-full);
     background: var(--c);
-    border: 2px solid var(--n-2);
-    box-shadow: 0 0 0 1px var(--n-4);
+    border: 2px solid var(--raised);
+    box-shadow: 0 0 0 1px var(--line-strong);
     transition: box-shadow var(--fast);
   }
   .swatch:hover {
     box-shadow: 0 0 0 1px var(--n-6);
   }
   .swatch.on {
-    box-shadow: 0 0 0 2px var(--accent);
+    box-shadow: 0 0 0 2px var(--n-8);
   }
   fieldset {
     margin: 0;
@@ -885,7 +937,7 @@
     display: flex;
     flex-direction: column;
     padding: var(--s-1);
-    border: 1px solid var(--n-4);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
   }
   .person {

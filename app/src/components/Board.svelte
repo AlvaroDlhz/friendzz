@@ -1,6 +1,13 @@
 <script lang="ts" module>
   import type { Item as Copied } from '../lib/board';
 
+  // El lienzo no entiende variables de CSS: se leen una vez de `app.css`.
+  const css = getComputedStyle(document.documentElement);
+  const INK = css.getPropertyValue('--primary').trim();
+  const KNOB = css.getPropertyValue('--n-2').trim();
+  const SHADE = css.getPropertyValue('--n-0').trim();
+  const HAZE = css.getPropertyValue('--line').trim();
+
   /** Dónde se dejó la vista de cada tablero, para volver al mismo sitio. */
   const cameras = new Map<string, { x: number; y: number; zoom: number }>();
   /**
@@ -169,7 +176,6 @@
   let sizeIndex = $state(1);
   let zoomShown = $state(100);
   let loading = $state(true);
-  let empty = $state(true);
   let selectedCount = $state(0);
   let canUndo = $state(false);
   let canRedo = $state(false);
@@ -373,7 +379,7 @@
     // Selección y recuadro de arrastre, con trazo de grosor fijo en pantalla.
     const px = 1 / camera.zoom;
     ctx.lineWidth = 1.5 * px;
-    ctx.strokeStyle = '#9fd0ab';
+    ctx.strokeStyle = INK;
     ctx.setLineDash([]);
     const many = selected.size > 1;
     for (const id of selected) {
@@ -399,7 +405,7 @@
         ctx!.fill();
         ctx!.stroke();
       };
-      ctx.fillStyle = '#14181b';
+      ctx.fillStyle = KNOB;
       if (f) {
         ctx.save();
         ctx.translate(f.cx, f.cy);
@@ -424,7 +430,7 @@
     }
     if (gesture?.kind === 'marquee') {
       const box = gesture.box;
-      ctx.fillStyle = 'rgba(159, 208, 171, 0.10)';
+      ctx.fillStyle = HAZE;
       ctx.fillRect(box.x, box.y, box.w, box.h);
       ctx.setLineDash([4 * px, 4 * px]);
       ctx.strokeRect(box.x, box.y, box.w, box.h);
@@ -435,9 +441,9 @@
     if (tool === 'eraser' && pointer && !spaceHeld && gesture?.kind !== 'pan') {
       ctx.beginPath();
       ctx.arc(pointer.x, pointer.y, eraserRadius(), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(241, 244, 247, 0.12)';
+      ctx.fillStyle = HAZE;
       ctx.fill();
-      ctx.strokeStyle = 'rgba(241, 244, 247, 0.8)';
+      ctx.strokeStyle = INK;
       ctx.lineWidth = 1.25 * px;
       ctx.stroke();
     }
@@ -461,7 +467,7 @@
     while (step < 16) step *= 4;
     const startX = ((camera.x % step) + step) % step;
     const startY = ((camera.y % step) + step) % step;
-    c.fillStyle = 'rgba(255, 255, 255, 0.07)';
+    c.fillStyle = HAZE;
     for (let x = startX; x < width; x += step) {
       for (let y = startY; y < height; y += step) c.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
     }
@@ -469,7 +475,7 @@
 
   function paintCursor(c: CanvasRenderingContext2D, x: number, y: number, name: string, tint: string) {
     c.fillStyle = tint;
-    c.strokeStyle = '#0d1012';
+    c.strokeStyle = SHADE;
     c.lineWidth = 1.5;
     c.lineJoin = 'round';
     c.beginPath();
@@ -487,14 +493,13 @@
     c.beginPath();
     c.roundRect(x + 12, y + 16, w, 20, 6);
     c.fill();
-    c.fillStyle = '#0d1012';
+    c.fillStyle = SHADE;
     c.fillText(label, x + 18, y + 26.5);
   }
 
   // ── Cambios ─────────────────────────────────────────────────────────
 
   function syncFlags() {
-    empty = items.size === 0;
     selectedCount = selected.size;
     canUndo = undoStack.length > 0;
     canRedo = redoStack.length > 0;
@@ -1645,6 +1650,8 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="board"
+  role="region"
+  aria-label={t('Tablero')}
   class:dropping
   data-bar={edge}
   bind:this={host}
@@ -1711,13 +1718,6 @@
 
   {#if loading}
     <div class="center"><span class="spinner"></span></div>
-  {:else if empty && !editing}
-    <div class="center">
-      <p class="lead">{t('El tablero está vacío')}</p>
-      <p class="hint">
-        {t('Elige una herramienta y dibuja. Todos los de este chat ven lo mismo, al momento.')}
-      </p>
-    </div>
   {/if}
 
   {#if barDrag}
@@ -1829,7 +1829,7 @@
 
   <div class="corner">
     <button class="tool" onclick={undo} disabled={!canUndo} title={t('Deshacer (Ctrl+Z)')} aria-label={t('Deshacer')}>
-      <Icon name="undo" size={18} />
+      <Icon name="undo" size={15} />
     </button>
     <button
       class="tool"
@@ -1838,15 +1838,15 @@
       title={t('Rehacer (Ctrl+Mayús+Z)')}
       aria-label={t('Rehacer')}
     >
-      <Icon name="redo" size={18} />
+      <Icon name="redo" size={15} />
     </button>
     <span class="sep"></span>
     <button class="tool" onclick={() => zoomBy(1 / 1.25)} title={t('Alejar')} aria-label={t('Alejar')}>
-      <Icon name="minus" size={18} />
+      <Icon name="minus" size={15} />
     </button>
     <button class="zoom" onclick={fit} title={t('Encuadrar todo')}>{zoomShown}%</button>
     <button class="tool" onclick={() => zoomBy(1.25)} title={t('Acercar')} aria-label={t('Acercar')}>
-      <Icon name="plus" size={18} />
+      <Icon name="plus" size={15} />
     </button>
   </div>
 
@@ -1867,7 +1867,8 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
-    background: var(--n-1);
+    background: var(--canvas);
+    animation: fade-in var(--enter);
   }
   .file {
     display: none;
@@ -1905,30 +1906,14 @@
     line-height: 1.25;
   }
   .editor::placeholder {
-    color: var(--n-5);
+    color: var(--n-6);
   }
   .center {
     position: absolute;
     inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--s-2);
-    padding: var(--s-6);
-    text-align: center;
+    display: grid;
+    place-items: center;
     pointer-events: none;
-  }
-  .lead {
-    margin: 0;
-    font-size: var(--t-md);
-    font-weight: 600;
-    color: var(--n-7);
-  }
-  .center .hint {
-    margin: 0;
-    max-width: 40ch;
-    font-size: var(--t-sm);
   }
   .toolbar,
   .corner,
@@ -1938,8 +1923,8 @@
     align-items: center;
     gap: 2px;
     padding: var(--s-1);
-    background: var(--n-2);
-    border: 1px solid var(--n-4);
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
     box-shadow: var(--shadow-pop);
   }
@@ -2028,7 +2013,7 @@
     align-self: stretch;
     width: 1px;
     margin: var(--s-1) var(--s-1);
-    background: var(--n-4);
+    background: var(--line-strong);
   }
   .toolbar[data-edge='left'] .rule,
   .toolbar[data-edge='right'] .rule {
@@ -2074,6 +2059,26 @@
     left: var(--s-3);
     bottom: var(--s-3);
   }
+  /* Más pequeña que la de dibujar: se usa menos. El número tiene sitio para
+     «800%», así la barra no cambia de ancho. */
+  .corner {
+    padding: 3px;
+  }
+  .corner .tool {
+    width: 28px;
+    height: 28px;
+  }
+  .corner .zoom {
+    width: 44px;
+    min-width: 0;
+    height: 28px;
+    padding: 0;
+    font-size: var(--t-2xs);
+  }
+  .corner .sep {
+    height: 16px;
+    margin: 0 3px;
+  }
   .board[data-bar='bottom'] .corner {
     top: var(--s-3);
     bottom: auto;
@@ -2109,12 +2114,12 @@
     color: var(--n-8);
   }
   .tool.on {
-    background: var(--accent);
-    color: var(--on-accent);
+    background: var(--primary);
+    color: var(--on-primary);
   }
   .tool.on:hover:not(:disabled) {
-    background: var(--accent-hover);
-    color: var(--on-accent);
+    background: var(--primary-hover);
+    color: var(--on-primary);
   }
   .tool:disabled {
     opacity: 0.35;
@@ -2140,15 +2145,15 @@
     height: 22px;
     border-radius: var(--r-full);
     background: var(--c);
-    border: 2px solid var(--n-2);
-    box-shadow: 0 0 0 1px var(--n-4);
+    border: 2px solid var(--raised);
+    box-shadow: 0 0 0 1px var(--line-strong);
     transition: box-shadow var(--fast);
   }
   .swatch:hover {
     box-shadow: 0 0 0 1px var(--n-6);
   }
   .swatch.on {
-    box-shadow: 0 0 0 2px var(--accent);
+    box-shadow: 0 0 0 2px var(--n-8);
   }
   .sizes {
     display: flex;
@@ -2167,7 +2172,7 @@
     width: 1px;
     height: 20px;
     margin: 0 var(--s-1);
-    background: var(--n-4);
+    background: var(--line-strong);
   }
   .zoom {
     min-width: 52px;
@@ -2176,8 +2181,9 @@
     border-radius: var(--r-sm);
     color: var(--n-7);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-medium);
     font-variant-numeric: tabular-nums;
+    transition: background var(--fast);
   }
   .zoom:hover {
     background: var(--n-3);
@@ -2188,7 +2194,7 @@
     gap: var(--s-2);
     padding: 2px var(--s-2);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     color: var(--n-7);
     white-space: nowrap;
   }

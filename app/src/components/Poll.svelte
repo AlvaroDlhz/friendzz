@@ -112,7 +112,7 @@
     margin: 0;
   }
   .question {
-    font-weight: 600;
+    font-weight: var(--w-strong);
     overflow-wrap: anywhere;
     user-select: text;
   }
@@ -134,14 +134,14 @@
   .option {
     position: relative;
     width: 100%;
-    min-height: 36px;
+    min-height: var(--control);
     display: flex;
     align-items: center;
     gap: var(--s-2);
     padding: var(--s-1) var(--s-3);
     border-radius: var(--r-sm);
-    background: rgba(0, 0, 0, 0.22);
-    box-shadow: inset 0 0 0 1px transparent;
+    background: var(--quote);
+    box-shadow: inset 0 0 0 1px var(--line);
     overflow: hidden;
     text-align: left;
     transition:
@@ -149,10 +149,10 @@
       box-shadow var(--fast);
   }
   .option:hover:not(:disabled) {
-    background: rgba(0, 0, 0, 0.32);
+    background: var(--quote-hover);
   }
   .option.on {
-    box-shadow: inset 0 0 0 1px var(--accent);
+    box-shadow: inset 0 0 0 1px var(--line-focus);
   }
   .option:disabled {
     cursor: default;
@@ -161,11 +161,11 @@
   .fill {
     position: absolute;
     inset: 0 auto 0 0;
-    background: rgba(255, 255, 255, 0.09);
-    transition: width 200ms ease-out;
+    background: var(--line);
+    transition: width var(--enter-slow);
   }
   .option.on .fill {
-    background: var(--accent-soft);
+    background: var(--line-strong);
   }
   .mark,
   .label,
@@ -178,15 +178,15 @@
     height: 16px;
     display: grid;
     place-items: center;
-    border-radius: 4px;
+    border-radius: var(--r-xs);
     box-shadow: inset 0 0 0 1.5px var(--n-5);
-    color: var(--on-accent);
+    color: var(--on-primary);
   }
   .mark.round {
     border-radius: 50%;
   }
   .on .mark {
-    background: var(--accent);
+    background: var(--primary);
     box-shadow: none;
   }
   .closed .option:not(.on) .mark {
@@ -201,7 +201,7 @@
     flex: none;
     color: var(--n-7);
     font-size: var(--t-xs);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     font-variant-numeric: tabular-nums;
   }
   .foot {
@@ -221,16 +221,11 @@
   }
   .link {
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     text-decoration: underline;
     text-underline-offset: 2px;
   }
   .link:hover {
-    color: var(--accent);
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .fill {
-      transition: none;
-    }
+    text-decoration-thickness: 2px;
   }
 </style>

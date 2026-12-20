@@ -123,13 +123,14 @@
   }
   li.open {
     background: var(--n-2);
+    box-shadow: inset 0 0 0 1px var(--line);
   }
   .row {
     display: flex;
     align-items: center;
     gap: var(--s-3);
     width: 100%;
-    height: 40px;
+    height: 44px;
     padding: 0 var(--s-2);
     border-radius: var(--r-sm);
     color: inherit;
@@ -137,7 +138,7 @@
     transition: background var(--fast);
   }
   .row:hover {
-    background: var(--n-3);
+    background: var(--n-2);
   }
   .card {
     display: flex;
@@ -212,14 +213,14 @@
   }
   .game strong {
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-strong);
     overflow-wrap: anywhere;
   }
   .game .hint {
     font-size: var(--t-xs);
   }
   .owner {
-    color: var(--accent);
+    color: var(--n-6);
     flex: none;
   }
 </style>

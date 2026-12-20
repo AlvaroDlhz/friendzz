@@ -13,6 +13,7 @@
   import { t } from '../lib/i18n.svelte';
   // Menú que se abre hacia arriba desde un botón de la barra de escritura.
   import { onMount, tick } from 'svelte';
+  import { leaves } from '../lib/motion';
   import Icon from './Icon.svelte';
 
   let {
@@ -78,6 +79,7 @@
   class="menu"
   class:placed
   bind:this={menu}
+  use:leaves
   style:left="{left}px"
   style:bottom="{bottom}px"
   role="menu"
@@ -112,21 +114,16 @@
     display: flex;
     flex-direction: column;
     padding: var(--s-1);
-    background: var(--n-1);
-    border: 1px solid var(--n-4);
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
     box-shadow: var(--shadow-pop);
     visibility: hidden;
   }
   .menu.placed {
     visibility: visible;
-    animation: rise 120ms ease-out;
-  }
-  @keyframes rise {
-    from {
-      opacity: 0;
-      transform: translateY(4px);
-    }
+    transform-origin: bottom left;
+    animation: pop-in var(--enter);
   }
   .label {
     padding: var(--s-2) var(--s-2) var(--s-1);
@@ -155,7 +152,8 @@
     height: 36px;
     border-radius: var(--r-sm);
     background: var(--n-3);
-    color: var(--accent);
+    border: 1px solid var(--line);
+    color: var(--n-7);
   }
   button:hover .icon,
   button:focus-visible .icon {
@@ -170,7 +168,7 @@
   }
   .name {
     color: var(--n-8);
-    font-weight: 600;
+    font-weight: var(--w-medium);
   }
   .hint {
     font-size: var(--t-xs);
@@ -181,7 +179,7 @@
     border-radius: var(--r-full);
     background: var(--n-3);
     color: var(--n-6);
-    font-size: 11px;
-    font-weight: 600;
+    font-size: var(--t-2xs);
+    font-weight: var(--w-strong);
   }
 </style>

@@ -70,7 +70,7 @@
     overflow: auto;
     padding: var(--s-3);
     background: var(--n-0);
-    border: 1px solid var(--n-3);
+    border: 1px solid var(--line);
     border-radius: var(--r-sm);
     color: var(--n-7);
     font: 12px / 1.5 var(--mono);
