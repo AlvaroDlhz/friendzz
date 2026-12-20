@@ -211,15 +211,16 @@ pub struct ServerView {
 pub struct HostView {
     pub id: String,
     pub name: String,
-    /// Es este equipo.
+    /// Es este equipo. Esto y `online` los rellena el nodo.
     pub mine: bool,
     /// Está conectado ahora mismo.
     pub online: bool,
     #[serde(skip)]
-    pub raw: [u8; 32],
+    pub(crate) raw: crate::event::DeviceId,
 }
 
-/// Una invitación mía que sigue valiendo.
+/// Una invitación mía que sigue valiendo, o que se anuló sin que yo lo
+/// pidiera.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteView {
@@ -229,6 +230,8 @@ pub struct InviteView {
     pub expires: Option<u64>,
     pub max_uses: Option<u32>,
     pub uses: u32,
+    /// Ya no vale: se anuló al quitar un dispositivo, mío o del dueño.
+    pub voided: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

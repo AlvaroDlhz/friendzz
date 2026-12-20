@@ -1076,7 +1076,6 @@ const messages: Messages = {
   'Principal': 'Main',
   'Dejar de compartir la pantalla': 'Stop sharing your screen',
   'Se dejó de compartir la pantalla: {reason}': 'Screen sharing stopped: {reason}',
-  'el vídeo no respondió': 'the video didn\'t respond',
   'compartir pantalla todavía no funciona en este sistema': 'screen sharing doesn\'t work on this system yet',
   'no se pudo leer la pantalla': 'couldn\'t read the screen',
   'Hecho': 'Done',

@@ -25,6 +25,8 @@ zeroize = "1"
 cpal = { version = "0.18", optional = true }
 opus-pure = "0.2"
 unicode-normalization = "0.1"
+# Las 12 palabras de la cuenta. Versión exacta: de ella depende recuperarla.
+bip39 = { version = "=3.0.0", default-features = false, features = ["std", "unicode-normalization", "zeroize", "spanish", "french", "italian", "portuguese"] }
 url = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 

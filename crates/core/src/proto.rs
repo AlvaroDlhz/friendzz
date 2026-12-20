@@ -11,9 +11,10 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    account::SignedClaim,
     crypto::{self, Key, Stream},
     error::{Error, Result},
-    event::{ChannelId, EpochId, Id32, SignedEvent, SignedProfile},
+    event::{AuthorId, ChannelId, DeviceId, DeviceProfile, EpochId, Id32, SignedEvent, SignedProfile},
 };
 
 pub const ALPN: &[u8] = b"friendzz/1";
@@ -21,13 +22,16 @@ pub const ALPN: &[u8] = b"friendzz/1";
 /// Versión del protocolo que habla este programa. Sube en uno cada vez que
 /// se añade un mensaje o un tipo de evento, para que quien se quedó atrás
 /// sepa que le conviene actualizar.
-pub const PROTO_VERSION: u32 = 5;
+pub const PROTO_VERSION: u32 = 6;
 /// Primera versión que sabe recibir vídeo.
 pub const VIDEO_VERSION: u32 = 2;
 /// Primera versión que entiende a qué juega cada uno.
 pub const ACTIVITY_VERSION: u32 = 3;
 /// Primera versión que sabe recibir la pantalla de otro.
 pub const SCREEN_VERSION: u32 = 4;
+
+/// Primera versión que entiende de quién es cada equipo.
+pub const CLAIMS_VERSION: u32 = 6;
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 /// Tamaño orientativo de cada lote de eventos al sincronizar.
@@ -37,7 +41,7 @@ pub const BATCH_BYTES: usize = 256 * 1024;
 pub struct LogClock {
     pub log: Id32,
     /// Último número de secuencia que tengo de cada autor.
-    pub clock: Vec<(Id32, u64)>,
+    pub clock: Vec<(AuthorId, u64)>,
 }
 
 /// Los mensajes nuevos se añaden siempre al final, justo antes de `Unknown`,
@@ -138,6 +142,20 @@ pub enum Msg {
         log: Id32,
         keys: Vec<Key>,
     },
+    /// Qué equipos son de cada persona: declaraciones firmadas de quienes
+    /// comparten algo con quien las recibe.
+    Claims(Vec<SignedClaim>),
+    /// De qué persona soy, si no soy su primer equipo: su principal y mi
+    /// certificado. Va antes que `Version`, una sola vez; sin él, la persona
+    /// es la de la clave con la que conecto.
+    Iam {
+        person: Id32,
+        root: SignedClaim,
+        device: SignedClaim,
+    },
+    /// Perfiles de quien tiene más de un equipo. Van detrás de las
+    /// declaraciones: sin saber de quién es cada equipo no se guardan.
+    DeviceProfiles(Vec<DeviceProfile>),
     /// Mensaje de una versión más nueva que esta. No viaja: es como se lee
     /// aquí uno que no se entiende.
     #[serde(skip)]
@@ -200,14 +218,14 @@ pub async fn handshake(
     send: &mut SendStream,
     recv: &mut RecvStream,
     dialer: bool,
-    me: &Id32,
-    peer: &Id32,
+    me: &DeviceId,
+    peer: &DeviceId,
 ) -> Result<Channel> {
     let bad = || Error::Net("acuerdo de claves no válido".into());
     let (from, to) = if dialer { (me, peer) } else { (peer, me) };
     let mut context = b"friendzz canal v1".to_vec();
-    context.extend_from_slice(from);
-    context.extend_from_slice(to);
+    context.extend_from_slice(&from.0);
+    context.extend_from_slice(&to.0);
 
     let key = if dialer {
         let (secret, public) = crypto::kem_generate();

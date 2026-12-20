@@ -1097,7 +1097,6 @@ const messages: Messages = {
   'Principal': 'Hauptbildschirm',
   'Dejar de compartir la pantalla': 'Bildschirm nicht mehr teilen',
   'Se dejó de compartir la pantalla: {reason}': 'Die Bildschirmfreigabe wurde beendet: {reason}',
-  'el vídeo no respondió': 'das Video hat nicht geantwortet',
   'compartir pantalla todavía no funciona en este sistema': 'die Bildschirmfreigabe funktioniert auf diesem System noch nicht',
   'no se pudo leer la pantalla': 'der Bildschirm konnte nicht gelesen werden',
   'Hecho': 'Erledigt',

@@ -1087,7 +1087,6 @@ const messages: Messages = {
   'Principal': 'Principale',
   'Dejar de compartir la pantalla': 'Interrompi la condivisione dello schermo',
   'Se dejó de compartir la pantalla: {reason}': 'La condivisione dello schermo si è interrotta: {reason}',
-  'el vídeo no respondió': 'il video non ha risposto',
   'compartir pantalla todavía no funciona en este sistema': 'la condivisione dello schermo non funziona ancora su questo sistema',
   'no se pudo leer la pantalla': 'impossibile leggere lo schermo',
   'Hecho': 'Fatto',

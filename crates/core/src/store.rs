@@ -7,13 +7,18 @@ use std::{
 
 use data_encoding::BASE64;
 use iroh::SecretKey;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use zeroize::Zeroizing;
 
 use crate::{
+    account::{
+        Claim, Cut as ClaimCut, Keys, Gone, MAX_CLAIMS, MAX_DEVICES, MAX_ROOTS, PERSON_CLAIMS, SENDER_CLAIMS, STRANGER_CLAIMS,
+        STRANGER_EACH, SignedClaim, author_of, card_ok, root_pin, run_digest,
+    },
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
+        AuthorId, By, DeviceId, DeviceProfile, MAX_ROLE_AUTHORS, pq_pin,
         BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS,
         Payload, STATUS_INVISIBLE, SignedEvent, SignedProfile, decode_body, dm_log_id, epoch_id,
@@ -201,6 +206,13 @@ CREATE TABLE IF NOT EXISTS invites(
     max_uses INTEGER,
     uses INTEGER NOT NULL DEFAULT 0
 );
+-- Qué equipos del dueño han alojado cada servidor, según lo firmaron ellos.
+-- Conocían las invitaciones de todos.
+CREATE TABLE IF NOT EXISTS hosted(
+    log BLOB NOT NULL,
+    device BLOB NOT NULL,
+    PRIMARY KEY(log, device)
+);
 -- Silencios que el dueño o un administrador ponen a un miembro: desde `at`
 -- hasta `until` lo que escriba no cuenta. Vale el más reciente anterior a
 -- cada mensaje; uno con `until` 0 levanta el silencio.
@@ -290,8 +302,154 @@ CREATE TABLE IF NOT EXISTS thread_reads(
 CREATE TABLE IF NOT EXISTS pending_joins(
     log BLOB PRIMARY KEY,
     token BLOB NOT NULL,
+    -- El equipo al que se lo pido, no la persona.
     inviter BLOB NOT NULL
 );
+-- A qué equipos pedí entrar y aún no me han dicho que no.
+CREATE TABLE IF NOT EXISTS join_via(
+    log BLOB NOT NULL,
+    device BLOB NOT NULL,
+    PRIMARY KEY(log, device)
+) WITHOUT ROWID;
+-- Sin uso: la creó una versión anterior y siempre ha estado vacía.
+CREATE TABLE IF NOT EXISTS devices(
+    device BLOB PRIMARY KEY,
+    person BLOB NOT NULL,
+    addr BLOB
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS devices_person ON devices(person);
+-- Quién hay detrás de cada autor que no es el primer equipo de su persona.
+-- Sale de la firma de sus eventos y no cambia nunca.
+CREATE TABLE IF NOT EXISTS authors(
+    author BLOB PRIMARY KEY,
+    person BLOB NOT NULL,
+    device BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS authors_person ON authors(person);
+-- La principal que vale de cada persona (`root`). `pin` es su huella, si vino
+-- en un código antes que la propia clave. `conflict`: alguien presentó otra,
+-- bien firmada. `wary`: me dieron un código que dice que su primer equipo ya
+-- no es suyo; hasta que me lo aclare otro, ni lo llamo ni lo dejo entrar.
+-- `gone`: la prueba que traía (`Gone`). Con ella no basta con que otro equipo
+-- no mencione la baja: puede que él tampoco la sepa.
+CREATE TABLE IF NOT EXISTS accounts(
+    person BLOB PRIMARY KEY,
+    root BLOB,
+    pin BLOB,
+    conflict INTEGER NOT NULL DEFAULT 0,
+    wary INTEGER NOT NULL DEFAULT 0,
+    gone BLOB
+) WITHOUT ROWID;
+-- Todas las principales que alguien presentó, valgan o no.
+CREATE TABLE IF NOT EXISTS roots(
+    person BLOB NOT NULL,
+    root BLOB NOT NULL,
+    root_pq BLOB NOT NULL,
+    rendezvous BLOB NOT NULL,
+    card BLOB NOT NULL,
+    PRIMARY KEY(person, root)
+) WITHOUT ROWID;
+-- Los certificados de cada principal. Un equipo puede estar en los de varias
+-- personas: con cada una es un autor distinto.
+CREATE TABLE IF NOT EXISTS certs(
+    person BLOB NOT NULL,
+    root BLOB NOT NULL,
+    author BLOB NOT NULL,
+    device BLOB NOT NULL,
+    pq_key BLOB NOT NULL,
+    PRIMARY KEY(person, root, author)
+) WITHOUT ROWID;
+-- El último perfil que ha firmado cada equipo de una persona que tiene más de
+-- uno, tal como llegó. En cuanto hay alguno, aunque su equipo acabe de baja,
+-- lo que diga el `SignedProfile` de esa persona no cuenta. `ahead`: 1 si su hora
+-- está aún demasiado lejos para enseñarlo; 2 si está tan lejos que ni se
+-- admitiría, porque se guardó con el reloj mal puesto. Ese no se borra, por si
+-- el que está mal es el reloj de ahora, pero no manda sobre ningún otro.
+CREATE TABLE IF NOT EXISTS device_profiles(
+    person BLOB NOT NULL,
+    device BLOB NOT NULL,
+    ts INTEGER NOT NULL,
+    ahead INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    avatar BLOB,
+    status INTEGER NOT NULL,
+    status_text TEXT NOT NULL,
+    body BLOB NOT NULL,
+    sig BLOB NOT NULL,
+    pq_sig BLOB NOT NULL,
+    PRIMARY KEY(person, device)
+);
+-- Lo que dice el `SignedProfile` de alguien, cuando no es lo que se ve. Lo que
+-- se ve está siempre en `peers`.
+CREATE TABLE IF NOT EXISTS first_profiles(
+    person BLOB PRIMARY KEY,
+    name TEXT NOT NULL,
+    avatar BLOB,
+    status INTEGER NOT NULL,
+    status_text TEXT NOT NULL
+);
+-- Cómo llegar a los equipos con certificado.
+CREATE TABLE IF NOT EXISTS addrs(
+    device BLOB PRIMARY KEY,
+    addr BLOB
+) WITHOUT ROWID;
+-- Sitios a los que llamar a una persona porque lo decía un código suyo.
+CREATE TABLE IF NOT EXISTS hints(
+    person BLOB NOT NULL,
+    device BLOB NOT NULL,
+    addr BLOB NOT NULL,
+    PRIMARY KEY(person, device)
+) WITHOUT ROWID;
+-- Nombramientos y ceses que `roles` no puede guardar: los `MemberRoles`, y
+-- los `MemberRole` firmados desde otro equipo del dueño.
+CREATE TABLE IF NOT EXISTS role_sets(
+    log BLOB NOT NULL,
+    member BLOB NOT NULL,
+    author BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    admin INTEGER NOT NULL,
+    seen BLOB NOT NULL,
+    base BLOB NOT NULL,
+    PRIMARY KEY(log, member, author, at)
+) WITHOUT ROWID;
+-- Declaraciones ya comprobadas, tal como llegaron, para pasárselas a otros.
+-- `log`: el registro del que habla, si solo interesa a quien lo comparte.
+-- De cada equipo hay como mucho un certificado, una baja y un corte por
+-- registro: lo que las repita no se guarda ni se reenvía.
+-- `via`: quién me la contó, para que nadie llene el disco él solo.
+CREATE TABLE IF NOT EXISTS claims(
+    id BLOB PRIMARY KEY,
+    person BLOB NOT NULL,
+    root BLOB NOT NULL,
+    kind INTEGER NOT NULL,
+    device BLOB,
+    log BLOB,
+    data BLOB NOT NULL,
+    via BLOB
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS claims_person ON claims(person, kind);
+CREATE INDEX IF NOT EXISTS claims_via ON claims(via);
+-- Equipos dados de baja. Se apuntan aunque el alta no haya llegado: la baja
+-- gana siempre. `cuts`: el último evento suyo que vale en cada registro.
+CREATE TABLE IF NOT EXISTS revoked(
+    person BLOB NOT NULL,
+    root BLOB NOT NULL,
+    device BLOB NOT NULL,
+    PRIMARY KEY(person, root, device)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS cuts(
+    person BLOB NOT NULL,
+    root BLOB NOT NULL,
+    device BLOB NOT NULL,
+    log BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    -- Huella de sus eventos hasta ese.
+    digest BLOB NOT NULL,
+    PRIMARY KEY(person, root, device, log)
+) WITHOUT ROWID;
+-- Eventos de un equipo dado de baja que cuadran con esa huella y aún no
+-- tengo: son los únicos suyos que se admiten.
+CREATE TABLE IF NOT EXISTS vouched(id BLOB PRIMARY KEY) WITHOUT ROWID;
 -- Claves con las que se cifra el contenido de cada registro. Cada autor
 -- usa las suyas (mine = 1) y las cambia cada cierto tiempo.
 CREATE TABLE IF NOT EXISTS epochs(
@@ -443,12 +601,29 @@ CREATE TABLE IF NOT EXISTS unknown(
 );
 ";
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnProfile {
     pub name: String,
     pub avatar: Option<Id32>,
     pub status: u8,
     pub status_text: String,
+}
+
+/// Adelanto con el que aún se enseña un perfil. Hasta el doble se guarda sin
+/// enseñarlo, por si es mi reloj el que va atrasado; con más, no se guarda: si
+/// no, un equipo con la hora mal puesta no podría corregirlo al arreglarla.
+pub const PROFILE_AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
+
+impl OwnProfile {
+    /// De las columnas `name, avatar, status, status_text`.
+    fn read(r: &rusqlite::Row) -> rusqlite::Result<OwnProfile> {
+        Ok(OwnProfile {
+            name: r.get(0)?,
+            avatar: r.get(1)?,
+            status: r.get(2)?,
+            status_text: r.get(3)?,
+        })
+    }
 }
 
 /// Estado que se muestra de otra persona: quien no está conectado o eligió
@@ -462,8 +637,14 @@ fn presence(connected: bool, status: u8, text: String) -> (bool, &'static str, S
 }
 
 /// Huellas de todas las imágenes en uso.
+/// De los demás, solo la foto que se ve. De mi cuenta (`?1`), todas las que
+/// valen: si doy de baja un equipo puede hacer falta volver a una.
 const REFERENCED_BLOBS: &str = "SELECT avatar AS hash FROM peers WHERE avatar IS NOT NULL
-     UNION SELECT icon FROM logs WHERE icon IS NOT NULL";
+     UNION SELECT icon FROM logs WHERE icon IS NOT NULL
+     UNION SELECT avatar FROM first_profiles WHERE person = ?1 AND avatar IS NOT NULL
+     UNION SELECT d.avatar FROM device_profiles d
+        WHERE d.person = ?1 AND d.avatar IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM revoked r WHERE r.person = d.person AND r.device = d.device)";
 
 /// Columna que da la huella de una imagen solo si ya está descargada.
 fn if_present(column: &str) -> String {
@@ -477,6 +658,23 @@ const EPOCH_MAX_USES: i64 = 1000;
 const KIND_DM: i64 = 0;
 const KIND_SERVER: i64 = 1;
 
+/// Qué pasó con una declaración sobre una cuenta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Learned {
+    /// Es nueva y vale. `gone`: el equipo que se da de baja, cuya conexión
+    /// hay que cortar. `author`: de quién se puede comprobar ya lo que firma.
+    New {
+        gone: Option<DeviceId>,
+        author: Option<AuthorId>,
+    },
+    Known,
+    /// Falta la principal que la firma. Volverá a llegar.
+    Waiting,
+    /// Otra principal para alguien que ya tenía una. Se guarda sin usarla.
+    Conflict,
+    Rejected,
+}
+
 /// Resultado de intentar incorporar un evento.
 #[derive(Debug)]
 pub enum Ingest {
@@ -487,6 +685,9 @@ pub enum Ingest {
     /// miembro o el canal). Conviene pedir una sincronización.
     NotReady,
     Rejected,
+    /// Es de un equipo dado de baja, con un número que sí vale. Entra solo
+    /// si él y los que faltan hasta el corte cuadran con su huella.
+    Held { last: u64 },
 }
 
 #[derive(Debug)]
@@ -598,6 +799,8 @@ pub struct InviteRow {
     pub expires: Option<u64>,
     pub max_uses: Option<u32>,
     pub uses: u32,
+    /// Se anuló al quitar un equipo.
+    pub voided: bool,
 }
 
 /// Dónde se escribe un borrador. El perfil no tiene chat.
@@ -831,6 +1034,18 @@ impl Store {
         if !has_video {
             db.execute_batch("ALTER TABLE channels ADD COLUMN video INTEGER NOT NULL DEFAULT 0;")?;
         }
+        // Bases creadas antes de que un código pudiera decir que no se llame
+        // al primer equipo de quien invita.
+        let has_first: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('pending_joins') WHERE name = 'first'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_first {
+            db.execute_batch(
+                "ALTER TABLE pending_joins ADD COLUMN first INTEGER NOT NULL DEFAULT 1;",
+            )?;
+        }
         // Bases creadas antes de las skills de la wiki.
         let has_skills: bool = db.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('wiki') WHERE name = 'skill'",
@@ -959,6 +1174,30 @@ impl Store {
         )?;
         if !has_by {
             db.execute_batch("ALTER TABLE invites ADD COLUMN by BLOB;")?;
+        }
+        // Bases creadas antes de saber desde qué equipo se hizo cada una. Las
+        // de entonces son del primero de su persona.
+        let has_device: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('invites') WHERE name = 'device'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_device {
+            db.execute_batch("ALTER TABLE invites ADD COLUMN device BLOB;")?;
+        }
+        // Bases creadas antes de poder anular las que conocía un equipo dado
+        // de baja.
+        let has_voided: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('invites') WHERE name = 'voided'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_voided {
+            db.execute_batch(
+                "ALTER TABLE invites ADD COLUMN voided INTEGER NOT NULL DEFAULT 0;
+                 INSERT OR IGNORE INTO hosted(log, device)
+                     SELECT id, host FROM logs WHERE host IS NOT NULL;",
+            )?;
         }
         // Bases creadas antes de las conversaciones dentro de un mensaje.
         let has_threads: bool = db.query_row(
@@ -1383,6 +1622,54 @@ impl Store {
         Ok(())
     }
 
+    /// Las palabras de mi cuenta, mientras no diga que las ha apuntado: su
+    /// azar y su idioma.
+    pub fn pending_phrase(&self) -> Result<Option<(Zeroizing<[u8; 16]>, String)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT a.value, b.value FROM meta a, meta b
+                 WHERE a.key = 'phrase' AND b.key = 'phrase_lang'",
+                [],
+                |r| Ok((Zeroizing::new(r.get(0)?), r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn set_pending_phrase(&mut self, entropy: &[u8], lang: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (key, value) in [("phrase", &entropy as &dyn ToSql), ("phrase_lang", &lang)] {
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Ya las tiene apuntadas: aquí solo queda en qué idioma están.
+    pub fn forget_phrase(&self, lang: &str) -> Result<()> {
+        // Que no quede tampoco en las páginas libres de la base.
+        self.db.execute_batch("PRAGMA secure_delete = ON;")?;
+        self.db.execute("DELETE FROM meta WHERE key = 'phrase'", [])?;
+        self.db.execute(
+            "INSERT INTO meta(key, value) VALUES('phrase_lang', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![lang],
+        )?;
+        Ok(())
+    }
+
+    /// Idioma de las palabras de mi cuenta.
+    pub fn phrase_lang(&self) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT value FROM meta WHERE key = 'phrase_lang'", [], |r| r.get(0))
+            .optional()?)
+    }
+
     /// Semilla de la clave de firma post-cuántica, creada en el primer
     /// arranque.
     pub fn pq_seed(&mut self) -> Result<[u8; 32]> {
@@ -1405,13 +1692,13 @@ impl Store {
 
     /// Añade la firma post-cuántica a mis eventos anteriores a que
     /// existiera, para que los demás los sigan aceptando.
-    pub fn resign_own(&mut self, me: &Id32, pq: &PqSigner) -> Result<()> {
+    pub fn resign_own(&mut self, me: &DeviceId, pq: &PqSigner) -> Result<()> {
         let tx = self.db.transaction()?;
         {
             let mut q =
                 tx.prepare("SELECT n, body FROM events WHERE author = ?1 AND pq_sig IS NULL")?;
             let rows: Vec<(i64, Vec<u8>)> = q
-                .query_map(params![me], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(params![me.0], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             for (n, body) in rows {
                 tx.execute(
@@ -1481,6 +1768,11 @@ impl Store {
     /// que venía en su código) queda fijada. Devuelve si se guardó y si con
     /// él se conoció esa clave por primera vez.
     pub fn upsert_profile(&mut self, p: &SignedProfile) -> Result<(bool, bool)> {
+        // Lo firma la clave de su primer equipo. Si está de baja, lo que diga
+        // desde que lo sé ya no es de esa persona.
+        if is_revoked(&self.db, &p.id, &DeviceId::first_of(&p.id))? {
+            return Ok((false, false));
+        }
         let known: Option<(i64, Option<Vec<u8>>, Option<Id32>)> = self
             .db
             .query_row(
@@ -1510,7 +1802,9 @@ impl Store {
             }
         }
         let pq_key = (!p.pq_key.is_empty()).then_some(&p.pq_key);
-        self.db.execute(
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM first_profiles WHERE person = ?1", params![p.id])?;
+        tx.execute(
             "INSERT INTO peers(id, name, profile_ts, profile_sig, avatar, status, status_text,
                                pq_key, profile_pq_sig)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -1535,7 +1829,207 @@ impl Store {
                 p.pq_sig
             ],
         )?;
+        refresh_profile(&tx, &p.id)?;
+        tx.commit()?;
         Ok((true, new_key))
+    }
+
+    /// Guarda el perfil que firma un equipo, si es el último suyo, es de verdad
+    /// de esa persona y no está de baja. Devuelve de quién es, si se guardó.
+    /// Lo barato se mira antes que las firmas.
+    pub fn upsert_device_profile(&mut self, p: &DeviceProfile, now: u64) -> Result<Option<Id32>> {
+        let Some(b) = p.body() else { return Ok(None) };
+        let limit = now.saturating_add(PROFILE_AHEAD_MS);
+        let last = limit.saturating_add(PROFILE_AHEAD_MS).min(i64::MAX as u64);
+        if b.ts > last || is_revoked(&self.db, &b.person, &b.device)? {
+            return Ok(None);
+        }
+        // La del primero la dice la declaración de su principal.
+        let sql = if b.device == DeviceId::first_of(&b.person) {
+            "SELECT p.pq_key FROM peers p JOIN accounts a ON a.person = p.id
+             WHERE p.id = ?1 AND p.id = ?2 AND a.root IS NOT NULL AND p.pq_key IS NOT NULL"
+        } else {
+            "SELECT c.pq_key FROM certs c
+             JOIN accounts a ON a.person = c.person AND a.root = c.root
+             WHERE c.person = ?1 AND c.device = ?2"
+        };
+        let keys: Vec<Vec<u8>> = self
+            .db
+            .prepare_cached(sql)?
+            .query_map(params![b.person, b.device.0], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(pq_key) = keys.into_iter().find(|key| pq_pin(key) == b.pin) else {
+            return Ok(None);
+        };
+        // Con la misma hora, el de contenido mayor: así da igual cuál llegue
+        // antes.
+        let known: Option<(i64, Vec<u8>)> = self
+            .db
+            .query_row(
+                "SELECT ts, body FROM device_profiles WHERE person = ?1 AND device = ?2",
+                params![b.person, b.device.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        // Uno mío de cuando tenía el reloj mal no impide poner otro.
+        let known = known.filter(|known| known.0 <= last as i64);
+        if known.is_some_and(|known| (b.ts as i64, &p.body) <= (known.0, &known.1))
+            || !p.signed_by(&b.device, &pq_key)
+        {
+            return Ok(None);
+        }
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO device_profiles(
+                 person, device, ts, ahead, name, avatar, status, status_text, body, sig, pq_sig)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                b.person,
+                b.device.0,
+                b.ts as i64,
+                b.ts > limit,
+                b.name,
+                b.avatar,
+                b.status,
+                b.status_text,
+                p.body,
+                p.sig,
+                p.pq_sig
+            ],
+        )?;
+        refresh_profile(&tx, &b.person)?;
+        tx.commit()?;
+        Ok(Some(b.person))
+    }
+
+    /// Enseña los perfiles que estaban esperando a que llegara su hora.
+    /// Devuelve de quiénes eran.
+    pub fn show_due_profiles(&mut self, now: u64) -> Result<Vec<Id32>> {
+        let limit = now.saturating_add(PROFILE_AHEAD_MS).min(i64::MAX as u64) as i64;
+        let last = (limit as u64).saturating_add(PROFILE_AHEAD_MS).min(i64::MAX as u64) as i64;
+        let people: Vec<Id32> = self
+            .db
+            .prepare_cached(&format!("SELECT DISTINCT person FROM device_profiles WHERE ahead != {AHEAD}"))?
+            .query_map(params![limit, last], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if people.is_empty() {
+            return Ok(people);
+        }
+        let tx = self.db.transaction()?;
+        tx.execute(
+            &format!("UPDATE device_profiles SET ahead = {AHEAD} WHERE ahead != {AHEAD}"),
+            params![limit, last],
+        )?;
+        for person in &people {
+            refresh_profile(&tx, person)?;
+        }
+        tx.commit()?;
+        Ok(people)
+    }
+
+    /// Los `DeviceProfile` que tiene sentido enviar a `peer`: de las mismas
+    /// personas que `profiles_for`, y solo de los equipos que valen.
+    pub fn device_profiles_for(&self, peer: &Id32, me: &Id32) -> Result<Vec<(Id32, DeviceProfile)>> {
+        let mut q = self.db.prepare(&format!(
+            "SELECT d.person, d.body, d.sig, d.pq_sig FROM device_profiles d
+             WHERE {LIVE_PROFILE} AND (d.person = ?2 OR d.person IN (
+                SELECT member FROM members WHERE log IN (
+                    SELECT log FROM members WHERE member = ?1)))",
+        ))?;
+        let rows = q.query_map(params![peer, me], |r| {
+            Ok((r.get(0)?, DeviceProfile { body: r.get(1)?, sig: r.get(2)?, pq_sig: r.get(3)? }))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Si mi perfil va ya en `DeviceProfile`: en cuanto mi cuenta tiene, o ha
+    /// tenido, otro equipo.
+    pub fn many_devices(&self, me: &Id32) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM certs c JOIN accounts a ON a.person = c.person AND a.root = c.root
+                 WHERE c.person = ?1
+                 UNION ALL SELECT 1 FROM device_profiles WHERE person = ?1",
+            )?
+            .exists(params![me])?)
+    }
+
+    /// La hora con la que `device` firma un cambio de mi perfil: posterior a
+    /// todo lo que conozco, aunque mi reloj vaya atrasado, pero nunca con más
+    /// adelanto del que los demás enseñan.
+    pub fn next_profile_ts(&self, me: &Id32, device: &DeviceId, now: u64) -> Result<u64> {
+        let limit = now.saturating_add(PROFILE_AHEAD_MS).min(i64::MAX as u64);
+        let last: Option<i64> = self.db.query_row(
+            "SELECT MAX(ts) FROM device_profiles WHERE person = ?1 AND ts <= ?2",
+            params![me, limit as i64],
+            |r| r.get(0),
+        )?;
+        let ts = last.map_or(now, |ts| now.max(ts as u64 + 1).min(limit));
+        // El anterior mío lo firmé con el reloj mal puesto: si no es posterior
+        // a él, no lo aceptará quien ya lo tenga. Uno más lejano no lo tiene
+        // nadie.
+        let last = limit.saturating_add(PROFILE_AHEAD_MS).min(i64::MAX as u64);
+        let own: Option<i64> = self.db.query_row(
+            "SELECT MAX(ts) FROM device_profiles WHERE person = ?1 AND device = ?2 AND ts <= ?3",
+            params![me, device.0, last as i64],
+            |r| r.get(0),
+        )?;
+        Ok(own.map_or(ts, |own| ts.max((own as u64).saturating_add(1))))
+    }
+
+    /// Lo que mi primer equipo firmó en `SignedProfile`, y su hora, si aún no
+    /// ha firmado ningún `DeviceProfile` y ya le hace falta.
+    pub fn unsigned_first(&self, me: &Id32) -> Result<Option<(OwnProfile, u64)>> {
+        let signed = self
+            .db
+            .prepare_cached("SELECT 1 FROM device_profiles WHERE person = ?1 AND device = ?1")?
+            .exists(params![me])?;
+        if signed || !self.many_devices(me)? {
+            return Ok(None);
+        }
+        first_profile(&self.db, me)
+    }
+
+    /// Lo que mi primer equipo tiene que firmar en `SignedProfile`, y con qué
+    /// hora, para que las versiones publicadas vean lo mismo que las demás.
+    /// Solo aceptan uno posterior al que ya tengan.
+    pub fn mirror(&self, me: &Id32, now: u64) -> Result<Option<(OwnProfile, u64)>> {
+        if !self.many_devices(me)? || is_revoked(&self.db, me, &DeviceId::first_of(me))? {
+            return Ok(None);
+        }
+        let seen = self.own_profile(me)?;
+        if seen.name.is_empty() {
+            return Ok(None);
+        }
+        Ok(match first_profile(&self.db, me)? {
+            Some((first, _)) if first == seen => None,
+            Some((_, ts)) => Some((seen, now.max(ts.saturating_add(1)))),
+            None => Some((seen, now)),
+        })
+    }
+
+    /// Con qué perfil me quedo al dar de baja un equipo: el que se ve. Si no
+    /// queda ninguno, el último que hubo; entonces es dudoso (`true`), porque
+    /// lo firmó un equipo que ya no es mío, y hay que preguntar.
+    pub fn kept_profile(&self, me: &Id32) -> Result<Option<(OwnProfile, bool)>> {
+        let seen = self.own_profile(me)?;
+        if !seen.name.is_empty() {
+            return Ok(Some((seen, false)));
+        }
+        let last = self
+            .db
+            .query_row(
+                "SELECT name, avatar, status, status_text FROM device_profiles
+                 WHERE person = ?1 ORDER BY ahead = 2, ts DESC, device LIMIT 1",
+                params![me],
+                OwnProfile::read,
+            )
+            .optional()?;
+        Ok(match last {
+            Some(last) => Some((last, true)),
+            None => first_profile(&self.db, me)?.map(|(first, _)| (first, true)),
+        })
     }
 
     /// Mi perfil tal cual está guardado; el nombre está vacío si aún no se
@@ -1581,51 +2075,840 @@ impl Store {
     }
 
     /// Imágenes que algún perfil o servidor usa y que aún no tengo.
-    pub fn missing_blobs(&self) -> Result<Vec<Id32>> {
+    pub fn missing_blobs(&self, me: &Id32) -> Result<Vec<Id32>> {
         let mut q = self.db.prepare(&format!(
             "SELECT hash FROM ({REFERENCED_BLOBS}) WHERE hash NOT IN (SELECT hash FROM blobs)"
         ))?;
-        let rows = q.query_map([], |r| r.get(0))?;
+        let rows = q.query_map(params![me], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Borra las imágenes que ya nadie usa, por ejemplo la foto anterior de
     /// alguien que la cambió o la quitó. Devuelve cuántas borró.
-    pub fn gc_blobs(&mut self) -> Result<usize> {
+    pub fn gc_blobs(&mut self, me: &Id32) -> Result<usize> {
         Ok(self.db.execute(
             &format!("DELETE FROM blobs WHERE hash NOT IN ({REFERENCED_BLOBS})"),
-            [],
+            params![me],
         )?)
     }
 
-    pub fn set_addr(&mut self, id: &Id32, addr: &[u8], overwrite: bool) -> Result<()> {
-        ensure_peer(&self.db, id)?;
-        let sql = if overwrite {
-            "UPDATE peers SET addr = ?2 WHERE id = ?1"
+    /// Quién soy, si este equipo es el de esa clave. Lo apunta el propio
+    /// equipo al unirse a una cuenta; nunca se deduce de lo que digan otros,
+    /// que podrían certificar una copia de su clave.
+    pub fn own_person(&self, device: &DeviceId) -> Result<Id32> {
+        Ok(self
+            .db
+            .query_row("SELECT value FROM meta WHERE key = 'own_person'", [], |r| r.get(0))
+            .optional()?
+            .unwrap_or(device.0))
+    }
+
+    #[cfg(test)]
+    pub fn set_own_person(&self, person: &Id32) {
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('own_person', ?1)",
+                params![person],
+            )
+            .unwrap();
+    }
+
+    /// Los equipos de una persona que conozco y no están dados de baja. El
+    /// primero es el que tiene su misma clave, si lo hay y me fío de él.
+    pub fn devices_of(&self, person: &Id32) -> Result<Vec<DeviceId>> {
+        let mut out = Vec::new();
+        if has_first(&self.db, person)? {
+            out.push(DeviceId::first_of(person));
+        }
+        out.extend(self.certified(person)?);
+        let mut live = Vec::with_capacity(out.len());
+        for device in out {
+            if !is_revoked(&self.db, person, &device)? && !live.contains(&device) {
+                live.push(device);
+            }
+        }
+        Ok(live)
+    }
+
+    /// Los equipos con certificado de una persona, estén o no de baja.
+    fn certified(&self, person: &Id32) -> Result<Vec<DeviceId>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT DISTINCT c.device FROM certs c
+             JOIN accounts a ON a.person = c.person AND a.root = c.root
+             WHERE c.person = ?1 ORDER BY c.device",
+        )?;
+        let rows = q.query_map(params![person], |r| r.get(0).map(DeviceId))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Si ese equipo puede hablar por esa persona: es el primero, o tiene un
+    /// certificado suyo, y ella no lo ha dado de baja. Lo que digan de él
+    /// otras personas no cuenta: cualquiera con una copia de su clave podría
+    /// inutilizarlo para siempre.
+    pub fn speaks_for(&self, device: &DeviceId, person: &Id32) -> Result<bool> {
+        let theirs = if *device == DeviceId::first_of(person) {
+            has_first(&self.db, person)?
         } else {
-            "UPDATE peers SET addr = ?2 WHERE id = ?1 AND addr IS NULL"
+            certificate(&self.db, person, device)?
         };
-        self.db.execute(sql, params![id, addr])?;
+        Ok(theirs && !is_revoked(&self.db, person, device)?)
+    }
+
+    // ── Cuentas ─────────────────────────────────────────────────────────
+
+    /// Si esa persona dio de baja ese equipo suyo.
+    pub fn is_revoked(&self, person: &Id32, device: &DeviceId) -> Result<bool> {
+        is_revoked(&self.db, person, device)
+    }
+
+    /// Si esa persona ha dado de baja algún equipo.
+    pub fn has_revoked(&self, person: &Id32) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM revoked r JOIN accounts a ON a.person = r.person AND a.root = r.root
+                 WHERE r.person = ?1",
+            )?
+            .exists(params![person])?)
+    }
+
+    /// Clave ML-DSA-65 con la que se firma un evento: la del certificado de
+    /// ese equipo o, si es el primero de su persona, la del perfil.
+    pub fn event_pq_key(&self, ev: &Event) -> Result<Option<Vec<u8>>> {
+        let Some(by) = &ev.by else {
+            return self.pq_key(&ev.body.author.0);
+        };
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT c.pq_key FROM certs c
+                 JOIN accounts a ON a.person = c.person AND a.root = c.root
+                 WHERE c.person = ?1 AND c.author = ?2",
+            )?
+            .query_row(params![by.person, ev.body.author.0], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// La tarjeta de alguien, para un código: la huella de su principal y su
+    /// firma. Una cuenta que se llama como su principal no la necesita.
+    pub fn card(&self, person: &Id32) -> Result<Option<(Id32, Vec<u8>)>> {
+        let Some((root, pq)) = root_of(&self.db, person)? else {
+            return Ok(None);
+        };
+        let card: Vec<u8> = self.db.query_row(
+            "SELECT card FROM roots WHERE person = ?1 AND root = ?2",
+            params![person, root],
+            |r| r.get(0),
+        )?;
+        Ok((!card.is_empty()).then(|| (root_pin(&root, &pq), card)))
+    }
+
+    /// Me dieron un código que no cuenta con el primer equipo de alguien. Si
+    /// no lo conocía, no me fío de ese equipo hasta que otro suyo me lo
+    /// aclare, aunque me haya llegado ya su principal: quien la da puede
+    /// callarse la baja. Si lo conocía no cambia nada: un código no es una.
+    pub fn beware_first(&mut self, person: &Id32, gone: Option<&Gone>, me: &Id32) -> Result<()> {
+        if !related(&self.db, person, me)? {
+            let gone = gone.map(|g| postcard::to_stdvec(g).expect("serializar prueba"));
+            self.db.execute(
+                "INSERT INTO accounts(person, wary, gone) VALUES(?1, 1, ?2)
+                 ON CONFLICT(person) DO UPDATE SET wary = 1, gone = COALESCE(excluded.gone, gone)",
+                params![person, gone],
+            )?;
+        }
         Ok(())
     }
 
-    pub fn addr(&self, id: &Id32) -> Result<Option<Vec<u8>>> {
+    /// Otro equipo de esa persona me ha contado qué hay de baja: desde ahora,
+    /// del primero vale lo que digan las declaraciones. Devuelve si antes no.
+    /// Si el código demostraba que está de baja, sigue sin valer: quien no la
+    /// menciona es que no la sabe.
+    pub fn first_cleared(&mut self, person: &Id32) -> Result<bool> {
+        let gone: Option<Vec<u8>> = self
+            .db
+            .query_row("SELECT gone FROM accounts WHERE person = ?1 AND wary", params![person], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if !is_revoked(&self.db, person, &DeviceId::first_of(person))?
+            && let Some(gone) = gone.and_then(|g| postcard::from_bytes::<Gone>(&g).ok())
+            && let Some((root, _)) = root_of(&self.db, person)?
+            && gone.signed_by(person, &root)
+        {
+            return Ok(false);
+        }
+        let n = self
+            .db
+            .execute("UPDATE accounts SET wary = 0 WHERE person = ?1 AND wary", params![person])?;
+        Ok(n > 0)
+    }
+
+    /// Si sigo sin fiarme del primer equipo de alguien por lo que decía su
+    /// código.
+    pub fn wary(&self, person: &Id32) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT 1 FROM accounts WHERE person = ?1 AND wary")?
+            .exists(params![person])?)
+    }
+
+    /// La prueba de que el primer equipo de alguien está de baja, para un
+    /// código.
+    pub fn gone(&self, person: &Id32) -> Result<Option<Gone>> {
+        let data: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT c.data FROM claims c JOIN accounts a ON a.person = c.person AND a.root = c.root
+                 WHERE c.person = ?1 AND c.device = ?1 AND c.kind = 2 AND c.log IS NULL",
+                params![person],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(data.and_then(|d| Gone::of(&postcard::from_bytes(&d).ok()?)))
+    }
+
+    /// Huella de la principal de alguien: la que conozco o la que vino en su
+    /// código.
+    pub fn root_pin(&self, person: &Id32) -> Result<Option<Id32>> {
+        if let Some((root, pq)) = root_of(&self.db, person)? {
+            return Ok(Some(root_pin(&root, &pq)));
+        }
+        Ok(self
+            .db
+            .query_row(
+                "SELECT pin FROM accounts WHERE person = ?1",
+                params![person],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Fija la huella que venía en un código. Devuelve `false` si no es la de
+    /// la principal que ya conocía.
+    pub fn set_root_pin(&mut self, person: &Id32, pin: &Id32) -> Result<bool> {
+        if let Some(known) = self.root_pin(person)? {
+            if known != *pin {
+                set_conflict(&self.db, person)?;
+            }
+            return Ok(known == *pin);
+        }
+        self.db.execute(
+            "INSERT INTO accounts(person, pin) VALUES(?1, ?2)
+             ON CONFLICT(person) DO UPDATE SET pin = excluded.pin",
+            params![person, pin],
+        )?;
+        Ok(true)
+    }
+
+    /// Alguien presentó otra principal para esa persona.
+    #[cfg_attr(not(test), expect(dead_code, reason = "aún no hay pantalla que lo cuente"))]
+    pub fn root_conflict(&self, person: &Id32) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT conflict FROM accounts WHERE person = ?1",
+                params![person],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Comprueba una declaración y, si vale, la guarda y la aplica.
+    /// `via`: quién me la cuenta.
+    pub fn learn_claim(&mut self, signed: &SignedClaim, me: &Id32, via: &Id32) -> Result<Learned> {
+        self.take_claim(signed, me, Some(via))
+    }
+
+    /// Mi propia principal, recién salida de mis palabras. Es la única forma
+    /// de tenerla: de la red no se acepta ninguna para mi cuenta.
+    pub fn adopt_claim(&mut self, signed: &SignedClaim, me: &Id32) -> Result<Learned> {
+        self.take_claim(signed, me, None)
+    }
+
+    fn take_claim(
+        &mut self,
+        signed: &SignedClaim,
+        me: &Id32,
+        via: Option<&Id32>,
+    ) -> Result<Learned> {
+        let Some(claim) = signed.claim() else {
+            return Ok(Learned::Rejected);
+        };
+        let tx = self.db.transaction()?;
+        let known = tx
+            .prepare_cached("SELECT 1 FROM claims WHERE id = ?1")?
+            .exists(params![signed.id()])?;
+        if known {
+            return Ok(Learned::Known);
+        }
+        let person = *claim.person();
+        let n: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM claims WHERE person = ?1",
+            params![person],
+            |r| r.get(0),
+        )?;
+        if n as usize >= MAX_CLAIMS && !urgent(&tx, &claim)? {
+            return Ok(Learned::Rejected);
+        }
+        let (mut gone, mut author, mut conflict) = (None, None, false);
+        let (kind, about, log) = match &claim {
+            Claim::Root {
+                person_pq,
+                root,
+                root_pq,
+                rendezvous,
+                card,
+                ..
+            } => {
+                let pin = root_pin(root, root_pq);
+                let person_key = Keys { ed: &person, pq: person_pq };
+                let signed = if person == *root {
+                    // Se llama como su principal: no tiene primer equipo.
+                    person_pq == root_pq && card.is_empty() && signed.signed_by(&[person_key])
+                } else {
+                    card_ok(&person, &pq_pin(person_pq), &pin, card)
+                        && signed.signed_by(&[person_key, Keys { ed: root, pq: root_pq }])
+                };
+                if !signed {
+                    return Ok(Learned::Rejected);
+                }
+                // La clave de la persona tiene que ser la de su perfil o la
+                // de su código. Si no conozco ninguna vale esta, igual que
+                // valdría la de su primer perfil.
+                let peer: Option<(Option<Vec<u8>>, Option<Id32>)> = tx
+                    .query_row(
+                        "SELECT pq_key, pq_pin FROM peers WHERE id = ?1",
+                        params![person],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let same = match peer {
+                    Some((Some(key), _)) => key == *person_pq,
+                    Some((None, Some(pin))) => pin == pq_pin(person_pq),
+                    _ => true,
+                };
+                if !same {
+                    return Ok(Learned::Rejected);
+                }
+                if person == *me && via.is_some() {
+                    set_conflict(&tx, &person)?;
+                    tx.commit()?;
+                    return Ok(Learned::Conflict);
+                }
+                let pinned: Option<Id32> = tx
+                    .query_row(
+                        "SELECT pin FROM accounts WHERE person = ?1",
+                        params![person],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let roots: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM roots WHERE person = ?1",
+                    params![person],
+                    |r| r.get(0),
+                )?;
+                if roots as usize >= MAX_ROOTS && pinned != Some(pin) {
+                    return Ok(Learned::Rejected);
+                }
+                ensure_peer(&tx, &person)?;
+                tx.execute(
+                    "UPDATE peers SET pq_key = ?2 WHERE id = ?1 AND pq_key IS NULL",
+                    params![person, person_pq],
+                )?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO roots(person, root, root_pq, rendezvous, card)
+                     VALUES(?1, ?2, ?3, ?4, ?5)",
+                    params![person, root, root_pq, rendezvous, card],
+                )?;
+                // Vale la primera, o la del código si la había. Las demás se
+                // guardan, por si un día hay que elegir otra.
+                if root_of(&tx, &person)?.is_some() || pinned.is_some_and(|p| p != pin) {
+                    set_conflict(&tx, &person)?;
+                    conflict = true;
+                } else {
+                    tx.execute(
+                        "INSERT INTO accounts(person, root) VALUES(?1, ?2)
+                         ON CONFLICT(person) DO UPDATE SET root = excluded.root",
+                        params![person, root],
+                    )?;
+                }
+                (0, None, None)
+            }
+            Claim::Device {
+                root,
+                device,
+                device_pq,
+                ..
+            } => {
+                let Some(root_pq) = root_key(&tx, &person, root)? else {
+                    return Ok(Learned::Waiting);
+                };
+                // Sin la firma del equipo, cualquiera podría decir que es suyo.
+                let valid = device.0 != *root
+                    && signed.signed_by(&[
+                        Keys { ed: root, pq: &root_pq },
+                        Keys { ed: &device.0, pq: device_pq },
+                    ]);
+                let Some(id) = author_of(&person, *device, device_pq).filter(|_| valid) else {
+                    return Ok(Learned::Rejected);
+                };
+                // Certificar dos veces lo mismo no cambia nada.
+                let again = tx
+                    .prepare_cached("SELECT 1 FROM certs WHERE person = ?1 AND root = ?2 AND author = ?3")?
+                    .exists(params![person, root, id.0])?;
+                if again {
+                    return Ok(Learned::Known);
+                }
+                let n: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM certs WHERE person = ?1 AND root = ?2",
+                    params![person, root],
+                    |r| r.get(0),
+                )?;
+                let new = (n as usize) < MAX_DEVICES
+                    && tx.execute(
+                        "INSERT OR IGNORE INTO certs(person, root, author, device, pq_key)
+                         VALUES(?1, ?2, ?3, ?4, ?5)",
+                        params![person, root, id.0, device.0, device_pq],
+                    )? > 0;
+                if !new {
+                    return Ok(Learned::Rejected);
+                }
+                // Su dirección pudo llegar antes que su certificado.
+                tx.execute(
+                    "INSERT OR IGNORE INTO addrs(device, addr)
+                     VALUES(?1, (SELECT addr FROM peers WHERE id = ?1))",
+                    params![device.0],
+                )?;
+                author = Some(id);
+                (1, Some(device.0), None)
+            }
+            Claim::Revoke { root, device, cut, .. } => {
+                let Some(root_pq) = root_key(&tx, &person, root)? else {
+                    return Ok(Learned::Waiting);
+                };
+                let log = cut.as_ref().map(|c| c.log);
+                if let Some(refused) = spare_revoke(&tx, &person, root, device, cut.as_ref(), me)? {
+                    return Ok(refused);
+                }
+                if !signed.signed_by(&[Keys { ed: root, pq: &root_pq }]) {
+                    return Ok(Learned::Rejected);
+                }
+                // La que hubiera decía menos que esta.
+                tx.execute(
+                    "DELETE FROM claims WHERE person = ?1 AND kind = 2 AND root = ?2
+                     AND device = ?3 AND log IS ?4",
+                    params![person, root, device.0, log],
+                )?;
+                let new = tx.execute(
+                    "INSERT OR IGNORE INTO revoked(person, root, device) VALUES(?1, ?2, ?3)",
+                    params![person, root, device.0],
+                )? > 0;
+                if let Some(cut) = cut {
+                    // Si dice dos cosas, vale la más estricta: así da igual
+                    // en qué orden lleguen.
+                    tx.execute(
+                        "INSERT INTO cuts(person, root, device, log, seq, digest)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+                         ON CONFLICT(person, root, device, log) DO UPDATE SET
+                             seq = excluded.seq, digest = excluded.digest
+                         WHERE (excluded.seq, excluded.digest) < (seq, digest)",
+                        params![
+                            person,
+                            root,
+                            device.0,
+                            cut.log,
+                            cut.seq.min(i64::MAX as u64) as i64,
+                            cut.digest
+                        ],
+                    )?;
+                }
+                if new && root_of(&tx, &person)?.is_some_and(|(r, _)| r == *root) {
+                    device_gone(&tx, &person, &[*device], me)?;
+                    gone = Some(*device);
+                }
+                (2, Some(device.0), log)
+            }
+        };
+        tx.execute(
+            "INSERT INTO claims(id, person, root, kind, device, log, data, via)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                signed.id(),
+                person,
+                claim.root(),
+                kind,
+                about,
+                log,
+                postcard::to_stdvec(signed).expect("serializar declaración"),
+                via,
+            ],
+        )?;
+        refresh_profile(&tx, &person)?;
+        tx.commit()?;
+        Ok(if conflict {
+            Learned::Conflict
+        } else {
+            Learned::New { gone, author }
+        })
+    }
+
+    /// Quien tenga la cuenta de una persona con dos principales decide cuál
+    /// vale. Todo lo de las dos ya está guardado. Devuelve los equipos que con
+    /// ella quedan de baja, cuyas conexiones hay que cortar.
+    #[cfg_attr(not(test), expect(dead_code, reason = "aún no hay pantalla para elegir"))]
+    pub fn choose_root(&mut self, person: &Id32, root: &Id32, me: &Id32) -> Result<Vec<DeviceId>> {
+        let tx = self.db.transaction()?;
+        let changed = root_key(&tx, person, root)?.is_some()
+            && tx.execute(
+                "UPDATE accounts SET root = ?2, conflict = 0 WHERE person = ?1 AND root IS NOT ?2",
+                params![person, root],
+            )? > 0;
+        let gone: Vec<DeviceId> = if changed {
+            let mut q = tx.prepare("SELECT device FROM revoked WHERE person = ?1 AND root = ?2")?;
+            q.query_map(params![person, root], |r| r.get(0).map(DeviceId))?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        if !gone.is_empty() {
+            device_gone(&tx, person, &gone, me)?;
+        }
+        if changed {
+            refresh_profile(&tx, person)?;
+        }
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// Alguien se presenta como otro equipo de una persona, con su principal y
+    /// su certificado. Devuelve si lo es. Lo que enseña se guarda aunque no
+    /// conozca a esa persona: sin ello no podría ni empezar a hablar. Antes
+    /// se hace sitio, así que no puede haber más que conectados.
+    pub fn introduce(
+        &mut self,
+        person: &Id32,
+        root: &SignedClaim,
+        device: &SignedClaim,
+        conn: &DeviceId,
+        me: &Id32,
+        online: &HashSet<Id32>,
+    ) -> Result<bool> {
+        let (Some(Claim::Root { person: p1, root: r1, .. }), Some(Claim::Device { person: p2, root: r2, device: d, .. })) =
+            (root.claim(), device.claim())
+        else {
+            return Ok(false);
+        };
+        if p1 != *person || p2 != *person || r1 != r2 || d != *conn {
+            return Ok(false);
+        }
+        if !related(&self.db, person, me)? && self.strangers(me)?.1 >= STRANGER_CLAIMS {
+            self.forget_strangers(person, me, online)?;
+        }
+        for claim in [root, device] {
+            if !matches!(
+                self.learn_claim(claim, me, person)?,
+                Learned::New { .. } | Learned::Known
+            ) {
+                return Ok(false);
+            }
+        }
+        // Puede ser de una principal que conozco pero no es la que vale.
+        if root_of(&self.db, person)?.is_none_or(|(root, _)| root != r1) {
+            return Ok(false);
+        }
+        self.speaks_for(conn, person)
+    }
+
+    /// Si esa persona tiene algo que ver conmigo.
+    pub fn related(&self, person: &Id32, me: &Id32) -> Result<bool> {
+        related(&self.db, person, me)
+    }
+
+    /// Si hay sitio para esa declaración, que me cuenta `from`. De quien no
+    /// tiene nada que ver conmigo solo se admite lo suyo, y entre todos los
+    /// desconocidos, hasta un tope. Para hacer sitio se olvida a los que no
+    /// estén en `online`; lo que se pierda así se vuelve a pedir en cuanto
+    /// tengamos algo que ver.
+    pub fn claims_welcome(
+        &mut self,
+        claim: &Claim,
+        from: &Id32,
+        me: &Id32,
+        online: &HashSet<Id32>,
+    ) -> Result<bool> {
+        let person = claim.person();
+        if from == me || urgent(&self.db, claim)? {
+            return Ok(true);
+        }
+        let count = |sql: &str, id: &Id32| -> Result<usize> {
+            let n: i64 = self.db.prepare_cached(sql)?.query_row(params![id], |r| r.get(0))?;
+            Ok(n as usize)
+        };
+        // Lo que quepa de alguien que me importa no depende de cuánto me haya
+        // contado ya quien me lo dice.
+        // Las bajas se cuentan aparte de lo demás, y los cortes no gastan
+        // sitio de nadie: los que hacen falta los deja pasar `urgent`.
+        let same = match claim {
+            Claim::Revoke { cut: Some(_), .. } => None,
+            Claim::Revoke { .. } => {
+                Some("SELECT COUNT(*) FROM claims WHERE person = ?1 AND kind = 2 AND log IS NULL")
+            }
+            _ => Some("SELECT COUNT(*) FROM claims WHERE person = ?1 AND kind < 2"),
+        };
+        if let Some(same) = same
+            && related(&self.db, person, me)?
+            && count(same, person)? < PERSON_CLAIMS
+        {
+            return Ok(true);
+        }
+        if count("SELECT COUNT(*) FROM claims WHERE via = ?1", from)? >= SENDER_CLAIMS {
+            return Ok(false);
+        }
+        // Al entrar en un servidor, sus miembros aún son desconocidos.
+        if related(&self.db, person, me)? || !self.pending_joins_for(from, true)?.is_empty() {
+            return Ok(true);
+        }
+        if from != person
+            || count("SELECT COUNT(*) FROM claims WHERE person = ?1", person)? >= STRANGER_EACH
+        {
+            return Ok(false);
+        }
+        if self.strangers(me)?.1 < STRANGER_CLAIMS {
+            return Ok(true);
+        }
+        self.forget_strangers(person, me, online)?;
+        Ok(self.strangers(me)?.1 < STRANGER_CLAIMS)
+    }
+
+    /// Personas con declaraciones guardadas y sin relación conmigo, y
+    /// cuántas suman.
+    fn strangers(&self, me: &Id32) -> Result<(Vec<Id32>, usize)> {
+        let mut q = self
+            .db
+            .prepare_cached("SELECT person, COUNT(*) FROM claims GROUP BY person")?;
+        let rows = q.query_map([], |r| Ok((r.get::<_, Id32>(0)?, r.get::<_, i64>(1)? as usize)))?;
+        let (mut who, mut total) = (Vec::new(), 0);
+        for row in rows {
+            let (person, n) = row?;
+            if !related(&self.db, &person, me)? {
+                who.push(person);
+                total += n;
+            }
+        }
+        Ok((who, total))
+    }
+
+    /// Si vuelvo a tratar con ellos, me lo contarán otra vez.
+    fn forget_strangers(
+        &mut self,
+        except: &Id32,
+        me: &Id32,
+        online: &HashSet<Id32>,
+    ) -> Result<()> {
+        let (who, _) = self.strangers(me)?;
+        let tx = self.db.transaction()?;
+        for person in who.iter().filter(|p| *p != except && !online.contains(*p)) {
+            for table in
+                ["claims", "accounts", "roots", "certs", "revoked", "cuts", "hints", "device_profiles"]
+            {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE person = ?1"),
+                    params![person],
+                )?;
+            }
+            refresh_profile(&tx, person)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// El corte que deja como está lo que tengo de un equipo en un registro.
+    #[cfg_attr(not(test), expect(dead_code, reason = "se usa al quitar equipos"))]
+    pub fn cut_here(&self, log: &Id32, author: &AuthorId) -> Result<ClaimCut> {
+        let ids = author_ids(&self.db, log, author)?;
+        Ok(ClaimCut {
+            log: *log,
+            seq: ids.len() as u64,
+            digest: run_digest(&ids),
+        })
+    }
+
+    /// `ids`: los eventos que me faltan de un equipo dado de baja, seguidos y
+    /// hasta su corte, tal como los da alguien; `ev` es uno de ellos. Si con
+    /// los que ya tengo cuadran con la huella, desde ahora se admiten.
+    pub fn vouch(&mut self, ev: &Event, ids: &[Id32]) -> Result<bool> {
+        let log = &ev.body.log;
+        let tx = self.db.transaction()?;
+        let cut: Option<(i64, Id32)> = tx
+            .query_row(
+                "SELECT c.seq, c.digest FROM cuts c
+                 JOIN accounts a ON a.person = c.person AND a.root = c.root
+                 WHERE c.person = ?1 AND c.device = ?2 AND c.log = ?3",
+                params![ev.person(), ev.device().0, log],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let mut all = author_ids(&tx, log, &ev.body.author)?;
+        all.extend(ids);
+        if cut != Some((all.len() as i64, run_digest(&all))) {
+            return Ok(false);
+        }
+        for id in ids {
+            tx.execute("INSERT OR IGNORE INTO vouched(id) VALUES(?1)", params![id])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Como si hubiera hecho falta su sitio.
+    #[cfg(test)]
+    pub fn forget(&mut self, person: &Id32) {
+        for table in ["claims", "accounts", "roots", "certs", "revoked", "cuts", "hints", "device_profiles"] {
+            let sql = format!("DELETE FROM {table} WHERE person = ?1");
+            self.db.execute(&sql, params![person]).unwrap();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn vouched_count(&self) -> i64 {
+        self.db.query_row("SELECT COUNT(*) FROM vouched", [], |r| r.get(0)).unwrap()
+    }
+
+
+    /// Las personas de las que puedo contarle algo a `peer`: yo, él y quienes
+    /// comparten algo con él. A otro equipo mío, todas las que conozco.
+    pub fn people_for(&self, peer: &Id32, me: &Id32) -> Result<Vec<Id32>> {
+        let sql = if peer == me {
+            "SELECT ?1 UNION SELECT ?2 UNION SELECT person FROM accounts UNION SELECT member FROM members"
+        } else {
+            "SELECT ?1 UNION SELECT ?2 UNION SELECT member FROM members WHERE log IN (
+                 SELECT log FROM members WHERE member = ?1)"
+        };
+        let mut people: Vec<Id32> = self
+            .db
+            .prepare_cached(sql)?
+            .query_map(params![peer, me], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        // Primero lo nuestro.
+        people.sort_by_key(|p| p != me && p != peer);
+        Ok(people)
+    }
+
+    /// Declaraciones que tiene sentido enviar a `peer`, de las personas de
+    /// `people_for`.
+    pub fn claims_for(&self, peer: &Id32, me: &Id32) -> Result<Vec<SignedClaim>> {
+        self.claims_about(&self.people_for(peer, me)?, peer, me)
+    }
+
+    /// Las de unas personas, una detrás de otra y en el orden en que se
+    /// entienden: principal, certificados y bajas. Así la baja llega cuando ya
+    /// se sabe que el equipo es suyo, y ningún tope la deja fuera (`urgent`).
+    /// Los certificados de los que están de baja van delante de los demás.
+    /// De quien tiene varias principales, solo lo de la que vale.
+    pub fn claims_about(&self, people: &[Id32], peer: &Id32, me: &Id32) -> Result<Vec<SignedClaim>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT c.data FROM claims c
+             JOIN accounts a ON a.person = c.person AND a.root = c.root
+             WHERE c.person = ?3
+             AND (?1 = ?2 OR c.log IS NULL
+                  OR c.log IN (SELECT log FROM members WHERE member = ?1)
+                  OR c.log IN (SELECT id FROM logs WHERE kind = 0 AND peer = ?1))
+             ORDER BY c.kind, (c.kind = 1 AND NOT EXISTS (SELECT 1 FROM revoked r
+                 WHERE r.person = c.person AND r.root = c.root AND r.device = c.device)),
+                 c.log IS NOT NULL, c.id",
+        )?;
+        let mut out = Vec::new();
+        for person in people {
+            let rows = q.query_map(params![peer, me, person], |r| r.get::<_, Vec<u8>>(0))?;
+            for data in rows {
+                out.extend(postcard::from_bytes::<SignedClaim>(&data?).ok());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Guarda cómo llegar a un equipo. La del primero de cada persona está
+    /// donde siempre, en `peers`.
+    pub fn set_addr(&mut self, device: &DeviceId, addr: &[u8], overwrite: bool) -> Result<()> {
+        let keep = if overwrite { "" } else { " AND addr IS NULL" };
+        let certified = self
+            .db
+            .prepare_cached("SELECT 1 FROM addrs WHERE device = ?1")?
+            .exists(params![device.0])?;
+        let (table, key) = if certified {
+            ("addrs", "device")
+        } else {
+            ensure_peer(&self.db, &device.0)?;
+            ("peers", "id")
+        };
+        self.db.execute(
+            &format!("UPDATE {table} SET addr = ?2 WHERE {key} = ?1{keep}"),
+            params![device.0, addr],
+        )?;
+        Ok(())
+    }
+
+    pub fn addr(&self, device: &DeviceId) -> Result<Option<Vec<u8>>> {
         let addr: Option<Option<Vec<u8>>> = self
             .db
-            .query_row("SELECT addr FROM peers WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT addr FROM addrs WHERE device = ?1 AND addr IS NOT NULL
+                 UNION ALL SELECT addr FROM peers WHERE id = ?1",
+                params![device.0],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(addr.flatten())
+    }
+
+    /// Los sitios donde llamar a una persona, según un código suyo. Sustituyen
+    /// a los de un código anterior, y no a lo que ya sé de sus equipos.
+    pub fn set_hints(&mut self, person: &Id32, addrs: &[(DeviceId, Vec<u8>)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM hints WHERE person = ?1", params![person])?;
+        for (device, addr) in addrs {
+            tx.execute(
+                "INSERT OR REPLACE INTO hints(person, device, addr) VALUES(?1, ?2, ?3)",
+                params![person, device.0, addr],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Lo que decía un código de cómo llegar a ese equipo.
+    pub fn hint(&self, person: &Id32, device: &DeviceId) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT addr FROM hints WHERE person = ?1 AND device = ?2",
+                params![person, device.0],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Quien contestó ahí no era esa persona.
+    pub fn drop_hint(&mut self, person: &Id32, device: &DeviceId) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM hints WHERE person = ?1 AND device = ?2",
+            params![person, device.0],
+        )?;
+        Ok(())
     }
 
     /// Perfiles que tiene sentido enviar a `peer`: el mío y los de quienes
     /// comparten servidor con él.
     pub fn profiles_for(&self, peer: &Id32, me: &Id32) -> Result<Vec<SignedProfile>> {
         let mut q = self.db.prepare(
-            "SELECT id, name, profile_ts, profile_sig, avatar, status, status_text,
+            "SELECT id, iif(f.person IS NULL, p.name, f.name), profile_ts, profile_sig,
+                    iif(f.person IS NULL, p.avatar, f.avatar),
+                    iif(f.person IS NULL, p.status, f.status),
+                    iif(f.person IS NULL, p.status_text, f.status_text),
                     pq_key, profile_pq_sig
-             FROM peers
+             FROM peers p LEFT JOIN first_profiles f ON f.person = p.id
              WHERE profile_sig IS NOT NULL AND (id = ?2 OR id IN (
                 SELECT member FROM members WHERE log IN (
                     SELECT log FROM members WHERE member = ?1)))",
@@ -1652,26 +2935,40 @@ impl Store {
             "SELECT addr FROM peers
              WHERE addr IS NOT NULL AND id != ?1 AND id != ?2 AND id IN (
                 SELECT member FROM members WHERE log IN (
+                    SELECT log FROM members WHERE member = ?1))
+             UNION SELECT d.addr FROM addrs d
+             JOIN certs c ON c.device = d.device
+             JOIN accounts a ON a.person = c.person AND a.root = c.root
+             WHERE d.addr IS NOT NULL AND c.person != ?1 AND c.person != ?2 AND c.person IN (
+                SELECT member FROM members WHERE log IN (
                     SELECT log FROM members WHERE member = ?1))",
         )?;
         let rows = q.query_map(params![peer, me], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Todos los usuarios con los que conviene mantener conexión.
-    pub fn known_peers(&self, me: &Id32) -> Result<Vec<Id32>> {
+    /// Todos los equipos con los que conviene mantener conexión, y de quién
+    /// espero que sean: los de la gente que conozco y los de aquella a la que
+    /// le pedí entrar en un servidor.
+    pub fn known_peers(&self, me: &Id32) -> Result<Vec<(Id32, DeviceId)>> {
         let mut q = self.db.prepare(
-            "SELECT peer FROM logs WHERE kind = 0
-             UNION SELECT member FROM members
+            "SELECT peer FROM logs WHERE kind = 0 UNION SELECT member FROM members
              UNION SELECT inviter FROM pending_joins",
         )?;
-        let rows = q.query_map([], |r| r.get::<_, Id32>(0))?;
+        let people: Vec<Id32> = q
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut q = self.db.prepare("SELECT device FROM hints WHERE person = ?1")?;
         let mut out = Vec::new();
-        for id in rows {
-            let id = id?;
-            if &id != me {
-                out.push(id);
+        for person in people.iter().filter(|p| *p != me) {
+            let mut devices = self.devices_of(person)?;
+            for device in q.query_map(params![person], |r| r.get(0).map(DeviceId))? {
+                let device = device?;
+                if !devices.contains(&device) && !self.is_revoked(person, &device)? {
+                    devices.push(device);
+                }
             }
+            out.extend(devices.into_iter().map(|d| (*person, d)));
         }
         Ok(out)
     }
@@ -1723,7 +3020,7 @@ impl Store {
             .db
             .prepare("SELECT author, MAX(seq) FROM events WHERE log = ?1 GROUP BY author")?;
         let rows = q.query_map(params![log], |r| {
-            Ok((r.get::<_, Id32>(0)?, r.get::<_, i64>(1)? as u64))
+            Ok((AuthorId(r.get(0)?), r.get::<_, i64>(1)? as u64))
         })?;
         Ok(LogClock {
             log: *log,
@@ -1734,8 +3031,8 @@ impl Store {
     /// Eventos del registro que le faltan a quien tiene el reloj `theirs`,
     /// en el orden en que los guardé yo. Ese orden garantiza que cada evento
     /// llega después de aquello de lo que depende.
-    pub fn events_after(&self, log: &Id32, theirs: &[(Id32, u64)]) -> Result<Vec<SignedEvent>> {
-        let theirs: HashMap<&Id32, u64> = theirs.iter().map(|(a, s)| (a, *s)).collect();
+    pub fn events_after(&self, log: &Id32, theirs: &[(AuthorId, u64)]) -> Result<Vec<SignedEvent>> {
+        let theirs: HashMap<&AuthorId, u64> = theirs.iter().map(|(a, s)| (a, *s)).collect();
         let mut q = self.db.prepare(
             // Sin firma post-cuántica solo quedan eventos antiguos de
             // otros; nadie los aceptaría, así que no se reenvían.
@@ -1745,7 +3042,7 @@ impl Store {
         let mut rows = q.query(params![log])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
-            let author: Id32 = r.get(0)?;
+            let author = AuthorId(r.get(0)?);
             let seq = r.get::<_, i64>(1)? as u64;
             if seq > theirs.get(&author).copied().unwrap_or(0) {
                 out.push(SignedEvent {
@@ -1759,8 +3056,8 @@ impl Store {
     }
 
     /// Indica si `theirs` contiene eventos que yo no tengo.
-    pub fn is_behind(&self, log: &Id32, theirs: &[(Id32, u64)]) -> Result<bool> {
-        let mine: HashMap<Id32, u64> = self.clock(log)?.clock.into_iter().collect();
+    pub fn is_behind(&self, log: &Id32, theirs: &[(AuthorId, u64)]) -> Result<bool> {
+        let mine: HashMap<AuthorId, u64> = self.clock(log)?.clock.into_iter().collect();
         Ok(theirs
             .iter()
             .any(|(a, s)| *s > mine.get(a).copied().unwrap_or(0)))
@@ -1834,22 +3131,26 @@ impl Store {
         payload: Payload,
         now: u64,
     ) -> Result<(Event, Applied)> {
-        let me = *sk.public().as_bytes();
-        let seq = max_seq(&self.db, &log, &me)? + 1;
+        let device = DeviceId(*sk.public().as_bytes());
+        let me = self.own_person(&device)?;
+        let by = By::new(&me, device, pq.public());
+        let author = by.map_or(AuthorId::first_of(&me), |by| by.author());
+        let seq = max_seq(&self.db, &log, &author)? + 1;
         let mut new_epoch = None;
         let payload = if payload.is_content() {
             let (key, new) = self.current_epoch(&log, now)?;
             new_epoch = new.then_some(key);
-            seal_payload(&key, &log, &me, seq, &payload)
+            seal_payload(&key, &log, &author, seq, &payload)
         } else {
             payload
         };
         let event = Event::create(
             sk,
             pq,
+            by,
             EventBody {
                 log,
-                author: me,
+                author,
                 seq,
                 ts: now,
                 payload,
@@ -1947,6 +3248,7 @@ impl Store {
         for (n, id, body) in rows {
             let mut done = true;
             if let Some(mut b) = decode_body(&body) {
+                let author = person_of(&tx, &b.author)?;
                 let content = match &b.payload {
                     Payload::Sealed { epoch, data } => match epoch_key(&tx, log, epoch)? {
                         Some(key) => open_payload(&key, &b.log, &b.author, b.seq, data),
@@ -1968,12 +3270,12 @@ impl Store {
                     let ts = b.ts.min(now);
                     if info.is_server
                         && !matches!(content, Payload::Delete { .. })
-                        && silenced_until(&tx, &b.log, &b.author, ts)?.is_some()
+                        && silenced_until(&tx, &b.log, &author, ts)?.is_some()
                     {
                         tx.execute("DELETE FROM pending WHERE n = ?1", params![n])?;
                         continue;
                     }
-                    match apply_content(&tx, &b.log, &b.author, &id, &content, info.is_server, ts)?
+                    match apply_content(&tx, &b.log, &author, &id, &content, info.is_server, ts)?
                     {
                         Outcome::Applied => {
                             b.payload = content;
@@ -2025,15 +3327,12 @@ impl Store {
             if decoded.payload == Payload::Unknown {
                 continue;
             }
-            let ev = Event {
-                id,
-                body: decoded,
-                raw: SignedEvent {
-                    body,
-                    sig,
-                    pq_sig: pq_sig.unwrap_or_default(),
-                },
+            let raw = SignedEvent {
+                body,
+                sig,
+                pq_sig: pq_sig.unwrap_or_default(),
             };
+            let ev = Event::stored(id, decoded, raw);
             let b = &ev.body;
             let step = match log_info(&tx, &b.log)? {
                 Some(info) => match apply_event(&tx, &ev, &info, false, me, b.ts.min(now))? {
@@ -2067,6 +3366,7 @@ impl Store {
 
     /// Valida un evento con la firma ya comprobada y lo incorpora.
     pub fn ingest(&mut self, ev: &Event, me: &Id32, now: u64) -> Result<Ingest> {
+        note_host(&self.db, ev)?;
         let tx = self.db.transaction()?;
         let out = ingest_tx(&tx, ev, me, now)?;
         if matches!(out, Ingest::Applied(_)) {
@@ -2116,7 +3416,7 @@ impl Store {
     ) -> Result<Vec<([u8; 16], Option<u64>, Option<u32>)>> {
         let mut q = self.db.prepare(
             "SELECT token, expires, max_uses FROM invites
-             WHERE log = ?1 AND by IS NULL
+             WHERE log = ?1 AND by IS NULL AND voided = 0
              AND (expires IS NULL OR expires > ?2)
              AND (max_uses IS NULL OR uses < max_uses)
              ORDER BY created DESC LIMIT 100",
@@ -2138,13 +3438,17 @@ impl Store {
         &mut self,
         log: &Id32,
         by: &Id32,
+        device: &DeviceId,
         invites: &[([u8; 16], Option<u64>, Option<u32>)],
         now: u64,
     ) -> Result<()> {
         let tx = self.db.transaction()?;
         let old: Vec<[u8; 16]> = {
-            let mut q = tx.prepare("SELECT token FROM invites WHERE log = ?1 AND by = ?2")?;
-            q.query_map(params![log, by], |r| r.get(0))?
+            let mut q = tx.prepare(
+                "SELECT token FROM invites
+                 WHERE log = ?1 AND by = ?3 AND COALESCE(device, by) = ?2",
+            )?;
+            q.query_map(params![log, device.0, by], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?
         };
         for token in old {
@@ -2154,9 +3458,9 @@ impl Store {
         }
         for (token, expires, max_uses) in invites {
             tx.execute(
-                "INSERT OR IGNORE INTO invites(token, log, created, expires, max_uses, by)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                params![token, log, now as i64, expires.map(|e| e as i64), max_uses, by],
+                "INSERT OR IGNORE INTO invites(token, log, created, expires, max_uses, by, device)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![token, log, now as i64, expires.map(|e| e as i64), max_uses, by, device.0],
             )?;
         }
         tx.commit()?;
@@ -2195,31 +3499,43 @@ impl Store {
         Ok(total)
     }
 
-    /// Quién aloja un servidor en su equipo, si alguien.
-    pub fn host_of(&self, log: &Id32) -> Result<Option<Id32>> {
-        Ok(self
+    /// En qué equipo se aloja un servidor, si en alguno. Es siempre del dueño.
+    pub fn host_of(&self, log: &Id32) -> Result<Option<DeviceId>> {
+        let host: Option<(Option<[u8; 32]>, Id32)> = self
             .db
             .query_row(
-                "SELECT host FROM logs WHERE id = ?1 AND kind = 1",
+                "SELECT host, owner FROM logs WHERE id = ?1 AND kind = 1",
                 params![log],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?
-            .flatten())
+            .optional()?;
+        // Un equipo dado de baja ya no aloja nada, lo diga quien lo diga.
+        match host {
+            Some((Some(host), owner)) if !self.is_revoked(&owner, &DeviceId(host))? => {
+                Ok(Some(DeviceId(host)))
+            }
+            _ => Ok(None),
+        }
     }
 
     pub fn invite_ok(&self, log: &Id32, token: &[u8; 16], now: u64) -> Result<bool> {
-        Ok(self
+        let made: Option<Option<(Id32, [u8; 32])>> = self
             .db
             .query_row(
-                "SELECT 1 FROM invites WHERE token = ?1 AND log = ?2
+                "SELECT by, COALESCE(device, by) FROM invites
+                 WHERE token = ?1 AND log = ?2 AND voided = 0
                  AND (expires IS NULL OR expires > ?3)
                  AND (max_uses IS NULL OR uses < max_uses)",
                 params![token, log, now as i64],
-                |_| Ok(()),
+                |r| Ok(r.get::<_, Option<Id32>>(0)?.zip(r.get(1)?)),
             )
-            .optional()?
-            .is_some())
+            .optional()?;
+        // Se mira al usarla: da igual si la baja llegó antes o después.
+        Ok(match made {
+            Some(Some((by, device))) => !self.is_revoked(&by, &DeviceId(device))?,
+            Some(None) => true,
+            None => false,
+        })
     }
 
     /// Apunta que alguien entró con esa invitación.
@@ -2232,7 +3548,9 @@ impl Store {
     }
 
     /// Mis invitaciones a un servidor que siguen valiendo, de la más
-    /// reciente a la más antigua. Las caducadas o agotadas se borran.
+    /// reciente a la más antigua. Las caducadas o agotadas se borran. Las
+    /// anuladas por la baja de un equipo siguen saliendo, marcadas, hasta que
+    /// las quite: si no, no habría forma de saberlo.
     pub fn invites(&mut self, log: &Id32, now: u64) -> Result<Vec<InviteRow>> {
         self.db.execute(
             "DELETE FROM invites WHERE log = ?1 AND by IS NULL
@@ -2241,7 +3559,7 @@ impl Store {
             params![log, now as i64],
         )?;
         let mut q = self.db.prepare(
-            "SELECT token, created, expires, max_uses, uses FROM invites
+            "SELECT token, created, expires, max_uses, uses, voided FROM invites
              WHERE log = ?1 AND by IS NULL ORDER BY created DESC, rowid DESC",
         )?;
         let rows = q.query_map(params![log], |r| {
@@ -2251,6 +3569,7 @@ impl Store {
                 expires: r.get::<_, Option<i64>>(2)?.map(|e| e as u64),
                 max_uses: r.get(3)?,
                 uses: r.get(4)?,
+                voided: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -2358,8 +3677,8 @@ impl Store {
             || (self.is_member(log, id)? && self.is_admin(log, id)?))
     }
 
-    /// Número del último evento de `author` que tengo en ese registro.
-    pub fn author_seq(&self, log: &Id32, author: &Id32) -> Result<u64> {
+    /// Número del último evento de ese autor que tengo en ese registro.
+    pub fn author_seq(&self, log: &Id32, author: &AuthorId) -> Result<u64> {
         max_seq(&self.db, log, author)
     }
 
@@ -2369,9 +3688,9 @@ impl Store {
         &self,
         log: &Id32,
         peer: &Id32,
-        theirs: &[(Id32, u64)],
+        theirs: &[(AuthorId, u64)],
     ) -> Result<Vec<SignedEvent>> {
-        let kick: Option<(Id32, i64)> = self
+        let kick: Option<(AuthorId, i64)> = self
             .db
             .query_row(
                 "SELECT e.author, e.seq FROM member_times t JOIN events e ON e.id = t.kick
@@ -2379,7 +3698,7 @@ impl Store {
                  AND NOT EXISTS(SELECT 1 FROM members m
                                 WHERE m.log = t.log AND m.member = t.member)",
                 params![log, peer],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((AuthorId(r.get(0)?), r.get(1)?)),
             )
             .optional()?;
         let Some((author, seq)) = kick else {
@@ -2394,7 +3713,7 @@ impl Store {
              WHERE log = ?1 AND author = ?2 AND seq > ?3 AND seq <= ?4
              AND pq_sig IS NOT NULL ORDER BY seq",
         )?;
-        let rows = q.query_map(params![log, author, have as i64, seq], |r| {
+        let rows = q.query_map(params![log, author.0, have as i64, seq], |r| {
             Ok(SignedEvent {
                 body: r.get(0)?,
                 sig: r.get(1)?,
@@ -2419,30 +3738,71 @@ impl Store {
         Ok(())
     }
 
-    pub fn add_pending_join(&mut self, log: &Id32, token: &[u8; 16], inviter: &Id32) -> Result<()> {
-        ensure_peer(&self.db, inviter)?;
+    /// Pido entrar en un servidor a una persona, por alguno de `devices`.
+    /// Con `first`, vale que conteste el equipo que tiene su misma clave.
+    pub fn add_pending_join(
+        &mut self,
+        log: &Id32,
+        token: &[u8; 16],
+        inviter: &Id32,
+        first: bool,
+        devices: &[DeviceId],
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        ensure_peer(&tx, inviter)?;
         // Si había salido de ese servidor, vuelvo a querer lo suyo.
-        self.db
-            .execute("UPDATE logs SET gone = 0 WHERE id = ?1", params![log])?;
-        self.db.execute(
-            "INSERT OR REPLACE INTO pending_joins(log, token, inviter) VALUES(?1, ?2, ?3)",
-            params![log, token, inviter],
+        tx.execute("UPDATE logs SET gone = 0 WHERE id = ?1", params![log])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO pending_joins(log, token, inviter, first)
+             VALUES(?1, ?2, ?3, ?4)",
+            params![log, token, inviter, first],
         )?;
+        tx.execute("DELETE FROM join_via WHERE log = ?1", params![log])?;
+        for device in devices {
+            tx.execute(
+                "INSERT OR IGNORE INTO join_via(log, device) VALUES(?1, ?2)",
+                params![log, device.0],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Un equipo de esa persona me niega la entrada. Devuelve si ya no queda
+    /// ninguno al que pedírsela, y entonces la solicitud se borra.
+    pub fn join_denied(&mut self, log: &Id32, inviter: &Id32, device: &DeviceId) -> Result<bool> {
+        if !self.pending_joins_for(inviter, true)?.iter().any(|(l, _)| l == log) {
+            return Ok(false);
+        }
+        self.db.execute(
+            "DELETE FROM join_via WHERE log = ?1 AND device = ?2",
+            params![log, device.0],
+        )?;
+        let left = self
+            .db
+            .prepare_cached("SELECT 1 FROM join_via WHERE log = ?1")?
+            .exists(params![log])?;
+        if !left {
+            self.remove_pending_join(log)?;
+        }
+        Ok(!left)
     }
 
     pub fn remove_pending_join(&mut self, log: &Id32) -> Result<()> {
         self.db
             .execute("DELETE FROM pending_joins WHERE log = ?1", params![log])?;
+        self.db
+            .execute("DELETE FROM join_via WHERE log = ?1", params![log])?;
         Ok(())
     }
 
-    /// Solicitudes de ingreso que aún esperan a que `inviter` responda.
-    pub fn pending_joins_for(&self, inviter: &Id32) -> Result<Vec<(Id32, [u8; 16])>> {
+    /// Solicitudes de ingreso que aún esperan a que `inviter` responda. Sin
+    /// `certified`, solo las que puede recibir su primer equipo.
+    pub fn pending_joins_for(&self, inviter: &Id32, certified: bool) -> Result<Vec<(Id32, [u8; 16])>> {
         let mut q = self
             .db
-            .prepare("SELECT log, token FROM pending_joins WHERE inviter = ?1")?;
-        let rows = q.query_map(params![inviter], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            .prepare("SELECT log, token FROM pending_joins WHERE inviter = ?1 AND (first OR ?2)")?;
+        let rows = q.query_map(params![inviter, certified], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -2966,18 +4326,30 @@ impl Store {
                 file_limit: DEFAULT_FILE_LIMIT,
                 files_open: true,
                 can_send_files: true,
-                host: host.map(|host| HostView {
+                host: host.map(|host: [u8; 32]| HostView {
                     id: hex(&host),
                     name: host_name.unwrap_or_default(),
-                    mine: &host == me,
+                    mine: false,
                     online: false,
-                    raw: host,
+                    raw: DeviceId(host),
                 }),
                 raw: id,
             })
         })?;
         let mut out: Vec<ServerView> = rows.collect::<rusqlite::Result<_>>()?;
         for server in &mut out {
+            if self.host_of(&server.raw)?.is_none() {
+                server.host = None;
+            }
+            if let Some(host) = &mut server.host {
+                // A la vista va la persona, aunque aloje uno de sus equipos.
+                if let Some(owner) = self.log_info(&server.raw)?.and_then(|i| i.owner)
+                    && DeviceId::first_of(&owner) != host.raw
+                {
+                    host.id = hex(&owner);
+                    host.name = self.peer_name(&owner)?;
+                }
+            }
             (server.silenced, server.silenced_until) = self.silence(&server.raw, me, now)?;
             server.file_limit = file_limit_at(&self.db, &server.raw, true, now)?;
             server.files_open = files_open_at(&self.db, &server.raw, now)?;
@@ -3010,7 +4382,11 @@ impl Store {
     }
 
     /// Servidores que he quitado de mi lista y en los que sigo.
-    pub fn hidden_servers(&self, me: &Id32) -> Result<Vec<crate::views::HiddenServerView>> {
+    pub fn hidden_servers(
+        &self,
+        me: &Id32,
+        device: &DeviceId,
+    ) -> Result<Vec<crate::views::HiddenServerView>> {
         let mut q = self.db.prepare(&format!(
             "SELECT id, name, owner, {icon}, host FROM logs
              WHERE kind = 1 AND gone = 0
@@ -3024,7 +4400,7 @@ impl Store {
                 name: r.get(1)?,
                 is_owner: &r.get::<_, Id32>(2)? == me,
                 icon: r.get::<_, Option<Id32>>(3)?.map(|h| hex(&h)),
-                hosted_here: r.get::<_, Option<Id32>>(4)?.as_ref() == Some(me),
+                hosted_here: r.get::<_, Option<Id32>>(4)?.as_ref() == Some(&device.0),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -3608,7 +4984,8 @@ impl Store {
                     && *s == secret
                 {
                     let ts = b.ts.min(now);
-                    match apply_private(&tx, log, &b.author, &event, s, data, info.is_server, ts)? {
+                    let author = person_of(&tx, &b.author)?;
+                    match apply_private(&tx, log, &author, &event, s, data, info.is_server, ts)? {
                         Outcome::Applied => out.push(event),
                         // Falta el canal: sigue esperando.
                         Outcome::NotReady => keep = true,
@@ -4534,6 +5911,83 @@ pub fn fallback_name(id: &Id32) -> String {
     format!("usuario-{}", &hex(id)[..6])
 }
 
+/// Lo que toca en `device_profiles.ahead`, con los dos límites de hora en ?1 y
+/// ?2. Lo que ya se enseñaba no se esconde porque mi reloj se atrase, ni
+/// mientras vuelve a su hora.
+const AHEAD: &str = "(CASE WHEN ts > ?2 THEN 2 WHEN ahead != 1 OR ts <= ?1 THEN 0 ELSE 1 END)";
+
+/// De un perfil `d`: lo firma un equipo que sigue siendo de esa persona.
+const LIVE_PROFILE: &str = "(d.device = d.person OR EXISTS (
+        SELECT 1 FROM certs c JOIN accounts a ON a.person = c.person AND a.root = c.root
+        WHERE c.person = d.person AND c.device = d.device))
+     AND NOT EXISTS (
+        SELECT 1 FROM revoked r JOIN accounts a ON a.person = r.person AND a.root = r.root
+        WHERE r.person = d.person AND r.device = d.device)";
+
+/// Lo que dice el `SignedProfile` de alguien, se vea o no, y su hora.
+fn first_profile(db: &Connection, person: &Id32) -> Result<Option<(OwnProfile, u64)>> {
+    Ok(db
+        .prepare_cached(
+            "SELECT iif(f.person IS NULL, p.name, f.name),
+                    iif(f.person IS NULL, p.avatar, f.avatar),
+                    iif(f.person IS NULL, p.status, f.status),
+                    iif(f.person IS NULL, p.status_text, f.status_text), p.profile_ts
+             FROM peers p LEFT JOIN first_profiles f ON f.person = p.id
+             WHERE p.id = ?1 AND p.profile_sig IS NOT NULL",
+        )?
+        .query_row(params![person], |r| Ok((OwnProfile::read(r)?, r.get::<_, i64>(4)? as u64)))
+        .optional()?)
+}
+
+/// Vuelve a decidir qué perfil se ve de una persona, tras cambiar uno o los
+/// equipos que valen: el más reciente de los equipos que no estén de baja y, a
+/// igual hora, el del equipo de clave menor. Quien solo tiene un equipo se
+/// queda como está, con su `SignedProfile`.
+fn refresh_profile(db: &Connection, person: &Id32) -> Result<()> {
+    let many = db
+        .prepare_cached("SELECT 1 FROM device_profiles WHERE person = ?1")?
+        .exists(params![person])?;
+    let moved = db
+        .prepare_cached("SELECT 1 FROM first_profiles WHERE person = ?1")?
+        .exists(params![person])?;
+    let gone = is_revoked(db, person, &DeviceId::first_of(person))?;
+    if !many && !moved && !gone {
+        return Ok(());
+    }
+    let first = first_profile(db, person)?.map(|(first, _)| first);
+    let seen = if many {
+        db.prepare_cached(&format!(
+            "SELECT d.name, d.avatar, d.status, d.status_text FROM device_profiles d
+             WHERE d.person = ?1 AND d.ahead != 1 AND {LIVE_PROFILE}
+             ORDER BY d.ahead, d.ts DESC, d.device LIMIT 1"
+        ))?
+        .query_row(params![person], OwnProfile::read)
+        .optional()?
+    } else {
+        first.clone().filter(|_| !gone)
+    };
+    ensure_peer(db, person)?;
+    db.execute(
+        "UPDATE peers SET name = ?2, avatar = ?3, status = ?4, status_text = ?5 WHERE id = ?1",
+        params![
+            person,
+            seen.as_ref().map(|l| &l.name),
+            seen.as_ref().and_then(|l| l.avatar),
+            seen.as_ref().map_or(0, |l| l.status),
+            seen.as_ref().map_or("", |l| &l.status_text),
+        ],
+    )?;
+    match first.filter(|f| seen.as_ref() != Some(f)) {
+        Some(f) => db.execute(
+            "INSERT OR REPLACE INTO first_profiles(person, name, avatar, status, status_text)
+             VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![person, f.name, f.avatar, f.status, f.status_text],
+        )?,
+        None => db.execute("DELETE FROM first_profiles WHERE person = ?1", params![person])?,
+    };
+    Ok(())
+}
+
 fn ensure_peer(db: &Connection, id: &Id32) -> Result<()> {
     db.execute("INSERT OR IGNORE INTO peers(id) VALUES(?1)", params![id])?;
     Ok(())
@@ -4575,10 +6029,296 @@ fn is_member(db: &Connection, log: &Id32, id: &Id32) -> Result<bool> {
         .is_some())
 }
 
-fn max_seq(db: &Connection, log: &Id32, author: &Id32) -> Result<u64> {
+/// De qué persona es un autor del que tengo algo guardado.
+fn person_of(db: &Connection, author: &AuthorId) -> Result<Id32> {
+    Ok(db
+        .prepare_cached("SELECT person FROM authors WHERE author = ?1")?
+        .query_row(params![author.0], |r| r.get(0))
+        .optional()?
+        .unwrap_or(author.0))
+}
+
+/// La clave principal que vale de una persona, si la conozco.
+fn root_of(db: &Connection, person: &Id32) -> Result<Option<(Id32, Vec<u8>)>> {
+    Ok(db
+        .prepare_cached(
+            "SELECT r.root, r.root_pq FROM accounts a
+             JOIN roots r ON r.person = a.person AND r.root = a.root WHERE a.person = ?1",
+        )?
+        .query_row(params![person], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?)
+}
+
+/// La clave post-cuántica de una principal de esa persona, valga o no.
+fn root_key(db: &Connection, person: &Id32, root: &Id32) -> Result<Option<Vec<u8>>> {
+    Ok(db
+        .prepare_cached("SELECT root_pq FROM roots WHERE person = ?1 AND root = ?2")?
+        .query_row(params![person, root], |r| r.get(0))
+        .optional()?)
+}
+
+fn set_conflict(db: &Connection, person: &Id32) -> Result<()> {
+    db.execute(
+        "INSERT INTO accounts(person, conflict) VALUES(?1, 1)
+         ON CONFLICT(person) DO UPDATE SET conflict = 1",
+        params![person],
+    )?;
+    Ok(())
+}
+
+/// Si la clave que da nombre a una persona es la de un equipo suyo. No lo es
+/// si se llama como su principal.
+fn named_after_device(db: &Connection, person: &Id32) -> Result<bool> {
+    Ok(!db
+        .prepare_cached("SELECT 1 FROM accounts WHERE person = ?1 AND root = ?1")?
+        .exists(params![person])?)
+}
+
+/// Si puedo tratar con ese equipo: ver `accounts.wary`.
+fn has_first(db: &Connection, person: &Id32) -> Result<bool> {
+    let wary = db
+        .prepare_cached("SELECT 1 FROM accounts WHERE person = ?1 AND wary")?
+        .exists(params![person])?;
+    // Sabiendo que está de baja, ya se encarga lo que valga para una baja.
+    let clear = !wary || is_revoked(db, person, &DeviceId::first_of(person))?;
+    Ok(clear && named_after_device(db, person)?)
+}
+
+/// Si la principal que vale de esa persona certificó ese equipo.
+fn certificate(db: &Connection, person: &Id32, device: &DeviceId) -> Result<bool> {
+    Ok(db
+        .prepare_cached(
+            "SELECT 1 FROM certs c JOIN accounts a ON a.person = c.person AND a.root = c.root
+             WHERE c.person = ?1 AND c.device = ?2",
+        )?
+        .exists(params![person, device.0])?)
+}
+
+fn is_revoked(db: &Connection, person: &Id32, device: &DeviceId) -> Result<bool> {
+    Ok(db
+        .prepare_cached(
+            "SELECT 1 FROM revoked r JOIN accounts a ON a.person = r.person AND a.root = r.root
+             WHERE r.person = ?1 AND r.device = ?2",
+        )?
+        .exists(params![person, device.0])?)
+}
+
+/// Apunta que un equipo del dueño dice alojar un servidor, aunque lo diga
+/// después de que lo dieran de baja y su evento no se guarde: quien se lo
+/// creyó entonces le contó sus invitaciones. Lo firma él, y solo cuenta si es
+/// de verdad un equipo del dueño.
+fn note_host(db: &Connection, ev: &Event) -> Result<()> {
+    let (log, owner, device) = (&ev.body.log, ev.person(), ev.device());
+    if !matches!(ev.body.payload, Payload::ServerHost { host: Some(host) } if host == device)
+        || log_info(db, log)?.is_none_or(|i| i.owner != Some(owner))
+        || (device != DeviceId::first_of(&owner) && !certificate(db, &owner, &device)?)
+        // Con el freno nadie se lo cree, así que nadie le cuenta nada.
+        || (ev.by.is_some() && braked())
+    {
+        return Ok(());
+    }
+    let new = db.execute(
+        "INSERT OR IGNORE INTO hosted(log, device) VALUES(?1, ?2)",
+        params![log, device.0],
+    )? > 0;
+    // La baja pudo llegar antes. Las mías no las conoce: sabiendo que está de
+    // baja no se las di.
+    if new && is_revoked(db, &owner, &device)? {
+        forget_hosted(db, &owner, &device)?;
+    }
+    Ok(())
+}
+
+/// Un equipo de baja que alojaba servidores de esa persona conocía las
+/// invitaciones de los demás miembros: con ellas, quien lo tenga podría entrar
+/// como otro. Quien aloja ahora olvida las que le dieron, y cada miembro vuelve
+/// a darle las que valgan.
+fn forget_hosted(db: &Connection, person: &Id32, device: &DeviceId) -> Result<()> {
+    db.execute(
+        "DELETE FROM invites WHERE by IS NOT NULL AND log IN (
+             SELECT h.log FROM hosted h JOIN logs l ON l.id = h.log
+             WHERE h.device = ?2 AND l.owner = ?1)",
+        params![person, device.0],
+    )?;
+    Ok(())
+}
+
+/// Lo que cambia al saber que una persona ha quitado equipos suyos.
+fn device_gone(tx: &Transaction, person: &Id32, devices: &[DeviceId], me: &Id32) -> Result<()> {
+    // Conocía mis claves: lo siguiente que escriba donde esté esa persona irá
+    // con una nueva.
+    tx.execute(
+        "UPDATE epochs SET uses = ?1 WHERE mine = 1 AND log IN (
+             SELECT id FROM logs WHERE kind = 0 AND (peer = ?2 OR ?2 = ?3)
+             UNION SELECT log FROM members WHERE member = ?2)",
+        params![EPOCH_MAX_USES, person, me],
+    )?;
+    // Sus invitaciones se anulan todas, desde el equipo que sea: las que haga
+    // a partir de ahora ya valen. Las mías no llevan `by`.
+    tx.execute("DELETE FROM invites WHERE by = ?1", params![person])?;
+    if person == me {
+        tx.execute("UPDATE invites SET voided = 1 WHERE by IS NULL", [])?;
+    }
+    for device in devices {
+        forget_hosted(tx, person, device)?;
+        // Las mías se quedan, marcadas. Las que haga desde ahora valen.
+        tx.execute(
+            "UPDATE invites SET voided = 1 WHERE by IS NULL AND log IN (
+                 SELECT h.log FROM hosted h JOIN logs l ON l.id = h.log
+                 WHERE h.device = ?2 AND l.owner = ?1)",
+            params![person, device.0],
+        )?;
+    }
+    Ok(())
+}
+
+/// Si una baja no aporta nada o no se puede admitir, qué contestar. Lo que se
+/// guarda de cada persona queda así acotado por lo que es de verdad suyo:
+/// nadie puede llenar con bajas inventadas lo que los demás se cuentan.
+fn spare_revoke(
+    tx: &Transaction,
+    person: &Id32,
+    root: &Id32,
+    device: &DeviceId,
+    cut: Option<&ClaimCut>,
+    me: &Id32,
+) -> Result<Option<Learned>> {
+    let gone = tx
+        .prepare_cached("SELECT 1 FROM revoked WHERE person = ?1 AND root = ?2 AND device = ?3")?
+        .exists(params![person, root, device.0])?;
+    match cut {
+        None => {
+            let again = tx
+                .prepare_cached(
+                    "SELECT 1 FROM claims WHERE person = ?1 AND kind = 2 AND root = ?2
+                     AND device = ?3 AND log IS NULL",
+                )?
+                .exists(params![person, root, device.0])?;
+            if again {
+                return Ok(Some(Learned::Known));
+            }
+        }
+        Some(cut) => {
+            let before: Option<(i64, Id32)> = tx
+                .query_row(
+                    "SELECT seq, digest FROM cuts
+                     WHERE person = ?1 AND root = ?2 AND device = ?3 AND log = ?4",
+                    params![person, root, device.0, cut.log],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if before.is_some_and(|b| (cut.seq.min(i64::MAX as u64) as i64, cut.digest) >= b) {
+                return Ok(Some(Learned::Known));
+            }
+            // De un registro que no tengo, ni estoy a punto de tener, solo
+            // interesa saber que el equipo está de baja.
+            let mine = person == me
+                || cut.log == dm_log_id(person, me)
+                || log_info(tx, &cut.log)?.is_some()
+                || tx
+                    .prepare_cached("SELECT 1 FROM pending_joins WHERE log = ?1")?
+                    .exists(params![cut.log])?;
+            if gone && !mine {
+                return Ok(Some(Learned::Rejected));
+            }
+        }
+    }
+    // De equipos sin certificado, por si llega antes la baja, unos pocos.
+    let certified = *device == DeviceId::first_of(person)
+        || tx
+            .prepare_cached("SELECT 1 FROM certs WHERE person = ?1 AND root = ?2 AND device = ?3")?
+            .exists(params![person, root, device.0])?;
+    if !gone && !certified {
+        let n: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM revoked r WHERE r.person = ?1 AND r.root = ?2 AND r.device != ?1
+             AND NOT EXISTS (SELECT 1 FROM certs c
+                 WHERE c.person = r.person AND c.root = r.root AND c.device = r.device)",
+            params![person, root],
+            |r| r.get(0),
+        )?;
+        if n as usize >= MAX_DEVICES {
+            return Ok(Some(Learned::Rejected));
+        }
+    }
+    Ok(None)
+}
+
+/// Una baja que no puede quedarse fuera por ningún tope: la de un equipo que
+/// es suyo, y hasta dónde vale en cada registro que tengo. No pueden ser
+/// más que sus equipos por mis registros.
+fn urgent(db: &Connection, claim: &Claim) -> Result<bool> {
+    let Claim::Revoke { person, root, device, cut, .. } = claim else {
+        return Ok(false);
+    };
+    let theirs = *device == DeviceId::first_of(person) || certificate(db, person, device)?;
+    if !theirs || root_of(db, person)?.is_none_or(|(r, _)| r != *root) {
+        return Ok(false);
+    }
+    if !is_revoked(db, person, device)? {
+        return Ok(true);
+    }
+    let Some(cut) = cut else {
+        return Ok(false);
+    };
+    Ok(log_info(db, &cut.log)?.is_some()
+        && matches!(cut_of(db, person, device, &cut.log)?, Cut::Unknown))
+}
+
+/// Qué vale de un equipo dado de baja en un registro.
+enum Cut {
+    /// No está de baja.
+    Live,
+    /// Vale hasta ese número.
+    At(u64),
+    /// Está de baja, pero aún no sé hasta dónde vale aquí.
+    Unknown,
+}
+
+fn cut_of(db: &Connection, person: &Id32, device: &DeviceId, log: &Id32) -> Result<Cut> {
+    if !is_revoked(db, person, device)? {
+        return Ok(Cut::Live);
+    }
+    let seq: Option<i64> = db
+        .query_row(
+            "SELECT c.seq FROM cuts c
+             JOIN accounts a ON a.person = c.person AND a.root = c.root
+             WHERE c.person = ?1 AND c.device = ?2 AND c.log = ?3",
+            params![person, device.0, log],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(seq.map_or(Cut::Unknown, |n| Cut::At(n as u64)))
+}
+
+/// Si esa persona tiene algo que ver conmigo: soy yo, hablo con ella,
+/// comparte un servidor, tengo su código o guardo algo que escribió.
+fn related(db: &Connection, person: &Id32, me: &Id32) -> Result<bool> {
+    Ok(db
+        .prepare_cached(
+            "SELECT ?1 = ?2
+                 OR EXISTS(SELECT 1 FROM logs WHERE peer = ?1 OR owner = ?1)
+                 OR EXISTS(SELECT 1 FROM members WHERE member = ?1)
+                 OR EXISTS(SELECT 1 FROM accounts WHERE person = ?1 AND pin IS NOT NULL)
+                 OR EXISTS(SELECT 1 FROM pending_joins WHERE inviter = ?1)
+                 OR EXISTS(SELECT 1 FROM logs l JOIN events e ON e.log = l.id
+                           WHERE e.author = ?1
+                              OR e.author IN (SELECT author FROM authors WHERE person = ?1))",
+        )?
+        .query_row(params![person, me], |r| r.get(0))?)
+}
+
+/// Los eventos que tengo de un autor en un registro, en orden.
+fn author_ids(db: &Connection, log: &Id32, author: &AuthorId) -> Result<Vec<Id32>> {
+    let mut q =
+        db.prepare_cached("SELECT id FROM events WHERE log = ?1 AND author = ?2 ORDER BY seq")?;
+    let rows = q.query_map(params![log, author.0], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn max_seq(db: &Connection, log: &Id32, author: &AuthorId) -> Result<u64> {
     let n: Option<i64> = db.query_row(
         "SELECT MAX(seq) FROM events WHERE log = ?1 AND author = ?2",
-        params![log, author],
+        params![log, author.0],
         |r| r.get(0),
     )?;
     Ok(n.unwrap_or(0) as u64)
@@ -4586,7 +6326,35 @@ fn max_seq(db: &Connection, log: &Id32, author: &Id32) -> Result<u64> {
 
 fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest> {
     let b = &ev.body;
+    let author = ev.person();
     let mut new_log = false;
+
+    if ev.by.is_none() && !has_first(tx, &author)? {
+        // O esa cuenta no tiene primer equipo, o aún no sé si sigue siendo
+        // suyo.
+        return Ok(if named_after_device(tx, &author)? {
+            Ingest::NotReady
+        } else {
+            Ingest::Rejected
+        });
+    }
+
+    // De un equipo dado de baja solo entra lo que su persona dio por bueno,
+    // diga la hora que diga. Va lo primero: tampoco crea nada.
+    match cut_of(tx, &author, &ev.device(), &b.log)? {
+        Cut::Live => {}
+        _ if b.seq <= max_seq(tx, &b.log, &b.author)? => return Ok(Ingest::Duplicate),
+        Cut::Unknown => return Ok(Ingest::NotReady),
+        Cut::At(last) if b.seq > last => return Ok(Ingest::Rejected),
+        Cut::At(last) => {
+            let vouched = tx
+                .prepare_cached("SELECT 1 FROM vouched WHERE id = ?1")?
+                .exists(params![ev.id])?;
+            if !vouched {
+                return Ok(Ingest::Held { last });
+            }
+        }
+    }
 
     let info = match log_info(tx, &b.log)? {
         Some(info) => info,
@@ -4595,31 +6363,32 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest
             Payload::ServerCreate { name, nonce }
                 if b.seq == 1
                     && valid_name(name)
-                    && server_log_id(&b.author, nonce) == b.log
-                    && (&b.author == me || has_pending_join(tx, &b.log)?) =>
+                    && server_log_id(&author, nonce) == b.log
+                    && (&author == me || has_pending_join(tx, &b.log)?) =>
             {
-                ensure_peer(tx, &b.author)?;
+                ensure_peer(tx, &author)?;
                 tx.execute(
                     "INSERT INTO logs(id, kind, name, owner, created) VALUES(?1, ?2, ?3, ?4, ?5)",
-                    params![b.log, KIND_SERVER, name, b.author, now as i64],
+                    params![b.log, KIND_SERVER, name, author, now as i64],
                 )?;
                 tx.execute(
                     "INSERT INTO members(log, member) VALUES(?1, ?2)",
-                    params![b.log, b.author],
+                    params![b.log, author],
                 )?;
                 tx.execute("DELETE FROM pending_joins WHERE log = ?1", params![b.log])?;
+                tx.execute("DELETE FROM join_via WHERE log = ?1", params![b.log])?;
                 new_log = true;
                 LogInfo {
                     is_server: true,
-                    owner: Some(b.author),
+                    owner: Some(author),
                     peer: None,
                 }
             }
             // Alguien me escribe por primera vez.
             Payload::Message { .. } | Payload::Sealed { .. } | Payload::Unknown
-                if &b.author != me && dm_log_id(me, &b.author) == b.log =>
+                if &author != me && dm_log_id(me, &author) == b.log =>
             {
-                create_dm(tx, &b.log, &b.author, now)?;
+                create_dm(tx, &b.log, &author, now)?;
                 // Hasta que abra su chat, es alguien nuevo que me ha escrito.
                 tx.execute(
                     "INSERT OR REPLACE INTO meta(key, value) VALUES('new:' || hex(?1), X'31')",
@@ -4629,7 +6398,7 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest
                 LogInfo {
                     is_server: false,
                     owner: None,
-                    peer: Some(b.author),
+                    peer: Some(author),
                 }
             }
             _ => return Ok(Ingest::Rejected),
@@ -4637,7 +6406,7 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest
     };
 
     // De un servidor del que salí no quiero nada más.
-    if &b.author != me && info.is_server && log_gone(tx, &b.log)? {
+    if &author != me && info.is_server && log_gone(tx, &b.log)? {
         return Ok(Ingest::Rejected);
     }
 
@@ -4682,23 +6451,30 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest
         params![
             ev.id,
             b.log,
-            b.author,
+            b.author.0,
             b.seq as i64,
             ev.raw.body,
             ev.raw.sig,
             ev.raw.pq_sig
         ],
     )?;
+    let n = tx.last_insert_rowid();
+    if let Some(by) = &ev.by {
+        tx.execute(
+            "INSERT OR IGNORE INTO authors(author, person, device) VALUES(?1, ?2, ?3)",
+            params![b.author.0, by.person, by.device.0],
+        )?;
+    }
     if let Some(epoch) = pending {
         tx.execute(
             "INSERT INTO pending(n, log, epoch) VALUES(?1, ?2, ?3)",
-            params![tx.last_insert_rowid(), b.log, epoch],
+            params![n, b.log, epoch],
         )?;
     }
     if unknown {
         tx.execute(
             "INSERT INTO unknown(n, log) VALUES(?1, ?2)",
-            params![tx.last_insert_rowid(), b.log],
+            params![n, b.log],
         )?;
     }
 
@@ -4722,6 +6498,67 @@ enum Effect {
     },
 }
 
+/// Si es una orden sobre el servidor, del dueño o de un administrador.
+fn rules(payload: &Payload) -> bool {
+    matches!(
+        payload,
+        Payload::ChannelCreate { .. }
+            | Payload::VoiceChannelCreate { .. }
+            | Payload::ChannelVideo { .. }
+            | Payload::ChannelRename { .. }
+            | Payload::ChannelOrder { .. }
+            | Payload::ChannelDelete { .. }
+            | Payload::InvitePolicy { .. }
+            | Payload::MessageRemove { .. }
+            | Payload::MemberMute { .. }
+            | Payload::MemberRemove { .. }
+            | Payload::MemberBan { .. }
+            | Payload::MemberRole { .. }
+            | Payload::MemberRoles { .. }
+            | Payload::MemberHandle { .. }
+            | Payload::ServerRename { .. }
+            | Payload::ServerIcon { .. }
+            | Payload::ServerDescribe { .. }
+            | Payload::ServerHost { .. }
+            | Payload::ServerFileLimit { .. }
+            | Payload::ServerFilePolicy { .. }
+            | Payload::ServerDelete
+    )
+}
+
+#[cfg(not(test))]
+fn braked() -> bool {
+    true
+}
+
+#[cfg(test)]
+thread_local!(static NO_BRAKE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Las pruebas de lo que vendrá lo quitan.
+#[cfg(test)]
+fn braked() -> bool {
+    !NO_BRAKE.get()
+}
+
+/// Quita el freno en este hilo. En las pruebas con nodos tiene que ser uno solo.
+#[cfg(test)]
+pub struct SinFreno;
+
+#[cfg(test)]
+impl SinFreno {
+    pub fn new() -> Self {
+        NO_BRAKE.set(true);
+        SinFreno
+    }
+}
+
+#[cfg(test)]
+impl Drop for SinFreno {
+    fn drop(&mut self) {
+        NO_BRAKE.set(false);
+    }
+}
+
 /// Aplica un evento a su registro, sin guardarlo todavía.
 fn apply_event(
     tx: &Transaction,
@@ -4732,13 +6569,21 @@ fn apply_event(
     ts: u64,
 ) -> Result<Effect> {
     let b = &ev.body;
+    // Los permisos son de la persona, firme con el equipo que firme.
+    let author = ev.person();
     let mut effective = false;
     let mut step = None;
     if info.is_server {
-        if !is_member(tx, &b.log, &b.author)? {
+        if !is_member(tx, &b.log, &author)? {
             return Ok(Effect::Stop(Ingest::NotReady));
         }
-        let owner = info.owner == Some(b.author);
+        let owner = info.owner == Some(author);
+        // Por ahora solo se manda desde el primer equipo: falta que el orden
+        // entre dos del dueño sea el mismo para todos. No se guarda: así, la
+        // versión que ya lo permita lo recibe otra vez y lo aplica.
+        if ev.by.is_some() && rules(&b.payload) && braked() {
+            return Ok(Effect::Stop(Ingest::NotReady));
+        }
         // Canales e invitaciones los gestionan el dueño y los
         // administradores.
         let manages = matches!(
@@ -4753,7 +6598,7 @@ fn apply_event(
                 | Payload::MessageRemove { .. }
                 | Payload::MemberMute { .. }
         );
-        let manager = match manages.then(|| may_manage(tx, info, b)).transpose()? {
+        let manager = match manages.then(|| may_manage(tx, info, b, &author)).transpose()? {
             // Aún no me consta su nombramiento: espero a que llegue.
             Some(None) => return Ok(Effect::Stop(Ingest::NotReady)),
             Some(Some(allowed)) => allowed,
@@ -4776,7 +6621,7 @@ fn apply_event(
                 }
             }
             Payload::ServerRename { name } => {
-                if info.owner == Some(b.author) && valid_name(name) {
+                if info.owner == Some(author) && valid_name(name) {
                     tx.execute(
                         "UPDATE logs SET name = ?1 WHERE id = ?2",
                         params![name, b.log],
@@ -4785,7 +6630,7 @@ fn apply_event(
                 }
             }
             Payload::ServerIcon { icon } => {
-                if info.owner == Some(b.author) {
+                if info.owner == Some(author) {
                     tx.execute(
                         "UPDATE logs SET icon = ?1 WHERE id = ?2",
                         params![icon, b.log],
@@ -4798,15 +6643,15 @@ fn apply_event(
                 effective = member_change(tx, &b.log, member, true, ts)?;
             }
             Payload::MemberLeave => {
-                if info.owner != Some(b.author) {
-                    effective = member_change(tx, &b.log, &b.author, false, ts)?;
-                    if effective && &b.author == me {
+                if info.owner != Some(author) {
+                    effective = member_change(tx, &b.log, &author, false, ts)?;
+                    if effective && &author == me {
                         leave_log(tx, &b.log)?;
                     }
                 }
             }
             Payload::ServerDescribe { text } => {
-                if info.owner == Some(b.author) && valid_description(text) {
+                if info.owner == Some(author) && valid_description(text) {
                     tx.execute(
                         "UPDATE logs SET description = ?1 WHERE id = ?2",
                         params![text, b.log],
@@ -4863,12 +6708,40 @@ fn apply_event(
                 }
             }
             Payload::MemberRole { member, admin, seq } => {
-                if owner && info.owner != Some(*member) {
-                    effective = tx.execute(
-                        "INSERT OR IGNORE INTO roles(log, member, at, seq, admin)
-                         VALUES(?1, ?2, ?3, ?4, ?5)",
-                        params![b.log, member, b.seq as i64, (*seq).min(i64::MAX as u64) as i64, admin],
-                    )? > 0;
+                if owner && info.owner != Some(*member) && !role_copy(tx, b, member, *admin)? {
+                    effective = if ev.by.is_none() {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO roles(log, member, at, seq, admin)
+                             VALUES(?1, ?2, ?3, ?4, ?5)",
+                            params![
+                                b.log,
+                                member,
+                                b.seq as i64,
+                                (*seq).min(i64::MAX as u64) as i64,
+                                admin
+                            ],
+                        )? > 0
+                    } else {
+                        let seen = [(AuthorId::first_of(member), *seq)];
+                        add_role(tx, b, member, *admin, &seen, &[])?
+                    };
+                }
+            }
+            Payload::MemberRoles { member, admin, seen, base } => {
+                if owner
+                    && info.owner != Some(*member)
+                    && seen.len() <= MAX_ROLE_AUTHORS
+                    && base.len() <= MAX_ROLE_AUTHORS
+                {
+                    effective = add_role(tx, b, member, *admin, seen, base)?;
+                    // Si la copia que va detrás se aplicó con una versión que
+                    // aún no entendía este, se quita: ver `role_copy`.
+                    if ev.by.is_none() {
+                        tx.execute(
+                            "DELETE FROM roles WHERE log = ?1 AND member = ?2 AND at = ?3 AND admin = ?4",
+                            params![b.log, member, b.seq as i64 + 1, admin],
+                        )?;
+                    }
                 }
             }
             Payload::InvitePolicy { open } => {
@@ -4901,10 +6774,10 @@ fn apply_event(
             }
             Payload::ServerHost { host } => {
                 // Solo el dueño, y solo en su propio equipo.
-                if owner && host.is_none_or(|host| host == b.author) {
+                if owner && host.is_none_or(|host| host == ev.device()) {
                     tx.execute(
                         "UPDATE logs SET host = ?1 WHERE id = ?2",
-                        params![host, b.log],
+                        params![host.map(|device| device.0), b.log],
                     )?;
                     effective = true;
                 }
@@ -5008,12 +6881,12 @@ fn apply_event(
                 }
             }
             _ => {
-                let silenced = silenced_until(tx, &b.log, &b.author, ts)?.is_some();
+                let silenced = silenced_until(tx, &b.log, &author, ts)?.is_some();
                 step = Some(content_step(tx, ev, true, silenced, ts)?);
             }
         }
     } else {
-        if &b.author != me && info.peer != Some(b.author) {
+        if &author != me && info.peer != Some(author) {
             return Ok(Effect::Stop(Ingest::Rejected));
         }
         step = Some(content_step(tx, ev, false, false, ts)?);
@@ -5100,6 +6973,11 @@ fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<b
              (SELECT id FROM wiki WHERE log = ?1 AND channel = ?2)",
         params![log, channel],
     )?;
+    tx.execute(
+        "DELETE FROM task_marks WHERE log = ?1 AND task IN
+             (SELECT id FROM tasks WHERE log = ?1 AND channel = ?2)",
+        params![log, channel],
+    )?;
     // Los borradores llevan su canal, pero el de una conversación podría
     // haberse guardado solo con el mensaje del que cuelga.
     tx.execute(
@@ -5109,7 +6987,7 @@ fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<b
               UNION ALL SELECT id FROM wiki WHERE log = ?1 AND channel = ?2)",
         params![log, channel],
     )?;
-    for table in ["messages", "links", "artifacts", "board", "calendar", "wiki", "drafts"] {
+    for table in ["messages", "links", "artifacts", "board", "calendar", "tasks", "wiki", "drafts"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE log = ?1 AND channel = ?2"),
             params![log, channel],
@@ -5118,43 +6996,132 @@ fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<b
     Ok(true)
 }
 
-/// Si el autor de un evento podía gestionar el servidor al firmarlo: el
-/// dueño siempre, y un administrador mientras lo sea. `None` si de ese
-/// autor no me consta todavía ningún nombramiento.
-fn may_manage(tx: &Transaction, info: &LogInfo, b: &EventBody) -> Result<Option<bool>> {
-    if info.owner == Some(b.author) {
-        return Ok(Some(true));
+/// Un nombramiento (`admin`) o un cese.
+struct Role {
+    admin: bool,
+    author: AuthorId,
+    at: u64,
+    /// Hasta qué número de cada autor no le alcanza.
+    seen: Vec<(AuthorId, u64)>,
+    /// Las decisiones que conocía quien la tomó.
+    base: Vec<(AuthorId, u64)>,
+}
+
+fn upto(list: &[(AuthorId, u64)], author: &AuthorId) -> u64 {
+    list.iter().filter(|(a, _)| a == author).map(|(_, n)| *n).max().unwrap_or(0)
+}
+
+impl Role {
+    /// Si se tomó contando con la otra.
+    fn knows(&self, other: &Role) -> bool {
+        (self.author == other.author && self.at > other.at)
+            || upto(&self.base, &other.author) >= other.at
     }
-    // Vale el último nombramiento o cese que el dueño firmó conociendo
-    // menos eventos del autor que este.
-    let role: Option<bool> = tx
+}
+
+/// Qué queda de varias decisiones sobre alguien: la posterior y, entre las que
+/// se tomaron sin conocerse, el cese. Depende de cuáles son, no de en qué
+/// orden llegaron.
+fn settle<'a>(roles: impl Iterator<Item = &'a Role>) -> Option<bool> {
+    let roles: Vec<&Role> = roles.collect();
+    let mut out = None;
+    for role in &roles {
+        // Dos que dicen conocerse una a otra mienten: cuentan como a la vez.
+        let replaced = roles.iter().any(|r| r.knows(role) && !role.knows(r));
+        if !replaced {
+            out = Some(out.unwrap_or(true) && role.admin);
+        }
+    }
+    // Un corro de mentiras, donde todas dicen conocer a la anterior.
+    out.or((!roles.is_empty()).then_some(false))
+}
+
+fn roles_of(db: &Connection, log: &Id32, member: &Id32) -> Result<Vec<Role>> {
+    let mut out = Vec::new();
+    // Las de siempre son del primer equipo del dueño.
+    let owner = log_info(db, log)?.and_then(|i| i.owner).unwrap_or_default();
+    let mut q =
+        db.prepare_cached("SELECT admin, at, seq FROM roles WHERE log = ?1 AND member = ?2")?;
+    let rows = q.query_map(params![log, member], |r| {
+        Ok(Role {
+            admin: r.get(0)?,
+            author: AuthorId::first_of(&owner),
+            at: r.get::<_, i64>(1)? as u64,
+            seen: vec![(AuthorId::first_of(member), r.get::<_, i64>(2)? as u64)],
+            base: Vec::new(),
+        })
+    })?;
+    for role in rows {
+        out.push(role?);
+    }
+    let mut q = db.prepare_cached(
+        "SELECT admin, author, at, seen, base FROM role_sets WHERE log = ?1 AND member = ?2",
+    )?;
+    let list = |data: Vec<u8>| postcard::from_bytes(&data).unwrap_or_default();
+    let rows = q.query_map(params![log, member], |r| {
+        Ok(Role {
+            admin: r.get(0)?,
+            author: AuthorId(r.get(1)?),
+            at: r.get::<_, i64>(2)? as u64,
+            seen: list(r.get(3)?),
+            base: list(r.get(4)?),
+        })
+    })?;
+    for role in rows {
+        out.push(role?);
+    }
+    Ok(out)
+}
+
+fn add_role(
+    tx: &Transaction,
+    b: &EventBody,
+    member: &Id32,
+    admin: bool,
+    seen: &[(AuthorId, u64)],
+    base: &[(AuthorId, u64)],
+) -> Result<bool> {
+    let list = |l: &[(AuthorId, u64)]| postcard::to_stdvec(l).expect("serializar autores");
+    Ok(tx.execute(
+        "INSERT OR IGNORE INTO role_sets(log, member, author, at, admin, seen, base)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![b.log, member, b.author.0, b.seq as i64, admin, list(seen), list(base)],
+    )? > 0)
+}
+
+/// Si ese `MemberRole` solo repite, para las versiones anteriores, el
+/// `MemberRoles` que va justo delante.
+fn role_copy(tx: &Transaction, b: &EventBody, member: &Id32, admin: bool) -> Result<bool> {
+    let before: Option<Vec<u8>> = tx
         .query_row(
-            "SELECT admin FROM roles WHERE log = ?1 AND member = ?2 AND seq < ?3
-             ORDER BY at DESC LIMIT 1",
-            params![b.log, b.author, b.seq as i64],
+            "SELECT body FROM events WHERE log = ?1 AND author = ?2 AND seq = ?3",
+            params![b.log, b.author.0, b.seq as i64 - 1],
             |r| r.get(0),
         )
         .optional()?;
-    if role.is_some() {
-        return Ok(role);
+    Ok(before.and_then(|body| decode_body(&body)).is_some_and(|b| {
+        matches!(b.payload, Payload::MemberRoles { member: m, admin: a, .. }
+            if m == *member && a == admin)
+    }))
+}
+
+/// Si el autor de un evento podía gestionar el servidor al firmarlo: el
+/// dueño siempre, y un administrador mientras lo sea. `None` si de ese
+/// autor no me consta todavía ningún nombramiento.
+fn may_manage(tx: &Transaction, info: &LogInfo, b: &EventBody, author: &Id32) -> Result<Option<bool>> {
+    if info.owner.as_ref() == Some(author) {
+        return Ok(Some(true));
     }
-    let known: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM roles WHERE log = ?1 AND member = ?2)",
-        params![b.log, b.author],
-        |r| r.get(0),
-    )?;
-    Ok(known.then_some(false))
+    let roles = roles_of(tx, &b.log, author)?;
+    if roles.is_empty() {
+        return Ok(None);
+    }
+    let reach = roles.iter().filter(|r| b.seq > upto(&r.seen, &b.author));
+    Ok(Some(settle(reach).unwrap_or(false)))
 }
 
 fn is_admin(db: &Connection, log: &Id32, id: &Id32) -> Result<bool> {
-    Ok(db
-        .query_row(
-            "SELECT admin FROM roles WHERE log = ?1 AND member = ?2 ORDER BY at DESC LIMIT 1",
-            params![log, id],
-            |r| r.get::<_, bool>(0),
-        )
-        .optional()?
-        .unwrap_or(false))
+    Ok(settle(roles_of(db, log, id)?.iter()).unwrap_or(false))
 }
 
 fn log_gone(db: &Connection, log: &Id32) -> Result<bool> {
@@ -5310,10 +7277,13 @@ fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
         "board",
         "epochs",
         "invites",
+        "hosted",
         "reads",
         "thread_reads",
         "pending",
         "pending_joins",
+        "join_via",
+        "role_sets",
         "removed",
         "mentions",
         "handles",
@@ -5387,6 +7357,7 @@ fn content_step(
     ts: u64,
 ) -> Result<Step> {
     let b = &ev.body;
+    let author = ev.person();
     let ignored = Step::Done {
         effective: false,
         content: None,
@@ -5409,7 +7380,7 @@ fn content_step(
         return Ok(ignored);
     }
     Ok(
-        match apply_content(tx, &b.log, &b.author, &ev.id, &payload, is_server, ts)? {
+        match apply_content(tx, &b.log, &author, &ev.id, &payload, is_server, ts)? {
             Outcome::Applied => Step::Done {
                 effective: true,
                 content: sealed.then_some(payload),
@@ -6198,6 +8169,8 @@ fn apply_content(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account::{Root, Signer};
+    use crate::event::ProfileBody;
 
     struct Peer {
         dir: tempfile::TempDir,
@@ -6676,7 +8649,7 @@ mod tests {
         // existe (la variante 200), como si viniera de una versión futura.
         let mut body = postcard::to_stdvec(&(log, a.id, 2u64, 11u64)).unwrap();
         body.extend_from_slice(&[200, 1, 7, 7, 7]);
-        let future = Event::verify(Event::sign_raw(&a.sk, &a.pq, body)).unwrap();
+        let future = Event::verify(Event::sign_raw(&a.sk, &a.pq, None, body)).unwrap();
         assert_eq!(future.body.payload, Payload::Unknown);
         assert!(future.pq_ok(a.pq.public()));
         assert!(give(&mut a, &future).unknown);
@@ -6700,7 +8673,7 @@ mod tests {
         // poniendo en su sitio un mensaje normal.
         let known = postcard::to_stdvec(&EventBody {
             log,
-            author: a.id,
+            author: AuthorId(a.id),
             seq: 2,
             ts: 11,
             payload: message("dos"),
@@ -6737,11 +8710,11 @@ mod tests {
         let Payload::Sealed { data, .. } = &event.body.payload else {
             panic!("debía ir cifrado");
         };
-        assert!(open_payload(&key, &log, &a.id, 1, data).is_some());
+        assert!(open_payload(&key, &log, &AuthorId(a.id), 1, data).is_some());
         // Otro número de secuencia, otro autor u otro registro.
-        assert!(open_payload(&key, &log, &a.id, 2, data).is_none());
-        assert!(open_payload(&key, &log, &b.id, 1, data).is_none());
-        assert!(open_payload(&key, &b.id, &a.id, 1, data).is_none());
+        assert!(open_payload(&key, &log, &AuthorId(a.id), 2, data).is_none());
+        assert!(open_payload(&key, &log, &AuthorId(b.id), 1, data).is_none());
+        assert!(open_payload(&key, &b.id, &AuthorId(a.id), 1, data).is_none());
     }
 
     #[test]
@@ -6823,7 +8796,7 @@ mod tests {
             .unwrap();
         assert!(a.store.events_after(&log, &[]).unwrap().is_empty());
 
-        a.store.resign_own(&a.id, &a.pq).unwrap();
+        a.store.resign_own(&DeviceId(a.id), &a.pq).unwrap();
         let events = a.store.events_after(&log, &[]).unwrap();
         assert_eq!(events.len(), 1);
         assert!(
@@ -6839,7 +8812,7 @@ mod tests {
         let nonce = [5u8; 16];
         let log = server_log_id(&a.id, &nonce);
         let (video, voz) = ([1u8; 16], [2u8; 16]);
-        b.store.add_pending_join(&log, &[0u8; 16], &a.id).unwrap();
+        b.store.add_pending_join(&log, &[0u8; 16], &a.id, true, &[]).unwrap();
         let payloads = [
             Payload::ServerCreate {
                 name: "Amikos".into(),
@@ -6925,7 +8898,7 @@ mod tests {
         let nonce = [6u8; 16];
         let log = server_log_id(&a.id, &nonce);
         let channel = [1u8; 16];
-        b.store.add_pending_join(&log, &[0u8; 16], &a.id).unwrap();
+        b.store.add_pending_join(&log, &[0u8; 16], &a.id, true, &[]).unwrap();
         // Lo que escribe Ana le llega a Beto, que no conoce las skills: lo
         // que hay dentro de lo cifrado no lo sabe leer.
         let send = |a: &mut Peer, b: &mut Peer, payload: Payload, ts: u64| -> Id32 {
@@ -7014,6 +8987,376 @@ mod tests {
             19,
         );
         assert!(matches!(sneaky, Ok(Outcome::Ignored)));
+    }
+
+    fn orders<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+        if items.is_empty() {
+            return vec![vec![]];
+        }
+        let mut out = Vec::new();
+        for i in 0..items.len() {
+            let mut rest = items.to_vec();
+            let x = rest.remove(i);
+            for mut tail in orders(&rest) {
+                tail.insert(0, x.clone());
+                out.push(tail);
+            }
+        }
+        out
+    }
+
+    /// Beto, con su primer equipo y dos más, y lo que firma cada uno.
+    struct Family {
+        /// El primero, y los otros dos.
+        all: [Peer; 3],
+        claims: Vec<SignedClaim>,
+    }
+
+    impl Family {
+        fn new() -> Family {
+            let all = [peer(), peer(), peer()];
+            let mut claims = vec![SignedClaim::root(all[0].signer(), &root(1))];
+            for o in &all[1..] {
+                claims.push(SignedClaim::device(&all[0].id, root(1).signer(), o.signer(), 5));
+            }
+            Family { all, claims }
+        }
+
+        fn beto(&self) -> Id32 {
+            self.all[0].id
+        }
+
+        /// El que entienden todas las versiones.
+        fn old(&self, name: &str, avatar: Option<Id32>, ts: u64) -> SignedProfile {
+            let first = &self.all[0];
+            SignedProfile::create(&first.sk, &first.pq, name.into(), avatar, 0, String::new(), ts)
+        }
+
+        fn body(&self, n: usize, name: &str, avatar: Option<Id32>, ts: u64) -> ProfileBody {
+            ProfileBody {
+                person: self.beto(),
+                device: DeviceId(self.all[n].id),
+                pin: pq_pin(self.all[n].pq.public()),
+                ts,
+                name: name.into(),
+                avatar,
+                status: 0,
+                status_text: String::new(),
+            }
+        }
+
+        fn sign(&self, n: usize, body: &ProfileBody) -> DeviceProfile {
+            DeviceProfile::create(&self.all[n].sk, &self.all[n].pq, body)
+        }
+
+        fn by(&self, n: usize, name: &str, ts: u64) -> DeviceProfile {
+            self.sign(n, &self.body(n, name, None, ts))
+        }
+
+        fn gone(&self, n: usize) -> SignedClaim {
+            let device = DeviceId(self.all[n].id);
+            SignedClaim::revoke(&self.beto(), root(1).signer(), device, None, 9)
+        }
+
+        /// Alguien que ya sabe qué equipos tiene.
+        fn friend(&self) -> Peer {
+            let mut ana = peer();
+            let me = ana.id;
+            for c in &self.claims {
+                assert!(matches!(ana.store.learn_claim(c, &me, &me).unwrap(), Learned::New { .. }));
+            }
+            ana
+        }
+    }
+
+    #[derive(Clone)]
+    enum Step {
+        Old(SignedProfile),
+        New(DeviceProfile),
+        Gone(SignedClaim),
+    }
+
+    fn take(p: &mut Peer, step: &Step) {
+        let me = p.id;
+        match step {
+            Step::Old(x) => drop(p.store.upsert_profile(x).unwrap()),
+            Step::New(x) => drop(p.store.upsert_device_profile(x, 1000).unwrap()),
+            Step::Gone(x) => drop(p.store.learn_claim(x, &me, &me).unwrap()),
+        }
+    }
+
+    #[test]
+    fn el_perfil_que_se_ve_no_depende_del_orden() {
+        let f = Family::new();
+        let beto = f.beto();
+        let name = |p: &Peer| p.store.own_profile(&beto).unwrap().name;
+        let (uno, dos, tres) = (f.by(0, "uno", 100), f.by(1, "dos", 200), f.by(2, "tres", 150));
+        let first_of = |a: usize, b: usize| f.all[a].id < f.all[b].id;
+        // Gana el más reciente; si es de un equipo de baja, el siguiente. Y
+        // lo mismo si el que se da de baja es el primero. El viejo no cuenta,
+        // diga lo que diga, en cuanto hay uno nuevo.
+        let cases = [
+            (vec![Step::New(uno.clone()), Step::New(dos.clone()), Step::New(tres.clone())], "dos"),
+            (
+                vec![
+                    Step::New(uno.clone()),
+                    Step::New(dos.clone()),
+                    Step::New(tres.clone()),
+                    Step::Gone(f.gone(1)),
+                ],
+                "tres",
+            ),
+            (
+                vec![Step::New(f.by(0, "último", 300)), Step::New(tres.clone()), Step::Gone(f.gone(0))],
+                "tres",
+            ),
+            (vec![Step::Old(f.old("uno", None, 100)), Step::Gone(f.gone(0))], ""),
+            // Dos a la vez: el del equipo de clave menor.
+            (
+                vec![Step::New(f.by(1, "x", 200)), Step::New(f.by(2, "y", 200))],
+                if first_of(1, 2) { "x" } else { "y" },
+            ),
+            // Y el mismo equipo con dos a la misma hora.
+            (vec![Step::New(f.by(1, "a", 200)), Step::New(f.by(1, "b", 200))], "b"),
+            // El primero firmó para las versiones publicadas el nombre que
+            // puso el ladrón: al darlo de baja no reaparece.
+            (
+                vec![
+                    Step::New(uno.clone()),
+                    Step::New(dos.clone()),
+                    Step::Old(f.old("dos", None, 900)),
+                    Step::Gone(f.gone(1)),
+                ],
+                "uno",
+            ),
+            // Tampoco si el ladrón firma lo mismo y a la misma hora que el
+            // auténtico: ese sigue valiendo.
+            (
+                vec![Step::New(uno.clone()), Step::New(f.by(1, "uno", 100)), Step::Gone(f.gone(1))],
+                "uno",
+            ),
+        ];
+        for (n, (steps, expected)) in cases.iter().enumerate() {
+            for order in orders(steps) {
+                let mut ana = f.friend();
+                for step in &order {
+                    take(&mut ana, step);
+                }
+                assert_eq!(name(&ana), *expected, "caso {n}");
+            }
+        }
+        // Quien solo conoció el del ladrón no vuelve al viejo, que lo copia.
+        let mut ana = f.friend();
+        for step in [Step::New(dos), Step::Old(f.old("dos", None, 900)), Step::Gone(f.gone(1))] {
+            take(&mut ana, &step);
+        }
+        assert_eq!(name(&ana), "");
+        assert!(ana.store.kept_profile(&beto).unwrap().is_some_and(|(p, dudoso)| p.name == "dos" && dudoso));
+        take(&mut ana, &Step::New(tres));
+        assert!(ana.store.kept_profile(&beto).unwrap().is_some_and(|(p, dudoso)| p.name == "tres" && !dudoso));
+        // Lo que paso a otros: el viejo tal como se firmó, y de los nuevos
+        // solo los que valen.
+        let me = ana.id;
+        let log = [7u8; 32];
+        for m in [me, beto] {
+            ana.store.db.execute("INSERT INTO members(log, member) VALUES(?1, ?2)", params![log, m]).unwrap();
+        }
+        let first = ana.store.profiles_for(&me, &me).unwrap();
+        assert!(first.iter().all(SignedProfile::is_valid));
+        assert_eq!(first.iter().find(|p| p.id == beto).unwrap().name, "dos");
+        let rest = ana.store.device_profiles_for(&me, &me).unwrap();
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].1.body().unwrap().name, "tres");
+        assert!(rest[0].1.signed_by(&DeviceId(f.all[2].id), f.all[2].pq.public()));
+    }
+
+    #[test]
+    fn no_se_acepta_un_perfil_que_no_sea_de_un_equipo_suyo() {
+        let f = Family::new();
+        let beto = f.beto();
+        let mut ana = f.friend();
+        let good = f.by(1, "dos", 200);
+        let mut bad = vec![];
+        // Cambiar cualquier cosa lo estropea.
+        let mut with = |change: &dyn Fn(&mut ProfileBody)| {
+            let mut b = good.body().unwrap();
+            change(&mut b);
+            bad.push(DeviceProfile { body: postcard::to_stdvec(&b).unwrap(), ..good.clone() });
+        };
+        with(&|b| b.name = "otro".into());
+        with(&|b| b.ts += 1);
+        with(&|b| b.avatar = Some([1; 32]));
+        with(&|b| b.status = 1);
+        with(&|b| b.status_text = "x".into());
+        with(&|b| b.pin = [1; 32]);
+        with(&|b| b.person = f.all[2].id);
+        with(&|b| b.device = DeviceId(f.all[2].id));
+        with(&|b| b.device = DeviceId(beto));
+        let mut flip = good.clone();
+        flip.pq_sig[0] ^= 1;
+        bad.push(flip);
+        let mut flip = good.clone();
+        flip.sig[0] ^= 1;
+        bad.push(flip);
+        // De un desconocido, para otra persona y con otra clave post-cuántica.
+        let extra = peer();
+        let mut b = f.body(1, "malo", None, 200);
+        b.device = DeviceId(extra.id);
+        b.pin = pq_pin(extra.pq.public());
+        bad.push(DeviceProfile::create(&extra.sk, &extra.pq, &b));
+        let mut b = f.body(1, "malo", None, 200);
+        b.person = [3; 32];
+        bad.push(f.sign(1, &b));
+        let mut b = f.body(1, "malo", None, 200);
+        b.pin = pq_pin(extra.pq.public());
+        bad.push(DeviceProfile::create(&f.all[1].sk, &extra.pq, &b));
+        // Un nombre o una hora que no valen, o demasiado grande.
+        bad.push(f.by(1, "", 200));
+        bad.push(f.by(1, "futuro", 1001 + 2 * PROFILE_AHEAD_MS));
+        bad.push(f.by(1, "último", u64::MAX));
+        bad.push(f.by(1, "último", i64::MAX as u64));
+        let sign_raw = |body: Vec<u8>| {
+            let signed = [b"friendzz-device-profile-v1".as_slice(), &body].concat();
+            DeviceProfile {
+                sig: f.all[1].sk.sign(&signed).to_bytes().to_vec(),
+                pq_sig: f.all[1].pq.sign(&signed),
+                body,
+            }
+        };
+        let padded = |n: usize| [good.body.clone(), vec![7; n]].concat();
+        bad.push(sign_raw(padded(crate::event::MAX_PROFILE_BYTES)));
+        bad.push(DeviceProfile { body: vec![], ..good.clone() });
+        // Firmado como si fuera otra cosa.
+        let one = f.old("dos", None, 200);
+        bad.push(DeviceProfile { sig: one.sig, pq_sig: one.pq_sig, ..good.clone() });
+        for (n, p) in bad.iter().enumerate() {
+            assert!(ana.store.upsert_device_profile(p, 1000).unwrap().is_none(), "{n}");
+        }
+        let rows = |s: &Store| -> i64 {
+            s.db.query_row("SELECT COUNT(*) FROM device_profiles", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(rows(&ana.store), 0);
+        // Los buenos sí, y solo se guarda el último de cada equipo.
+        for ts in 200..210 {
+            assert_eq!(ana.store.upsert_device_profile(&f.by(1, "dos", ts), 1000).unwrap(), Some(beto));
+        }
+        assert!(ana.store.upsert_device_profile(&good, 1000).unwrap().is_none(), "uno anterior");
+        assert_eq!(rows(&ana.store), 1);
+        // Con algo detrás que aún no existe, vale y se reenvía intacto.
+        let mut more = postcard::to_stdvec(&f.body(1, "con más", None, 300)).unwrap();
+        more.extend([1, 2, 3]);
+        let more = sign_raw(more);
+        assert_eq!(ana.store.upsert_device_profile(&more, 1000).unwrap(), Some(beto));
+        assert_eq!(ana.store.own_profile(&beto).unwrap().name, "con más");
+        assert_eq!(ana.store.device_profiles_for(&beto, &beto).unwrap()[0].1, more);
+        // De un equipo de baja ya no.
+        let me = ana.id;
+        ana.store.learn_claim(&f.gone(1), &me, &me).unwrap();
+        assert!(ana.store.upsert_device_profile(&f.by(1, "ladrón", 900), 1000).unwrap().is_none());
+        assert_eq!(ana.store.own_profile(&beto).unwrap().name, "");
+        // Del primero, solo si se sabe su principal.
+        let mut eva = peer();
+        assert!(eva.store.upsert_device_profile(&f.by(0, "uno", 100), 1000).unwrap().is_none());
+        eva.store.learn_claim(&f.claims[0], &me, &me).unwrap();
+        assert!(eva.store.upsert_device_profile(&f.by(0, "uno", 100), 1000).unwrap().is_some());
+    }
+
+    #[test]
+    fn un_reloj_adelantado_no_se_queda_con_el_perfil() {
+        let f = Family::new();
+        let beto = f.beto();
+        let now = now_ms();
+        let d = |n: usize| DeviceId(f.all[n].id);
+        let name = |s: &Store| s.own_profile(&beto).unwrap().name;
+        // El ladrón firma con todo el adelanto que se le permite: el siguiente
+        // cambio de verdad le gana.
+        let mut ana = f.friend();
+        ana.store.upsert_device_profile(&f.by(1, "ladrón", now + PROFILE_AHEAD_MS), now).unwrap().unwrap();
+        let ts = ana.store.next_profile_ts(&beto, &d(2), now + 5).unwrap();
+        assert!(ts <= now + 5 + PROFILE_AHEAD_MS);
+        ana.store.upsert_device_profile(&f.by(2, "bueno", ts), now + 5).unwrap().unwrap();
+        assert_eq!(name(&ana.store), "bueno");
+        // A quien tiene el reloj un poco atrasado le parece demasiado pronto:
+        // lo guarda y lo enseña a su hora.
+        let mut eva = f.friend();
+        let late = now - 60_000;
+        eva.store.upsert_device_profile(&f.by(0, "uno", now - 100), late).unwrap().unwrap();
+        eva.store.upsert_device_profile(&f.by(2, "bueno", ts), late).unwrap().unwrap();
+        assert_eq!(name(&eva.store), "uno");
+        assert!(eva.store.show_due_profiles(late + 1000).unwrap().is_empty());
+        assert_eq!(eva.store.show_due_profiles(now + 5).unwrap(), [beto]);
+        assert_eq!(name(&eva.store), "bueno");
+        assert!(eva.store.show_due_profiles(now + 5).unwrap().is_empty());
+        // El viejo del primero, con una fecha disparatada, no manda sobre los
+        // nuevos, y el suyo para las versiones publicadas sigue pudiendo salir.
+        for crazy in [now * 20, i64::MAX as u64 - 5] {
+            let mut ana = f.friend();
+            ana.store.upsert_profile(&f.old("año 3000", None, crazy)).unwrap();
+            assert_eq!(name(&ana.store), "año 3000");
+            assert_eq!(ana.store.next_profile_ts(&beto, &d(0), now).unwrap(), now);
+            ana.store.upsert_device_profile(&f.by(0, "normal", now), now).unwrap().unwrap();
+            assert_eq!(name(&ana.store), "normal");
+            assert_eq!(ana.store.mirror(&beto, now).unwrap().unwrap().1, crazy + 1);
+        }
+        // Con el reloj atrasado también se puede cambiar; y quien firmó con él
+        // adelantado, también al ponerlo en hora.
+        let mut ana = f.friend();
+        ana.store.upsert_device_profile(&f.by(1, "x", now), now).unwrap().unwrap();
+        assert_eq!(ana.store.next_profile_ts(&beto, &d(2), now - 100).unwrap(), now + 1);
+        let ahead = now + PROFILE_AHEAD_MS + 50;
+        ana.store.upsert_device_profile(&f.by(1, "adelantado", ahead), now).unwrap().unwrap();
+        assert_eq!(name(&ana.store), "");
+        let ts = ana.store.next_profile_ts(&beto, &d(1), now).unwrap();
+        assert_eq!(ts, ahead + 1);
+        assert!(ana.store.upsert_device_profile(&f.by(1, "en hora", ts), now).unwrap().is_some());
+    }
+
+    #[test]
+    fn de_los_demas_solo_se_guarda_la_foto_que_se_ve() {
+        let f = Family::new();
+        let beto = f.beto();
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        let mut ana = f.friend();
+        ana.store.upsert_device_profile(&f.sign(0, &f.body(0, "uno", Some(a), 100)), 1000).unwrap();
+        ana.store.upsert_device_profile(&f.sign(1, &f.body(1, "dos", Some(b), 200)), 1000).unwrap();
+        let me = ana.id;
+        assert_eq!(ana.store.missing_blobs(&me).unwrap(), [b]);
+        // En mi cuenta, las dos.
+        let mut all = ana.store.missing_blobs(&beto).unwrap();
+        all.sort();
+        assert_eq!(all, [a, b]);
+        for hash in [a, b] {
+            ana.store.put_blob(&hash, b"x").unwrap();
+        }
+        assert_eq!(ana.store.gc_blobs(&beto).unwrap(), 0);
+        assert_eq!(ana.store.gc_blobs(&me).unwrap(), 1);
+        ana.store.learn_claim(&f.gone(1), &me, &me).unwrap();
+        assert_eq!(ana.store.missing_blobs(&me).unwrap(), [a]);
+    }
+
+    /// Quien solo tiene un equipo no nota nada, aunque ya tenga principal: ni
+    /// otra firma ni nada nuevo guardado.
+    #[test]
+    fn con_un_solo_equipo_el_perfil_es_el_de_siempre() {
+        let (mut ana, beto) = (peer(), peer());
+        let me = ana.id;
+        ana.store.learn_claim(&SignedClaim::root(beto.signer(), &root(1)), &me, &me).unwrap();
+        for (name, ts) in [("uno", 100), ("dos", 200)] {
+            let p = SignedProfile::create(&beto.sk, &beto.pq, name.into(), None, 0, String::new(), ts);
+            ana.store.upsert_profile(&p).unwrap();
+            assert_eq!(ana.store.profiles_for(&ana.id, &beto.id).unwrap(), [p]);
+        }
+        for table in ["device_profiles", "first_profiles"] {
+            let n: i64 = ana
+                .store
+                .db
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0);
+        }
+        assert!(!ana.store.many_devices(&beto.id).unwrap());
+        assert!(ana.store.unsigned_first(&beto.id).unwrap().is_none());
+        assert!(ana.store.mirror(&beto.id, 1000).unwrap().is_none());
     }
 
     /// Los borradores como (sitio, texto), para comparar.
@@ -7115,5 +9458,1873 @@ mod tests {
         let place = DraftPlace { log: Some(log), ..Default::default() };
         store.set_draft(&place, "a medias", 3, None).unwrap();
         assert_eq!(drafts_of(&store).len(), 1);
+    }
+
+    /// Escribe `payload` desde un equipo y se lo da a los demás con la clave
+    /// para leerlo. Devuelve el evento y si tuvo efecto, igual en todos.
+    fn share(from: usize, peers: &mut [Peer], log: Id32, payload: Payload, ts: u64) -> (Id32, bool) {
+        let p = &mut peers[from];
+        let (event, applied) = p.store.append(&p.sk, &p.pq, log, payload, ts).unwrap();
+        let effective = applied.effective;
+        for (i, p) in peers.iter_mut().enumerate().filter(|(i, _)| *i != from) {
+            if let Some(key) = applied.new_epoch {
+                p.store.add_epoch(&log, &key, ts).unwrap();
+            }
+            let event = Event::verify(event.raw.clone()).unwrap();
+            let Ingest::Applied(theirs) = p.store.ingest(&event, &p.id, ts).unwrap() else {
+                panic!("el equipo {i} debía guardarlo");
+            };
+            assert_eq!(theirs.effective, effective, "equipo {i}");
+        }
+        (event.id, effective)
+    }
+
+    #[test]
+    fn dos_equipos_son_una_sola_persona() {
+        // Ana, y Beto en dos equipos: el segundo tiene su propia clave.
+        let mut peers = [peer(), peer(), peer()];
+        let (ana, beto) = (peers[0].id, peers[1].id);
+        let second = DeviceId(peers[2].id);
+        peers[2].id = beto;
+        let cert = SignedClaim::device(&beto, root(1).signer(), peers[2].signer(), 5);
+        let is_root = SignedClaim::root(peers[1].signer(), &root(1));
+        for p in &mut peers {
+            assert_eq!(p.store.adopt_claim(&is_root, &p.id).unwrap(), NEW);
+            p.learn(&cert);
+        }
+        peers[2].store.set_own_person(&beto);
+        let autor = By::new(&beto, second, peers[2].pq.public()).unwrap().author();
+        let store = &peers[0].store;
+        assert!(store.speaks_for(&second, &beto).unwrap());
+        assert!(!store.speaks_for(&second, &ana).unwrap());
+        assert_eq!(store.devices_of(&beto).unwrap(), [DeviceId(beto), second]);
+        assert_eq!(store.devices_of(&ana).unwrap(), [DeviceId(ana)]);
+
+        let nonce = [8u8; 16];
+        let log = server_log_id(&ana, &nonce);
+        for p in &mut peers[1..] {
+            p.store
+                .add_pending_join(&log, &[0u8; 16], &ana, true, &[])
+                .unwrap();
+        }
+        let channel = [1u8; 16];
+        let create = Payload::ServerCreate {
+            name: "Amikos".into(),
+            nonce,
+        };
+        share(0, &mut peers, log, create, 10);
+        share(0, &mut peers, log, Payload::MemberAdd { member: beto }, 11);
+        let create = Payload::ChannelCreate {
+            channel,
+            name: "general".into(),
+        };
+        share(0, &mut peers, log, create, 12);
+        let say = |text: &str| Payload::Message {
+            channel,
+            text: text.into(),
+        };
+        // Escribe desde los dos, cada uno con su propia numeración.
+        let (first, _) = share(1, &mut peers, log, say("desde el primero"), 20);
+        let (other, effective) = share(2, &mut peers, log, say("desde el segundo"), 21);
+        assert!(effective);
+        // Lo suyo lo edita y lo borra desde cualquiera de ellos.
+        let edit = Payload::Edit {
+            target: first,
+            text: "corregido".into(),
+        };
+        assert!(share(2, &mut peers, log, edit, 22).1);
+        assert!(share(1, &mut peers, log, Payload::Delete { target: other }, 23).1);
+        // Lo que es solo de la dueña sigue sin poder hacerlo.
+        let rename = Payload::ServerRename { name: "Mío".into() };
+        assert!(!share(1, &mut peers, log, rename, 24).1);
+        for p in &peers {
+            let view = p.store.message_view(&log, &first, &p.id).unwrap().unwrap();
+            assert_eq!((view.author, view.text.as_str()), (hex(&beto), "corregido"));
+            assert!(p.store.message_view(&log, &other, &p.id).unwrap().is_none());
+            // En la lista está una vez, y su segundo equipo no es nadie.
+            assert_eq!(p.store.members(&log, &p.id, 30, |_| true).unwrap().len(), 2);
+            assert!(!p.store.is_member(&log, &second.0).unwrap());
+            assert_eq!(p.store.author_seq(&log, &AuthorId(beto)).unwrap(), 3);
+            assert_eq!(p.store.author_seq(&log, &autor).unwrap(), 2);
+            assert_eq!(p.store.clock(&log).unwrap().clock.len(), 3);
+        }
+        // Silenciar a la persona alcanza a los dos.
+        let mute = Payload::MemberMute {
+            member: beto,
+            until: 1000,
+        };
+        share(0, &mut peers, log, mute, 25);
+        assert!(!share(1, &mut peers, log, say("no sale"), 26).1);
+        assert!(!share(2, &mut peers, log, say("tampoco"), 27).1);
+
+        // Se llama a todos sus equipos, cada uno en su dirección.
+        let store = &mut peers[0].store;
+        store.set_addr(&DeviceId(beto), b"uno", true).unwrap();
+        store.set_addr(&second, b"dos", true).unwrap();
+        store.set_addr(&second, b"otra", false).unwrap();
+        assert_eq!(store.addr(&DeviceId(beto)).unwrap().unwrap(), b"uno");
+        assert_eq!(store.addr(&second).unwrap().unwrap(), b"dos");
+        assert_eq!(store.known_peers(&ana).unwrap(), [(beto, DeviceId(beto)), (beto, second)]);
+
+        // Un equipo del que no consta de quién es no habla por nadie.
+        let mut stranger = peer();
+        stranger.store.ensure_dm(&stranger.id, &ana, 1).unwrap();
+        let body = EventBody {
+            log,
+            author: AuthorId(stranger.id),
+            seq: 1,
+            ts: 40,
+            payload: Payload::MemberLeave,
+        };
+        let event = Event::create(&stranger.sk, &stranger.pq, None, body);
+        let a = &mut peers[0];
+        assert!(matches!(
+            a.store.ingest(&event, &ana, 40).unwrap(),
+            Ingest::NotReady
+        ));
+    }
+
+    #[test]
+    fn equipo_y_persona_ocupan_lo_mismo_en_la_red() {
+        // Lo que se envía y se guarda no cambia: un `DeviceId` son sus 32
+        // bytes, sin nada delante.
+        let id = [7u8; 32];
+        assert_eq!(
+            postcard::to_stdvec(&DeviceId(id)).unwrap(),
+            postcard::to_stdvec(&id).unwrap()
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Payload::ServerHost {
+                host: Some(DeviceId(id))
+            })
+            .unwrap()[1..],
+            postcard::to_stdvec(&Some(id)).unwrap()[..]
+        );
+    }
+
+    fn root(n: u8) -> Root {
+        Root::from_seed(&[n; 64])
+    }
+
+    impl Peer {
+        fn signer(&self) -> Signer<'_> {
+            Signer { sk: &self.sk, pq: &self.pq }
+        }
+        /// Conoce la clave de `other`, como tras recibir su perfil.
+        fn meet(&self, other: &Peer) {
+            ensure_peer(&self.store.db, &other.id).unwrap();
+            self.store
+                .db
+                .execute(
+                    "UPDATE peers SET pq_key = ?2 WHERE id = ?1",
+                    params![other.id, other.pq.public()],
+                )
+                .unwrap();
+        }
+        fn learn(&mut self, claim: &SignedClaim) -> Learned {
+            let me = self.id;
+            match claim.claim() {
+                Some(Claim::Root { person, .. }) if person == me => {
+                    self.store.adopt_claim(claim, &me).unwrap()
+                }
+                _ => self.store.learn_claim(claim, &me, &[0; 32]).unwrap(),
+            }
+        }
+    }
+
+    const NEW: Learned = Learned::New { gone: None, author: None };
+
+    /// Un corte cuya huella no importa en la prueba.
+    fn corte(log: Id32, seq: u64) -> ClaimCut {
+        ClaimCut { log, seq, digest: [0; 32] }
+    }
+
+    #[test]
+    fn cuenta_con_dos_equipos_y_una_baja() {
+        let (mut ana, beto, second) = (peer(), peer(), peer());
+        let root = root(1);
+        let device = DeviceId(second.id);
+        let is_root = SignedClaim::root(beto.signer(), &root);
+        let is_device = SignedClaim::device(&beto.id, root.signer(), second.signer(), 5);
+        let baja = SignedClaim::revoke(&beto.id, root.signer(), device, None, 9);
+
+        // Cada cosa espera a la anterior y, si se repite, no pasa nada.
+        assert_eq!(ana.learn(&is_device), Learned::Waiting);
+        assert_eq!(ana.learn(&baja), Learned::Waiting);
+        // De quien no conozco su perfil, la principal trae su clave.
+        assert_eq!(ana.learn(&is_root), NEW);
+        assert_eq!(ana.store.pq_key(&beto.id).unwrap().as_deref(), Some(beto.pq.public()));
+        assert_eq!(ana.learn(&is_root), Learned::Known);
+        assert_eq!(ana.store.root_pin(&beto.id).unwrap(), Some(root.pin()));
+        let author = By::new(&beto.id, device, second.pq.public()).map(|by| by.author());
+        assert_eq!(ana.learn(&is_device), Learned::New { gone: None, author });
+        assert_eq!(ana.learn(&is_device), Learned::Known);
+        assert!(ana.store.speaks_for(&device, &beto.id).unwrap());
+        assert_eq!(ana.store.devices_of(&beto.id).unwrap(), [DeviceId(beto.id), device]);
+
+        assert_eq!(ana.learn(&baja), Learned::New { gone: Some(device), author: None });
+        assert!(ana.store.is_revoked(&beto.id, &device).unwrap());
+        assert_eq!(ana.store.devices_of(&beto.id).unwrap(), [DeviceId(beto.id)]);
+        // Un alta posterior no la deshace.
+        let again = SignedClaim::device(&beto.id, root.signer(), second.signer(), 99);
+        assert_eq!(ana.learn(&again), Learned::Known);
+        assert!(ana.store.is_revoked(&beto.id, &device).unwrap());
+
+        // Y la baja gana también si llega antes que el alta.
+        let mut dani = peer();
+        dani.meet(&beto);
+        for claim in [&is_root, &baja, &is_device] {
+            assert!(matches!(dani.learn(claim), Learned::New { .. }));
+        }
+        assert!(dani.store.is_revoked(&beto.id, &device).unwrap());
+        assert_eq!(dani.store.devices_of(&beto.id).unwrap(), [DeviceId(beto.id)]);
+        assert_eq!(dani.store.claims_for(&beto.id, &dani.id).unwrap(), [is_root, is_device, baja]);
+    }
+
+    #[test]
+    fn declaraciones_falsas_cruzadas_y_contradictorias() {
+        let (mut ana, beto, carla, malo, equipo) = (peer(), peer(), peer(), peer(), peer());
+        for p in [&beto, &carla, &malo] {
+            ana.meet(p);
+        }
+        let (rb, rc, rm) = (root(1), root(2), root(3));
+        let with = |claim: &SignedClaim, f: &dyn Fn(&mut SignedClaim)| {
+            let mut c = claim.clone();
+            f(&mut c);
+            c
+        };
+        let rechaza = |ana: &mut Peer, claim: &SignedClaim| {
+            assert_eq!(ana.learn(claim), Learned::Rejected);
+        };
+
+        // Principal: hacen falta las cuatro firmas y la clave conocida.
+        let good = SignedClaim::root(beto.signer(), &rb);
+        let body = good.claim().unwrap();
+        rechaza(&mut ana, &with(&good, &|c| { c.sigs.pop(); }));
+        rechaza(&mut ana, &with(&good, &|c| c.sigs.push(c.sigs[0].clone())));
+        rechaza(&mut ana, &with(&good, &|c| c.sigs.swap(0, 1)));
+        rechaza(&mut ana, &with(&good, &|c| c.sigs[0].sig[0] ^= 1));
+        rechaza(&mut ana, &with(&good, &|c| c.sigs[1].pq_sig[0] ^= 1));
+        rechaza(&mut ana, &with(&good, &|c| c.body.push(0)));
+        rechaza(&mut ana, &SignedClaim::create(&body, &[malo.signer(), rb.signer()]));
+        rechaza(&mut ana, &SignedClaim::create(&body, &[beto.signer(), rm.signer()]));
+        // Con la clave Ed25519 robada pero otra post-cuántica, tampoco.
+        let half = Signer { sk: &beto.sk, pq: &malo.pq };
+        rechaza(&mut ana, &SignedClaim::root(half, &rm));
+        assert_eq!(ana.store.root_pin(&beto.id).unwrap(), None);
+
+        assert_eq!(ana.learn(&good), NEW);
+        assert!(!ana.store.root_conflict(&beto.id).unwrap());
+        // Otra bien firmada no la sustituye, pero consta.
+        let other = SignedClaim::root(beto.signer(), &rm);
+        assert_eq!(ana.learn(&other), Learned::Conflict);
+        assert!(ana.store.root_conflict(&beto.id).unwrap());
+        assert_eq!(ana.store.root_pin(&beto.id).unwrap(), Some(rb.pin()));
+
+        // La huella del código manda sobre la que llegue primero.
+        assert!(ana.store.set_root_pin(&carla.id, &rc.pin()).unwrap());
+        assert!(!ana.store.set_root_pin(&carla.id, &rm.pin()).unwrap());
+        assert_eq!(ana.learn(&SignedClaim::root(carla.signer(), &rm)), Learned::Conflict);
+        assert_eq!(ana.learn(&SignedClaim::root(carla.signer(), &rc)), NEW);
+        assert_eq!(ana.learn(&SignedClaim::root(malo.signer(), &rm)), NEW);
+
+        // Equipo: lo firman la principal de esa persona y el propio equipo.
+        let d = DeviceId(equipo.id);
+        // La de una principal suya que no es la que vale se guarda sin usarla.
+        assert!(matches!(ana.learn(&SignedClaim::device(&beto.id, rm.signer(), equipo.signer(), 1)), Learned::New { .. }));
+        assert!(!ana.store.speaks_for(&d, &beto.id).unwrap());
+        let mine = SignedClaim::device(&malo.id, rm.signer(), equipo.signer(), 1);
+        let Some(Claim::Device { device_pq, .. }) = mine.claim() else { panic!() };
+        let robo = Claim::Device { person: malo.id, root: *rm.signer().sk.public().as_bytes(), device: d, device_pq, ts: 1 };
+        rechaza(&mut ana, &SignedClaim::create(&robo, &[rm.signer(), malo.signer()]));
+        rechaza(&mut ana, &SignedClaim::create(&robo, &[rm.signer()]));
+        // Ni la propia persona ni la principal son un equipo más.
+        rechaza(&mut ana, &SignedClaim::device(&beto.id, rb.signer(), beto.signer(), 1));
+        rechaza(&mut ana, &SignedClaim::device(&beto.id, rb.signer(), rb.signer(), 1));
+        // Que otro lo tenga también por suyo no se lo quita a nadie.
+        let is = SignedClaim::device(&beto.id, rb.signer(), equipo.signer(), 1);
+        assert!(matches!(ana.learn(&is), Learned::New { .. }));
+        assert!(matches!(ana.learn(&mine), Learned::New { .. }));
+        assert!(ana.store.speaks_for(&d, &beto.id).unwrap());
+        assert!(ana.store.speaks_for(&d, &malo.id).unwrap());
+
+        // Baja: solo la de su principal; la de otra persona no le afecta.
+        assert_eq!(ana.learn(&SignedClaim::revoke(&beto.id, rm.signer(), d, None, 2)), NEW);
+        assert_eq!(ana.learn(&SignedClaim::revoke(&beto.id, beto.signer(), d, None, 2)), Learned::Waiting);
+        let root_id = *rb.signer().sk.public().as_bytes();
+        let ajena = Claim::Revoke { person: beto.id, root: root_id, device: d, cut: None, ts: 2 };
+        rechaza(&mut ana, &SignedClaim::create(&ajena, &[equipo.signer()]));
+        let baja = SignedClaim::revoke(&malo.id, rm.signer(), d, None, 2);
+        assert_eq!(ana.learn(&baja), Learned::New { gone: Some(d), author: None });
+        assert!(ana.store.is_revoked(&malo.id, &d).unwrap());
+        assert!(ana.store.speaks_for(&d, &beto.id).unwrap());
+    }
+
+    #[test]
+    fn lo_escrito_tras_la_baja_no_entra() {
+        let mut peers = [peer(), peer()];
+        let (ana, beto) = (peers[0].id, peers[1].id);
+        let rb = root(1);
+        let (a, b) = peers.split_at_mut(1);
+        a[0].meet(&b[0]);
+        let log = dm_log_id(&ana, &beto);
+        let me = a[0].id;
+        let (a, b) = (&mut a[0], &mut b[0]);
+        a.store.ensure_dm(&ana, &beto, 1).unwrap();
+        b.store.ensure_dm(&beto, &ana, 1).unwrap();
+        let mut say = |text: &str, ts| {
+            let (event, _) = b.store.append(&b.sk, &b.pq, log, message(text), ts).unwrap();
+            Event::verify(event.raw.clone()).unwrap()
+        };
+        let evs = [say("uno", 10), say("dos", 11), say("tres", 12)];
+        assert!(matches!(a.store.ingest(&evs[0], &me, 20).unwrap(), Ingest::Applied(_)));
+
+        assert_eq!(a.learn(&SignedClaim::root(Signer { sk: &b.sk, pq: &b.pq }, &rb)), NEW);
+        let first = DeviceId(beto);
+        // De baja y sin saber hasta dónde: se espera.
+        let baja = |cut| SignedClaim::revoke(&beto, rb.signer(), first, cut, 30);
+        assert!(matches!(a.learn(&baja(None)), Learned::New { gone: Some(_), .. }));
+        assert!(matches!(a.store.ingest(&evs[1], &me, 20).unwrap(), Ingest::NotReady));
+        assert!(a.store.devices_of(&beto).unwrap().is_empty());
+        // Vale hasta el segundo; el tercero no, aunque diga ser de antes. Si
+        // hay dos cortes, el más estricto.
+        let ids = [evs[0].id, evs[1].id, evs[2].id];
+        let hasta = |n: usize| Some(ClaimCut { log, seq: n as u64, digest: run_digest(&ids[..n]) });
+        assert_eq!(a.learn(&baja(hasta(2))), NEW);
+        assert_eq!(a.learn(&baja(hasta(3))), Learned::Known);
+        assert!(matches!(a.store.ingest(&evs[2], &me, 20).unwrap(), Ingest::Rejected));
+        // El segundo espera a que cuadre la huella, y uno falso no cuadra.
+        assert!(matches!(a.store.ingest(&evs[1], &me, 20).unwrap(), Ingest::Held { last: 2 }));
+        assert!(!a.store.vouch(&evs[1], &[[6; 32]]).unwrap());
+        assert!(!a.store.vouch(&evs[1], &[ids[1], ids[2]]).unwrap());
+        assert!(matches!(a.store.ingest(&evs[1], &me, 20).unwrap(), Ingest::Held { .. }));
+        assert!(a.store.vouch(&evs[1], &[ids[1]]).unwrap());
+        assert!(matches!(a.store.ingest(&evs[1], &me, 20).unwrap(), Ingest::Applied(_)));
+        assert_eq!(a.store.cut_here(&log, &AuthorId(beto)).unwrap(), hasta(2).unwrap());
+
+        // El corte de un registro no se le enseña a quien no está en él.
+        let ajeno = [77u8; 32];
+        assert_eq!(a.learn(&baja(Some(corte(ajeno, 1)))), Learned::Rejected, "ni lo tengo yo");
+        let ajeno = a.store.ensure_dm(&ana, &[78; 32], 1).unwrap();
+        assert_eq!(a.learn(&baja(Some(corte(ajeno, 1)))), NEW);
+        let told = a.store.claims_for(&beto, &me).unwrap();
+        // La principal, la baja y el corte que vale.
+        assert_eq!(told.len(), 3);
+        assert!(!told.iter().any(|c| contains(&c.body, &ajeno)));
+        assert!(a.store.claims_for(&[5; 32], &me).unwrap().is_empty());
+    }
+
+    fn forge(p: &Peer, log: Id32, seq: u64, text: &str) -> Event {
+        let body = crate::event::EventBody {
+            log,
+            author: AuthorId(p.id),
+            seq,
+            ts: 10,
+            payload: message(text),
+        };
+        let body = postcard::to_stdvec(&body).unwrap();
+        Event::verify(Event::sign_raw(&p.sk, &p.pq, None, body)).unwrap()
+    }
+
+    #[test]
+    fn tras_la_baja_no_se_reescribe_lo_anterior() {
+        let (mut a, b) = (peer(), peer());
+        let rb = root(1);
+        a.meet(&b);
+        let log = dm_log_id(&a.id, &b.id);
+        let me = a.id;
+        a.store.ensure_dm(&me, &b.id, 1).unwrap();
+        a.learn(&SignedClaim::root(b.signer(), &rb));
+        a.learn(&SignedClaim::revoke(&b.id, rb.signer(), DeviceId(b.id), Some(corte(log, 1)), 30));
+        let fake = forge(&b, log, 1, "falso");
+        assert!(!matches!(a.store.ingest(&fake, &me, 40).unwrap(), Ingest::Applied(_)));
+    }
+
+    #[test]
+    fn un_equipo_de_baja_no_cambia_el_perfil() {
+        let (mut a, b) = (peer(), peer());
+        let rb = root(1);
+        let profile = |name: &str, ts| {
+            SignedProfile::create(&b.sk, &b.pq, name.into(), None, 0, String::new(), ts)
+        };
+        assert!(a.store.upsert_profile(&profile("Beto", 5)).unwrap().0);
+        a.learn(&SignedClaim::root(b.signer(), &rb));
+        a.learn(&SignedClaim::revoke(&b.id, rb.signer(), DeviceId(b.id), None, 30));
+        assert!(!a.store.upsert_profile(&profile("Impostor", 99)).unwrap().0);
+    }
+
+    #[test]
+    fn las_invitaciones_de_un_equipo_de_baja_no_valen() {
+        let (mut a, b) = (peer(), peer());
+        let rb = root(1);
+        a.meet(&b);
+        let log = [4u8; 32];
+        let token = [9u8; 16];
+        a.store.set_member_invites(&log, &b.id, &DeviceId(b.id), &[(token, None, None)], 1).unwrap();
+        assert!(a.store.invite_ok(&log, &token, 2).unwrap());
+        a.learn(&SignedClaim::root(b.signer(), &rb));
+        a.learn(&SignedClaim::revoke(&b.id, rb.signer(), DeviceId(b.id), None, 30));
+        assert!(!a.store.invite_ok(&log, &token, 40).unwrap());
+    }
+
+    /// Al quitar un equipo se anulan todas las de esa persona, también las
+    /// hechas desde los demás. Las que haga después valen.
+    #[test]
+    fn una_baja_anula_todas_las_invitaciones_de_la_persona() {
+        let (mut a, b, carla, second) = (peer(), peer(), peer(), peer());
+        let rb = root(1);
+        a.meet(&b);
+        let log = [4u8; 32];
+        let device = DeviceId(second.id);
+        let invites = |n: u8| [([n; 16], None, None)];
+        a.store.set_member_invites(&log, &b.id, &DeviceId(b.id), &invites(1), 1).unwrap();
+        a.store.set_member_invites(&log, &b.id, &device, &invites(2), 1).unwrap();
+        a.store.set_member_invites(&log, &carla.id, &DeviceId(carla.id), &invites(3), 1).unwrap();
+        a.store.create_invite(&log, &[4; 16], 1, None, None).unwrap();
+        a.learn(&SignedClaim::root(b.signer(), &rb));
+        a.learn(&SignedClaim::device(&b.id, rb.signer(), second.signer(), 5));
+        let ok = |a: &Peer, n: u8| a.store.invite_ok(&log, &[n; 16], 40).unwrap();
+        assert!((1..=4).all(|n| ok(&a, n)));
+        let baja = SignedClaim::revoke(&b.id, rb.signer(), device, None, 30);
+        a.learn(&baja);
+        assert!(!ok(&a, 1) && !ok(&a, 2));
+        // Las de otras personas no cambian.
+        assert!(ok(&a, 3) && ok(&a, 4));
+        a.store.set_member_invites(&log, &b.id, &DeviceId(b.id), &invites(5), 41).unwrap();
+        a.learn(&baja);
+        a.learn(&SignedClaim::revoke(&b.id, rb.signer(), device, Some(corte(log, 1)), 30));
+        assert!(ok(&a, 5), "las nuevas valen aunque la baja vuelva a llegar");
+
+        // En los equipos de Beto pasa igual con las que hizo él.
+        let mut b = b;
+        let me = b.id;
+        ensure_peer(&b.store.db, &me).unwrap();
+        b.store
+            .db
+            .execute("UPDATE peers SET pq_key = ?2 WHERE id = ?1", params![me, b.pq.public()])
+            .unwrap();
+        b.store.create_invite(&log, &[6; 16], 1, None, None).unwrap();
+        let is_root = SignedClaim::root(b.signer(), &rb);
+        b.learn(&is_root);
+        b.learn(&baja);
+        assert!(!b.store.invite_ok(&log, &[6; 16], 40).unwrap());
+    }
+
+    #[test]
+    fn mis_otros_equipos_reciben_todos_los_cortes() {
+        let (mut a, b, old) = (peer(), peer(), peer());
+        let ra = root(2);
+        a.meet(&b);
+        let me = a.id;
+        ensure_peer(&a.store.db, &me).unwrap();
+        a.store
+            .db
+            .execute("UPDATE peers SET pq_key = ?2 WHERE id = ?1", params![me, a.pq.public()])
+            .unwrap();
+        let log = a.store.ensure_dm(&me, &b.id, 1).unwrap();
+        let is_root = SignedClaim::root(a.signer(), &ra);
+        a.learn(&is_root);
+        let baja = SignedClaim::revoke(&me, ra.signer(), DeviceId(old.id), Some(corte(log, 1)), 30);
+        a.learn(&baja);
+        assert!(a.store.claims_for(&me, &me).unwrap().contains(&baja));
+    }
+
+    #[test]
+    fn el_tope_no_frena_una_baja() {
+        let (mut a, b) = (peer(), peer());
+        let rb = root(1);
+        a.meet(&b);
+        a.learn(&SignedClaim::root(b.signer(), &rb));
+        for n in 0..MAX_CLAIMS as u64 {
+            a.store
+                .db
+                .execute(
+                    "INSERT INTO claims(id, person, root, kind, data) VALUES(?1, ?2, X'00', 2, X'00')",
+                    params![crate::event::blob_hash(&n.to_le_bytes()), b.id],
+                )
+                .unwrap();
+        }
+        let first = DeviceId(b.id);
+        a.learn(&SignedClaim::revoke(&b.id, rb.signer(), first, None, 30));
+        assert!(a.store.is_revoked(&b.id, &first).unwrap());
+    }
+
+    // ── Revisión de seguridad ──
+
+    /// Nadie llena el disco con cuentas inventadas.
+    #[test]
+    fn lo_de_desconocidos_tiene_tope() {
+        let (mut a, b, beto) = (peer(), peer(), peer());
+        let me = a.id;
+        a.meet(&beto);
+        a.store.ensure_dm(&me, &beto.id, 1).unwrap();
+        a.learn(&SignedClaim::root(beto.signer(), &root(1)));
+        let from = b.id;
+        assert!(cabe(&mut a, &b.id, &from, &[]));
+        assert!(cabe(&mut a, &beto.id, &from, &[]));
+        assert!(!cabe(&mut a, &[7; 32], &from, &[]), "lo de un tercero, no");
+        for n in 0..STRANGER_CLAIMS as u64 {
+            a.store
+                .db
+                .execute(
+                    "INSERT INTO claims(id, person, root, kind, data) VALUES(?1, ?2, X'00', 0, X'00')",
+                    params![crate::event::blob_hash(&n.to_le_bytes()), [(n % 5) as u8; 32]],
+                )
+                .unwrap();
+        }
+        // Lleno: se olvida lo de otros desconocidos, nunca lo de mi gente.
+        assert!(cabe(&mut a, &b.id, &from, &[]));
+        assert_eq!(a.store.strangers(&me).unwrap().1, 0);
+        assert!(a.store.root_pin(&beto.id).unwrap().is_some());
+        // Si lo llena uno solo, no entra más suyo.
+        a.store
+            .db
+            .execute_batch(&format!(
+                "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < {STRANGER_CLAIMS})
+                 INSERT INTO claims(id, person, root, kind, data)
+                 SELECT randomblob(32), X'{}', X'00', 2, X'00' FROM c",
+                hex(&b.id)
+            ))
+            .unwrap();
+        assert!(!cabe(&mut a, &b.id, &from, &[]));
+        // Al entrar en un servidor se admite lo que cuente quien invita.
+        a.store.add_pending_join(&[9; 32], &[0; 16], &from, true, &[]).unwrap();
+        assert!(cabe(&mut a, &[7; 32], &from, &[]));
+    }
+
+    /// Si cabría un certificado de esa persona contado por `from`.
+    fn cabe(p: &mut Peer, person: &Id32, from: &Id32, online: &[Id32]) -> bool {
+        let claim = Claim::Device { person: *person, root: [98; 32], device: DeviceId([99; 32]), device_pq: vec![], ts: 0 };
+        let me = p.id;
+        p.store.claims_welcome(&claim, from, &me, &online.iter().copied().collect()).unwrap()
+    }
+
+    fn srv(peers: &mut [Peer], others: &[Id32]) -> Id32 {
+        let owner = peers[0].id;
+        let nonce = [8u8; 16];
+        let log = server_log_id(&owner, &nonce);
+        for p in &mut peers[1..] {
+            p.store.add_pending_join(&log, &[0u8; 16], &owner, true, &[]).unwrap();
+        }
+        share(0, peers, log, Payload::ServerCreate { name: "Amikos".into(), nonce }, 10);
+        share(0, peers, log, Payload::ChannelCreate { channel: [1; 16], name: "general".into() }, 11);
+        for (i, m) in others.iter().enumerate() {
+            share(0, peers, log, Payload::MemberAdd { member: *m }, 12 + i as u64);
+        }
+        log
+    }
+
+    /// Un miembro cualquiera mete en el servidor la clave pública de un equipo
+    /// de Beto antes de que Ana tenga su certificado.
+    #[test]
+    fn rev_envenenar_un_equipo_no_estorba_a_su_baja() {
+        let (beto, portatil) = (peer(), peer());
+        let mut peers = [peer(), peer()]; // Ana (dueña), Malo (miembro)
+        let ids = [peers[1].id, beto.id];
+        let log = srv(&mut peers, &ids);
+        let d = DeviceId(portatil.id);
+        share(1, &mut peers, log, Payload::MemberAdd { member: d.0 }, 20);
+        let ana = &mut peers[0];
+        let rb = root(1);
+        assert_eq!(ana.learn(&SignedClaim::root(beto.signer(), &rb)), NEW);
+        let cert = SignedClaim::device(&beto.id, rb.signer(), portatil.signer(), 5);
+        assert!(matches!(ana.learn(&cert), Learned::New { .. }));
+        assert!(ana.store.known_peers(&ana.id).unwrap().contains(&(beto.id, d)));
+        ana.learn(&SignedClaim::revoke(&beto.id, rb.signer(), d, None, 30));
+        assert!(ana.store.is_revoked(&beto.id, &d).unwrap());
+        assert!(!ana.store.known_peers(&ana.id).unwrap().contains(&(beto.id, d)));
+        // Quien se presente con esa clave es el miembro inventado, no Beto.
+        assert!(!ana.store.speaks_for(&d, &beto.id).unwrap());
+    }
+
+    /// El código que da un segundo equipo nombra a la persona, y sirve antes de
+    /// tener su certificado.
+    #[test]
+    fn rev_codigo_de_un_segundo_equipo() {
+        use crate::codes::{Card, FriendCode, Who};
+        let (mut ana, beto, portatil) = (peer(), peer(), peer());
+        let rb = root(1);
+        let d = DeviceId(portatil.id);
+        let is_root = SignedClaim::root(beto.signer(), &rb);
+        let mut casa = peer();
+        assert_eq!(casa.learn(&is_root), NEW);
+        let (pin, sig) = casa.store.card(&beto.id).unwrap().unwrap();
+        let code = FriendCode(Who {
+            person: beto.id,
+            pq: crate::event::pq_pin(beto.pq.public()),
+            first: None,
+            card: Some(Card { root: pin, sig }),
+            via: vec![iroh::EndpointAddr::new(portatil.sk.public())],
+            gone: None,
+        });
+        let text = code.encode();
+        assert!(text.starts_with("fzu2_"));
+        let FriendCode(who) = FriendCode::decode(&text).unwrap();
+        assert_eq!(who, code.0);
+        lee(&mut ana, &who);
+        // Hasta que hable el otro, al primero ni se le llama ni se le admite.
+        assert_eq!(ana.store.known_peers(&ana.id).unwrap(), [(beto.id, d)]);
+        assert!(!ana.store.speaks_for(&DeviceId(beto.id), &beto.id).unwrap());
+        assert_eq!(ana.learn(&is_root), NEW);
+        let cert = SignedClaim::device(&beto.id, rb.signer(), portatil.signer(), 5);
+        assert!(matches!(ana.learn(&cert), Learned::New { .. }));
+        assert!(!ana.store.speaks_for(&DeviceId(beto.id), &beto.id).unwrap());
+        assert!(ana.store.first_cleared(&beto.id).unwrap());
+        assert!(ana.store.speaks_for(&DeviceId(beto.id), &beto.id).unwrap());
+        // A quien ya conocía a Beto, el código no le cambia nada.
+        let mut carla = peer();
+        let me = carla.id;
+        carla.store.ensure_dm(&me, &beto.id, 1).unwrap();
+        lee(&mut carla, &who);
+        assert!(carla.store.speaks_for(&DeviceId(beto.id), &beto.id).unwrap());
+    }
+
+    /// Lo que hace el nodo al leer un código.
+    fn lee(p: &mut Peer, who: &crate::codes::Who) -> bool {
+        let me = p.id;
+        let ok = p.store.set_pq_pin(&who.person, &who.pq).unwrap();
+        if who.first.is_none() {
+            p.store.beware_first(&who.person, who.gone.as_ref(), &me).unwrap();
+        }
+        let ok = ok && who.card.as_ref().is_none_or(|c| p.store.set_root_pin(&who.person, &c.root).unwrap());
+        let addrs: Vec<_> = who.addrs().map(|a| (DeviceId(*a.id.as_bytes()), vec![1])).collect();
+        p.store.set_hints(&who.person, &addrs).unwrap();
+        p.store.ensure_dm(&me, &who.person, 1).unwrap();
+        ok
+    }
+
+    /// Con la clave robada de Beto, Malo lo certifica como equipo suyo y lo da
+    /// de baja. Beto no pierde nada, llegue antes lo de uno o lo del otro.
+    #[test]
+    fn rev_nadie_se_apropia_de_un_equipo_robado() {
+        let (beto, malo) = (peer(), peer());
+        let (rb, rm) = (root(1), root(3));
+        let x = DeviceId(beto.id);
+        let suyo = [SignedClaim::root(beto.signer(), &rb)];
+        let robo = [
+            SignedClaim::root(malo.signer(), &rm),
+            SignedClaim::device(&malo.id, rm.signer(), beto.signer(), 1),
+            SignedClaim::revoke(&malo.id, rm.signer(), x, None, 30),
+        ];
+        let nonce = [5u8; 16];
+        let log = server_log_id(&beto.id, &nonce);
+        for orden in [[&suyo[..], &robo[..]].concat(), [&robo[..], &suyo[..]].concat()] {
+            let mut ana = peer();
+            for c in &orden {
+                assert!(matches!(ana.learn(c), Learned::New { .. }));
+            }
+            assert!(ana.store.is_revoked(&malo.id, &x).unwrap());
+            assert!(ana.store.speaks_for(&x, &beto.id).unwrap());
+            assert_eq!(ana.store.devices_of(&beto.id).unwrap(), [x]);
+            // Y sus servidores siguen entrando.
+            ana.store.add_pending_join(&log, &[0; 16], &beto.id, true, &[]).unwrap();
+            let payload = Payload::ServerCreate { name: "S".into(), nonce };
+            let body = EventBody { log, author: AuthorId(beto.id), seq: 1, ts: 5, payload };
+            let ev = Event::create(&beto.sk, &beto.pq, None, body);
+            let me = ana.id;
+            assert!(matches!(ana.store.ingest(&ev, &me, 40).unwrap(), Ingest::Applied(_)));
+            // La baja de verdad, la de Beto, sí lo corta.
+            ana.learn(&SignedClaim::revoke(&beto.id, rb.signer(), x, None, 31));
+            assert!(!ana.store.speaks_for(&x, &beto.id).unwrap());
+        }
+    }
+
+    /// Un administrador cesado no puede seguir mandando desde otro equipo.
+    #[test]
+    fn rev_admin_cesado_con_otro_equipo() {
+        let mut peers = [peer(), peer()];
+        let malo = peers[1].id;
+        let log = srv(&mut peers, &[malo]);
+        share(0, &mut peers, log, Payload::MemberRole { member: malo, admin: true, seq: 0 }, 20);
+        for n in 0..5 {
+            share(1, &mut peers, log, Payload::Message { channel: [1; 16], text: format!("{n}") }, 21);
+        }
+        share(0, &mut peers, log, Payload::MemberRole { member: malo, admin: false, seq: 5 }, 30);
+        let create = |n: u8| Payload::ChannelCreate { channel: [n; 16], name: "colado".into() };
+        assert!(!share(1, &mut peers, log, create(40), 31).1, "cesado: su primer equipo ya no puede");
+        let otro = peer();
+        let rm = root(3);
+        let (a, m) = peers.split_at_mut(1);
+        let ana = &mut a[0];
+        ana.meet(&m[0]);
+        assert_eq!(ana.learn(&SignedClaim::root(m[0].signer(), &rm)), NEW);
+        assert!(matches!(ana.learn(&SignedClaim::device(&malo, rm.signer(), otro.signer(), 1)), Learned::New { .. }));
+        assert!(!ana.store.can_manage(&log, &malo).unwrap());
+        let me = ana.id;
+        for payload in [create(41), Payload::MemberMute { member: [9; 32], until: 9999 }] {
+            let by = By::new(&malo, DeviceId(otro.id), otro.pq.public()).unwrap();
+            let body = EventBody { log, author: by.author(), seq: 1, ts: 50, payload };
+            let ev = Event::create(&otro.sk, &otro.pq, Some(by), body);
+            assert!(matches!(ana.store.ingest(&ev, &me, 50).unwrap(), Ingest::NotReady));
+        }
+        assert!(!ana.store.has_channel(&log, &[41; 16]).unwrap());
+    }
+
+    /// Un servidor quitado de la lista se aloja en un equipo, no en todos los
+    /// de su dueña.
+    #[test]
+    fn lo_quitado_de_la_lista_se_aloja_en_un_solo_equipo() {
+        let mut peers = [peer()];
+        let log = srv(&mut peers, &[]);
+        let ana = peers[0].id;
+        let first = DeviceId::first_of(&ana);
+        share(0, &mut peers, log, Payload::ServerHost { host: Some(first) }, 20);
+        let store = &peers[0].store;
+        store.set_server_hidden(&log, true).unwrap();
+        let aqui = |device: &DeviceId| {
+            let list = store.hidden_servers(&ana, device).unwrap();
+            assert!(list.len() == 1 && list[0].is_owner);
+            list[0].hosted_here
+        };
+        assert!(aqui(&first) && !aqui(&DeviceId([5; 32])));
+    }
+
+    /// Los borradores con varios equipos. Al quedar fuera de un servidor o
+    /// perder su sitio se borran, lo mande quien lo mande; dar de baja otro
+    /// equipo mío no los toca.
+    #[test]
+    fn los_borradores_con_varios_equipos() {
+        let _libre = SinFreno::new();
+        // Yo soy Beto en `yo`; `ana2` y `mio2` son los segundos equipos.
+        let (ra, rb) = (root(1), root(2));
+        let canal = |n: u8| DraftPlace { channel: Some([n; 16]), ..Default::default() };
+        for caso in 0..5 {
+            let mut peers = [peer(), peer()];
+            let (ana, beto) = (peers[0].id, peers[1].id);
+            let log = srv(&mut peers, &[beto]);
+            share(0, &mut peers, log, Payload::ChannelCreate { channel: [2; 16], name: "otro".into() }, 20);
+            let (ana2, mio2) = (peer(), peer());
+            let claims = [
+                SignedClaim::root(peers[0].signer(), &ra),
+                SignedClaim::device(&ana, ra.signer(), ana2.signer(), 1),
+                SignedClaim::root(peers[1].signer(), &rb),
+                SignedClaim::device(&beto, rb.signer(), mio2.signer(), 1),
+            ];
+            let yo = &mut peers[1];
+            for claim in &claims {
+                assert!(matches!(yo.store.adopt_claim(claim, &beto).unwrap(), Learned::New { .. }));
+            }
+            let dm = yo.store.ensure_dm(&beto, &ana, 1).unwrap();
+            for place in [
+                DraftPlace { log: Some(log), ..canal(1) },
+                DraftPlace { log: Some(log), ..canal(2) },
+                DraftPlace { log: Some(dm), ..Default::default() },
+                DraftPlace { kind: Some("profile"), ..Default::default() },
+            ] {
+                yo.store.set_draft(&place, "a medias", 1, None).unwrap();
+            }
+            assert_eq!(yo.store.drafts().unwrap().len(), 4);
+            let (quien, de, payload, quedan) = match caso {
+                0 => (&ana, &ana2, Payload::MemberRemove { member: beto }, 2),
+                1 => (&ana, &ana2, Payload::ServerDelete, 2),
+                2 => (&ana, &ana2, Payload::ChannelDelete { channel: [2; 16] }, 3),
+                3 => (&beto, &mio2, Payload::MemberLeave, 2),
+                _ => {
+                    let baja = SignedClaim::revoke(&beto, rb.signer(), DeviceId(mio2.id), Some(corte(log, 1)), 30);
+                    yo.learn(&baja);
+                    assert!(yo.store.is_revoked(&beto, &DeviceId(mio2.id)).unwrap());
+                    assert_eq!(yo.store.drafts().unwrap().len(), 4, "los míos siguen");
+                    continue;
+                }
+            };
+            let by = By::new(quien, DeviceId(de.id), de.pq.public()).unwrap();
+            let body = EventBody { log, author: by.author(), seq: 1, ts: 40, payload };
+            let ev = Event::create(&de.sk, &de.pq, Some(by), body);
+            assert!(matches!(yo.store.ingest(&ev, &beto, 40).unwrap(), Ingest::Applied(_)), "caso {caso}");
+            assert_eq!(yo.store.drafts().unwrap().len(), quedan, "caso {caso}");
+            // Y un guardado que llegue tarde no lo resucita.
+            yo.store.set_draft(&DraftPlace { log: Some(log), ..canal(2) }, "tarde", 1, None).unwrap();
+            assert_eq!(yo.store.drafts().unwrap().len(), quedan, "caso {caso}");
+        }
+    }
+
+    /// Que `device` aloja `log`, dicho por él en nombre de `owner`.
+    fn aloja(owner: &Id32, device: &Peer, log: Id32) -> Event {
+        let by = By::new(owner, DeviceId(device.id), device.pq.public()).unwrap();
+        let payload = Payload::ServerHost { host: Some(DeviceId(device.id)) };
+        let body = EventBody { log, author: by.author(), seq: 1, ts: 5, payload };
+        Event::create(&device.sk, &device.pq, Some(by), body)
+    }
+
+    /// Quitar un equipo que alojaba anula las invitaciones de los demás, en
+    /// ese servidor y en ningún otro. Da igual qué llegue antes: la baja, o
+    /// que alojaba.
+    #[test]
+    fn la_baja_de_quien_alojaba_anula_las_de_los_demas() {
+        let _libre = SinFreno::new();
+        for baja_antes in [false, true] {
+            let mut peers = [peer(), peer()];
+            let (dueno, miembro) = (peers[0].id, peers[1].id);
+            let log = srv(&mut peers, &[miembro]);
+            let (robado, carla) = (peer(), peer());
+            let device = DeviceId(robado.id);
+            let ra = root(1);
+            let is_root = SignedClaim::root(peers[0].signer(), &ra);
+            let cert = SignedClaim::device(&dueno, ra.signer(), robado.signer(), 1);
+            let baja = SignedClaim::revoke(&dueno, ra.signer(), device, None, 30);
+            let host = aloja(&dueno, &robado, log);
+            for p in &mut peers {
+                let me = p.id;
+                p.learn(&is_root);
+                p.learn(&cert);
+                // Otro servidor del mismo dueño, que ese equipo no alojó.
+                p.store
+                    .db
+                    .execute(
+                        "INSERT INTO logs(id, kind, name, owner, created) VALUES(?1, 1, 'x', ?2, 1)",
+                        params![[7u8; 32], dueno],
+                    )
+                    .unwrap();
+                for (n, l) in [(1, log), (2, [7; 32])] {
+                    p.store.create_invite(&l, &[n; 16], 1, None, None).unwrap();
+                    let suya = [([n + 10; 16], None, None)];
+                    p.store.set_member_invites(&l, &carla.id, &DeviceId(carla.id), &suya, 1).unwrap();
+                }
+                if baja_antes {
+                    p.learn(&baja);
+                    assert!(p.store.ingest(&host, &me, 40).is_ok());
+                    assert_eq!(p.store.host_of(&log).unwrap(), None);
+                } else {
+                    assert!(matches!(p.store.ingest(&host, &me, 40).unwrap(), Ingest::Applied(_)));
+                    assert_eq!(p.store.host_of(&log).unwrap(), Some(device));
+                    p.learn(&baja);
+                }
+            }
+            let ok = |p: &Peer, l: &Id32, n: u8| p.store.invite_ok(l, &[n; 16], 50).unwrap();
+            for p in &peers {
+                assert!(!ok(p, &log, 11), "la de Carla, en el que alojaba");
+                assert!(ok(p, &[7; 32], 12), "en el otro no cambia");
+            }
+            let m = &mut peers[1];
+            assert!(ok(m, &[7; 32], 2));
+            // Si ya sabía la baja, nunca se la dio: no hay nada que anular.
+            assert_eq!(ok(m, &log, 1), baja_antes);
+            let mine = m.store.invites(&log, 50).unwrap();
+            assert_eq!((mine.len(), mine[0].voided), (1, !baja_antes), "sigue en su lista");
+            assert_eq!(m.store.invites_to_share(&log, 50).unwrap().len(), usize::from(baja_antes));
+            // Las que haga después valen, aunque todo vuelva a llegar.
+            m.store.create_invite(&log, &[3; 16], 51, None, None).unwrap();
+            m.store.set_member_invites(&log, &carla.id, &DeviceId(carla.id), &[([13; 16], None, None)], 51).unwrap();
+            m.learn(&baja);
+            m.learn(&SignedClaim::revoke(&dueno, ra.signer(), device, Some(corte(log, 1)), 30));
+            let _ = m.store.ingest(&host, &miembro, 52);
+            assert!(ok(m, &log, 3) && ok(m, &log, 13));
+            // Y la anulada se puede quitar de la lista.
+            assert!(m.store.delete_invite(&log, &[1; 16]).unwrap());
+        }
+    }
+
+    /// Nadie anula las invitaciones de un servidor ajeno: ni diciendo que lo
+    /// aloja, ni certificando y dando de baja el equipo que sí lo aloja.
+    #[test]
+    fn nadie_anula_las_invitaciones_de_un_servidor_ajeno() {
+        let _libre = SinFreno::new();
+        let mut peers = [peer(), peer()];
+        let (dueno, miembro) = (peers[0].id, peers[1].id);
+        let log = srv(&mut peers, &[miembro]);
+        let (malo, suyo, bueno) = (peer(), peer(), peer());
+        let (ra, rm) = (root(1), root(3));
+        let m = &mut peers[1];
+        m.meet(&malo);
+        m.learn(&SignedClaim::root(malo.signer(), &rm));
+        m.learn(&SignedClaim::device(&malo.id, rm.signer(), suyo.signer(), 1));
+        m.store.create_invite(&log, &[1; 16], 1, None, None).unwrap();
+        m.store.set_member_invites(&log, &dueno, &DeviceId(dueno), &[([2; 16], None, None)], 1).unwrap();
+        let hosted = |p: &Peer| -> i64 {
+            p.store.db.query_row("SELECT COUNT(*) FROM hosted", [], |r| r.get(0)).unwrap()
+        };
+        // Dice que aloja, en su nombre y en el del dueño.
+        let _ = m.store.ingest(&aloja(&malo.id, &suyo, log), &miembro, 5);
+        let _ = m.store.ingest(&aloja(&dueno, &suyo, log), &miembro, 5);
+        assert_eq!(hosted(m), 0);
+        m.learn(&SignedClaim::revoke(&malo.id, rm.signer(), DeviceId(suyo.id), None, 9));
+
+        // El del dueño aloja de verdad, y el malo tiene su clave.
+        let is_root = SignedClaim::root(peers[0].signer(), &ra);
+        let m = &mut peers[1];
+        m.learn(&is_root);
+        m.learn(&SignedClaim::device(&dueno, ra.signer(), bueno.signer(), 1));
+        assert!(matches!(m.store.ingest(&aloja(&dueno, &bueno, log), &miembro, 6).unwrap(), Ingest::Applied(_)));
+        assert_eq!(hosted(m), 1);
+        m.learn(&SignedClaim::device(&malo.id, rm.signer(), bueno.signer(), 1));
+        m.learn(&SignedClaim::revoke(&malo.id, rm.signer(), DeviceId(bueno.id), None, 9));
+        assert!(m.store.is_revoked(&malo.id, &DeviceId(bueno.id)).unwrap());
+        assert!([1, 2].iter().all(|n| m.store.invite_ok(&log, &[*n; 16], 50).unwrap()));
+        assert!(!m.store.invites(&log, 50).unwrap()[0].voided);
+    }
+
+    /// Un perfil de antes sabe quién aloja cada servidor, y sus invitaciones
+    /// siguen valiendo.
+    #[test]
+    fn un_perfil_anterior_recuerda_quien_aloja() {
+        let mut a = peer();
+        let path = a.dir.path().join("t.db");
+        let log = [4u8; 32];
+        a.store
+            .db
+            .execute(
+                "INSERT INTO logs(id, kind, name, owner, created, host) VALUES(?1, 1, 'x', ?2, 1, ?2)",
+                params![log, [8u8; 32]],
+            )
+            .unwrap();
+        a.store.create_invite(&log, &[1; 16], 1, None, None).unwrap();
+        a.store.db.execute_batch("ALTER TABLE invites DROP COLUMN voided; DROP TABLE hosted;").unwrap();
+        a.store = Store::open(&path, None).unwrap();
+        let n: i64 = a
+            .store
+            .db
+            .query_row("SELECT COUNT(*) FROM hosted WHERE log = device OR device = ?1", params![[8u8; 32]], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        assert!(a.store.invite_ok(&log, &[1; 16], 2).unwrap());
+    }
+
+    /// Solo con la huella del código, la baja puede llegar antes que el
+    /// perfil: la clave de esa persona se aprende igual.
+    #[test]
+    fn rev_baja_antes_que_el_perfil() {
+        let (mut ana, beto) = (peer(), peer());
+        let rb = root(1);
+        assert!(ana.store.set_pq_pin(&beto.id, &crate::event::pq_pin(beto.pq.public())).unwrap());
+        assert_eq!(ana.learn(&SignedClaim::root(beto.signer(), &rb)), NEW);
+        ana.learn(&SignedClaim::revoke(&beto.id, rb.signer(), DeviceId(beto.id), None, 30));
+        let old = SignedProfile::create(&beto.sk, &beto.pq, "Beto".into(), None, 0, String::new(), 5);
+        assert!(!ana.store.upsert_profile(&old).unwrap().0);
+        // Pero su clave ya vino comprobada en la declaración de la principal.
+        assert_eq!(
+            ana.store.pq_key(&beto.id).unwrap().as_deref(),
+            Some(beto.pq.public())
+        );
+    }
+
+    /// Un código con una principal inventada no la fija: no la firmó esa persona.
+    #[test]
+    fn rev_un_codigo_falso_no_bloquea_las_bajas() {
+        use crate::codes::{Card, FriendCode, Who};
+        let (mut ana, beto, malo) = (peer(), peer(), peer());
+        ana.meet(&beto);
+        let rb = root(1);
+        let code = FriendCode(Who {
+            person: beto.id,
+            pq: crate::event::pq_pin(beto.pq.public()),
+            first: Some(iroh::EndpointAddr::new(beto.sk.public())),
+            card: Some(Card { root: [66; 32], sig: malo.sk.sign(b"otra cosa").to_bytes().to_vec() }),
+            via: vec![],
+            gone: None,
+        });
+        let FriendCode(who) = FriendCode::decode(&code.encode()).unwrap();
+        assert_eq!(who.card, None);
+        assert!(lee(&mut ana, &who));
+        assert_eq!(ana.learn(&SignedClaim::root(beto.signer(), &rb)), NEW);
+        let first = DeviceId(beto.id);
+        ana.learn(&SignedClaim::revoke(&beto.id, rb.signer(), first, None, 30));
+        assert!(ana.store.is_revoked(&beto.id, &first).unwrap());
+    }
+
+    // ── Segunda revisión ──
+
+    fn relleno(a: &Peer, person: &Id32, via: &Id32) {
+        a.store
+            .db
+            .execute_batch(&format!(
+                "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < {STRANGER_CLAIMS})
+                 INSERT INTO claims(id, person, root, kind, data, via)
+                 SELECT randomblob(32), X'{}', X'00', 1, X'00', X'{}' FROM c",
+                hex(person),
+                hex(via)
+            ))
+            .unwrap();
+    }
+
+    /// Beto conecta y cuenta su baja; aún no han hablado. Dos identidades de
+    /// Malo llenan el cupo: lo de quien sigue conectado no se olvida.
+    #[test]
+    fn rev2_un_desconocido_no_hace_olvidar_una_baja() {
+        let (mut ana, beto, malo) = (peer(), peer(), peer());
+        let me = ana.id;
+        let rb = root(1);
+        let robado = DeviceId(beto.id);
+        ana.meet(&beto);
+        assert!(cabe(&mut ana, &beto.id, &beto.id, &[]));
+        ana.learn(&SignedClaim::root(beto.signer(), &rb));
+        ana.learn(&SignedClaim::revoke(&beto.id, rb.signer(), robado, None, 30));
+        assert!(ana.store.is_revoked(&beto.id, &robado).unwrap());
+        relleno(&ana, &[66; 32], &[66; 32]);
+        assert!(cabe(&mut ana, &malo.id, &malo.id, &[beto.id, malo.id]));
+        assert_eq!(ana.store.strangers(&me).unwrap().0, [beto.id]);
+        // Ahora ya hablan, en la misma conexión.
+        ana.store.ensure_dm(&me, &beto.id, 1).unwrap();
+        assert!(ana.store.is_revoked(&beto.id, &robado).unwrap());
+        assert!(!ana.store.devices_of(&beto.id).unwrap().contains(&robado), "ni lo llama");
+    }
+
+    /// Una invitación pegada que no contesta no impide hacer sitio, y la baja
+    /// de un equipo que es suyo entra aunque no lo haya.
+    #[test]
+    fn rev2_el_cupo_lleno_no_impide_una_baja_legitima() {
+        let (mut ana, beto) = (peer(), peer());
+        let me = ana.id;
+        ana.meet(&beto);
+        ana.store.add_pending_join(&[9; 32], &[0; 16], &[77; 32], true, &[]).unwrap();
+        relleno(&ana, &[66; 32], &[66; 32]);
+        assert!(!cabe(&mut ana, &beto.id, &beto.id, &[[66; 32]]), "todos conectados");
+        ana.learn(&SignedClaim::root(beto.signer(), &root(1)));
+        let root = *root(1).signer().sk.public().as_bytes();
+        let baja = Claim::Revoke { person: beto.id, root, device: DeviceId(beto.id), cut: None, ts: 1 };
+        let online = [[66; 32]].into();
+        assert!(ana.store.claims_welcome(&baja, &beto.id, &me, &online).unwrap());
+        assert!(cabe(&mut ana, &beto.id, &beto.id, &[]));
+    }
+
+    /// Un miembro mete a gente inventada en el servidor: deja de contar como
+    /// desconocida, pero lo que él cuente sigue teniendo tope.
+    #[test]
+    fn rev2_el_tope_no_se_salta_con_miembros_inventados() {
+        let mut peers = [peer(), peer()];
+        let malo = peers[1].id;
+        let log = srv(&mut peers, &[malo]);
+        for n in 100..110u8 {
+            share(1, &mut peers, log, Payload::MemberAdd { member: [n; 32] }, 20 + n as u64);
+        }
+        let from = malo;
+        for n in 100..110u8 {
+            let full = (n - 99) as usize * STRANGER_CLAIMS >= SENDER_CLAIMS;
+            // De cada uno, aun con el cupo lleno, unas pocas.
+            assert!(cabe(&mut peers[0], &[n; 32], &from, &[]));
+            relleno(&peers[0], &[n; 32], &malo);
+            assert_eq!(cabe(&mut peers[0], &[n; 32], &from, &[]), !full);
+        }
+        // Y lo que cuenten los demás sigue entrando.
+        assert!(cabe(&mut peers[0], &[100; 32], &[101; 32], &[]));
+    }
+
+    /// De mis otros equipos acepto lo que cuenten de cualquiera. Lo del
+    /// segundo equipo de alguien que aún no conozco necesita presentación.
+    #[test]
+    fn rev2_los_topes_no_estorban_a_mis_equipos() {
+        let (mut ana, carla, nuevo, beto, portatil) = (peer(), peer(), peer(), peer(), peer());
+        let me = ana.id;
+        let ra = root(1);
+        ana.meet(&carla);
+        ensure_peer(&ana.store.db, &me).unwrap();
+        ana.store.db.execute("UPDATE peers SET pq_key = ?2 WHERE id = ?1", params![me, ana.pq.public()]).unwrap();
+        let own = SignedClaim::root(ana.signer(), &ra);
+        ana.learn(&own);
+        ana.learn(&SignedClaim::device(&me, ra.signer(), nuevo.signer(), 1));
+        assert!(ana.store.speaks_for(&DeviceId(nuevo.id), &me).unwrap());
+        assert!(cabe(&mut ana, &carla.id, &me, &[]));
+        // El segundo equipo de alguien que no conozco se presenta él solo.
+        let rb = root(2);
+        let is_root = SignedClaim::root(beto.signer(), &rb);
+        let cert = SignedClaim::device(&beto.id, rb.signer(), portatil.signer(), 1);
+        let d = DeviceId(portatil.id);
+        let hola = |ana: &mut Peer, person: &Id32, device: &DeviceId| {
+            ana.store.introduce(person, &is_root, &cert, device, &me, &HashSet::new()).unwrap()
+        };
+        assert!(!hola(&mut ana, &carla.id, &d), "no es de quien dice");
+        assert!(!hola(&mut ana, &beto.id, &DeviceId(carla.id)), "no es quien llama");
+        assert!(hola(&mut ana, &beto.id, &d));
+        assert!(cabe(&mut ana, &beto.id, &beto.id, &[]));
+        ana.learn(&SignedClaim::revoke(&beto.id, rb.signer(), d, None, 2));
+        assert!(!hola(&mut ana, &beto.id, &d), "de baja");
+    }
+
+    /// El freno no guarda la orden: cuando una versión posterior lo quite, le
+    /// volverá a llegar.
+    #[test]
+    fn rev2_el_freno_no_gasta_las_ordenes() {
+        let mut peers = [peer(), peer()];
+        let duena = peers[0].id;
+        let ids = [peers[1].id];
+        let log = srv(&mut peers, &ids);
+        let segundo = peer();
+        let r = root(1);
+        let is_root = SignedClaim::root(peers[0].signer(), &r);
+        let (a, b) = peers.split_at_mut(1);
+        let ana = &mut b[0];
+        ana.meet(&a[0]);
+        ana.learn(&is_root);
+        ana.learn(&SignedClaim::device(&duena, r.signer(), segundo.signer(), 1));
+        let by = By::new(&duena, DeviceId(segundo.id), segundo.pq.public()).unwrap();
+        let body = EventBody {
+            log,
+            author: by.author(),
+            seq: 1,
+            ts: 50,
+            payload: Payload::ChannelCreate { channel: [41; 16], name: "legitimo".into() },
+        };
+        let ev = Event::create(&segundo.sk, &segundo.pq, Some(by), body);
+        let me = ana.id;
+        assert!(matches!(ana.store.ingest(&ev, &me, 50).unwrap(), Ingest::NotReady));
+        assert_eq!(ana.store.author_seq(&log, &by.author()).unwrap(), 0);
+        assert!(!ana.store.has_channel(&log, &[41; 16]).unwrap());
+    }
+
+    /// Pasado el tope de una persona, la baja entra, y también hasta dónde
+    /// vale en cada registro mío: sin eso no se admitiría nada más de ahí.
+    #[test]
+    fn con_el_tope_lleno_entran_la_baja_y_sus_cortes() {
+        let mut peers = [peer(), peer()];
+        let beto = peers[1].id;
+        let log = srv(&mut peers, &[beto]);
+        let r = root(1);
+        let is_root = SignedClaim::root(peers[1].signer(), &r);
+        let (a, b) = peers.split_at_mut(1);
+        let ana = &mut a[0];
+        ana.meet(&b[0]);
+        ana.learn(&is_root);
+        for _ in 0..8 {
+            relleno(ana, &beto, &beto);
+        }
+        let robado = DeviceId(beto);
+        let corte = ana.store.cut_here(&log, &AuthorId(beto)).unwrap();
+        let ajeno = ClaimCut { log: [3; 32], ..corte.clone() };
+        let me = ana.id;
+        let mut baja = |cut: Option<ClaimCut>, ts| {
+            let claim = SignedClaim::revoke(&beto, r.signer(), robado, cut, ts);
+            let body = claim.claim().unwrap();
+            ana.store.claims_welcome(&body, &beto, &me, &HashSet::new()).unwrap()
+                && matches!(ana.learn(&claim), Learned::New { .. })
+        };
+        assert!(baja(None, 1));
+        assert!(!baja(None, 2), "ya se sabe");
+        assert!(baja(Some(corte.clone()), 3));
+        assert!(!baja(Some(corte), 4), "ya se sabe");
+        assert!(!baja(Some(ajeno), 5), "de un registro que no tengo");
+    }
+
+    // ── Formato de varios equipos ──
+
+    fn own(p: &Peer, log: Id32, by: Option<By>, seq: u64, payload: Payload) -> Event {
+        let author = by.map_or(AuthorId(p.id), |by| by.author());
+        Event::create(&p.sk, &p.pq, by, EventBody { log, author, seq, ts: 10 + seq, payload })
+    }
+
+    /// De quién es un evento va en su firma, y no se puede cambiar.
+    #[test]
+    fn la_firma_dice_de_quien_es_el_evento() {
+        let (beto, carla, segundo) = (peer(), peer(), peer());
+        let d = DeviceId(segundo.id);
+        let by = |p: &Peer| By::new(&p.id, d, segundo.pq.public()).unwrap();
+        assert_ne!(by(&beto).author(), by(&carla).author(), "con cada persona es otro autor");
+        assert!(By::new(&beto.id, DeviceId(beto.id), beto.pq.public()).is_none());
+        let bueno = own(&segundo, [1; 32], Some(by(&beto)), 1, message("hola"));
+        assert_eq!(bueno.raw.sig.len(), 160);
+        let leido = Event::verify(bueno.raw.clone()).unwrap();
+        assert_eq!((leido.person(), leido.device()), (beto.id, d));
+        assert!(leido.pq_ok(segundo.pq.public()) && !leido.pq_ok(beto.pq.public()));
+        let falla = |f: &dyn Fn(&mut SignedEvent)| {
+            let mut raw = bueno.raw.clone();
+            f(&mut raw);
+            assert!(Event::verify(raw).is_none());
+        };
+        falla(&|r| r.sig.truncate(64));
+        falla(&|r| r.sig.push(0));
+        falla(&|r| r.sig[64..96].copy_from_slice(&carla.id));
+        falla(&|r| r.sig[64..96].copy_from_slice(&d.0));
+        falla(&|r| r.sig[130] ^= 1);
+        falla(&|r| r.sig[0] ^= 1);
+        // Ni firmando como siempre con el autor de un segundo equipo, ni al
+        // revés.
+        let body = postcard::to_stdvec(&bueno.body).unwrap();
+        assert!(Event::verify(Event::sign_raw(&segundo.sk, &segundo.pq, None, body)).is_none());
+        let body = own(&beto, [1; 32], None, 1, message("hola")).raw.body;
+        assert!(Event::verify(Event::sign_raw(&segundo.sk, &segundo.pq, Some(by(&beto)), body)).is_none());
+        // Ni diciendo ser el segundo equipo de uno mismo.
+        let propio = By { person: d.0, device: d, pin: pq_pin(segundo.pq.public()) };
+        let ev = own(&segundo, [1; 32], Some(propio), 1, message("hola"));
+        assert!(Event::verify(ev.raw).is_none());
+    }
+
+    /// Dos principales bien firmadas: vale la primera, pero al elegir queda
+    /// igual en todos, hayan llegado como hayan llegado.
+    #[test]
+    fn elegir_principal_deja_lo_mismo_en_cualquier_orden() {
+        let (beto, viejo, nuevo) = (peer(), peer(), peer());
+        let (buena, mala) = (root(1), root(2));
+        let id = |r: &Root| *r.signer().sk.public().as_bytes();
+        let de = |r: &Root, p: &Peer, baja: &Peer| [
+            SignedClaim::root(beto.signer(), r),
+            SignedClaim::device(&beto.id, r.signer(), p.signer(), 1),
+            SignedClaim::revoke(&beto.id, r.signer(), DeviceId(baja.id), None, 2),
+        ];
+        let (a, b) = (de(&buena, &nuevo, &beto), de(&mala, &viejo, &nuevo));
+        for (orden, gana) in [([&a[..], &b[..]].concat(), &buena), ([&b[..], &a[..]].concat(), &mala)] {
+            let mut ana = peer();
+            for c in &orden {
+                assert!(!matches!(ana.learn(c), Learned::Rejected | Learned::Waiting));
+            }
+            assert_eq!(ana.store.root_pin(&beto.id).unwrap(), Some(gana.pin()));
+            assert!(ana.store.root_conflict(&beto.id).unwrap());
+            // A los demás solo les cuento lo de la que vale para mí.
+            ana.store.ensure_dm(&ana.id, &beto.id, 1).unwrap();
+            let cuenta = ana.store.claims_for(&beto.id, &ana.id).unwrap();
+            assert!(cuenta.len() == 3 && cuenta.iter().all(|c| *c.claim().unwrap().root() == id(gana)));
+            let me = ana.id;
+            let cae = ana.store.choose_root(&beto.id, &id(&buena), &me).unwrap();
+            assert_eq!(cae.is_empty(), gana.pin() == buena.pin());
+            assert_eq!(ana.store.devices_of(&beto.id).unwrap(), [DeviceId(nuevo.id)]);
+            assert!(ana.store.choose_root(&beto.id, &[9; 32], &me).unwrap().is_empty());
+            assert_eq!(ana.store.root_pin(&beto.id).unwrap(), Some(buena.pin()));
+        }
+        // Llenar los huecos con falsas no deja fuera la del código.
+        let mut carla = peer();
+        assert!(carla.store.set_root_pin(&beto.id, &buena.pin()).unwrap());
+        for n in 10..20 {
+            carla.learn(&SignedClaim::root(beto.signer(), &root(n)));
+        }
+        assert_eq!(carla.learn(&a[0]), NEW);
+    }
+
+    /// Una cuenta que se llama como su principal no tiene primer equipo.
+    #[test]
+    fn una_cuenta_sin_primer_equipo() {
+        let (mut ana, portatil) = (peer(), peer());
+        let r = root(4);
+        let person = *r.signer().sk.public().as_bytes();
+        let me = ana.id;
+        assert_eq!(ana.learn(&SignedClaim::own_root(&r)), NEW);
+        assert!(ana.store.devices_of(&person).unwrap().is_empty());
+        assert_eq!(ana.store.card(&person).unwrap(), None);
+        ana.learn(&SignedClaim::device(&person, r.signer(), portatil.signer(), 1));
+        let d = DeviceId(portatil.id);
+        assert_eq!(ana.store.devices_of(&person).unwrap(), [d]);
+        assert!(!ana.store.speaks_for(&DeviceId(person), &person).unwrap());
+        let log = ana.store.ensure_dm(&me, &person, 1).unwrap();
+        // Con la principal no se escribe: solo firma declaraciones.
+        let Signer { sk, pq } = r.signer();
+        let body = EventBody { log, author: AuthorId(person), seq: 1, ts: 5, payload: message("no") };
+        let ev = Event::create(sk, pq, None, body);
+        assert!(matches!(ana.store.ingest(&ev, &me, 40).unwrap(), Ingest::Rejected));
+        let by = By::new(&person, d, portatil.pq.public());
+        let ev = own(&portatil, log, by, 1, message("sí"));
+        assert!(matches!(ana.store.ingest(&ev, &me, 40).unwrap(), Ingest::Applied(_)));
+        assert_eq!(ana.store.event_pq_key(&ev).unwrap().as_deref(), Some(portatil.pq.public()));
+    }
+
+    /// Nombramientos y ceses desde dos equipos de la dueña: todos acaban
+    /// igual, los reciban en el orden que los reciban.
+    #[test]
+    fn los_permisos_no_dependen_del_orden_de_llegada() {
+        let _libre = SinFreno::new();
+        let (ana, segundo, malo, otro) = (peer(), peer(), peer(), peer());
+        let nonce = [8u8; 16];
+        let log = server_log_id(&ana.id, &nonce);
+        let a2 = By::new(&ana.id, DeviceId(segundo.id), segundo.pq.public()).unwrap();
+        let m2 = By::new(&malo.id, DeviceId(otro.id), otro.pq.public()).unwrap();
+        let (a1, m1) = (AuthorId(ana.id), AuthorId(malo.id));
+        let alta = [
+            own(&ana, log, None, 1, Payload::ServerCreate { name: "S".into(), nonce }),
+            own(&ana, log, None, 2, Payload::MemberAdd { member: malo.id }),
+        ];
+        let rol = |admin, seen: &[(AuthorId, u64)], base: &[(AuthorId, u64)]| Payload::MemberRoles {
+            member: malo.id,
+            admin,
+            seen: seen.to_vec(),
+            base: base.to_vec(),
+        };
+        let r1 = |seq, p| own(&ana, log, None, seq, p);
+        let r2 = |seq, p| own(&segundo, log, Some(a2), seq, p);
+        let viejo = |admin| Payload::MemberRole { member: malo.id, admin, seq: 0 };
+        let s2 = a2.author();
+        // Las de un equipo, las del otro y si al final manda.
+        let casos: Vec<(&str, Vec<Event>, Vec<Event>, bool)> = vec![
+            ("el cese conoce el alta", vec![r1(3, rol(true, &[], &[]))], vec![r2(1, rol(false, &[], &[(a1, 3)]))], false),
+            ("el alta conoce el cese", vec![r1(3, rol(true, &[], &[(s2, 1)]))], vec![r2(1, rol(false, &[], &[]))], true),
+            ("a la vez, gana el cese", vec![r1(3, rol(true, &[], &[]))], vec![r2(1, rol(false, &[], &[]))], false),
+            ("dicen conocerse los dos", vec![r1(3, rol(true, &[], &[(s2, 9)]))], vec![r2(1, rol(false, &[], &[(a1, 9)]))], false),
+            ("dos altas que dicen conocerse", vec![r1(3, rol(true, &[], &[(s2, 9)]))], vec![r2(1, rol(true, &[], &[(a1, 9)]))], true),
+            ("la última de un equipo", vec![r1(3, rol(false, &[], &[])), r1(4, rol(true, &[], &[]))], vec![r2(1, rol(true, &[], &[(a1, 3)]))], true),
+            ("con una de las de antes", vec![r1(3, viejo(true))], vec![r2(1, rol(false, &[], &[(a1, 3)]))], false),
+            ("una de antes sin saberlo", vec![r1(3, viejo(true))], vec![r2(1, viejo(false))], false),
+            ("solo el segundo", vec![], vec![r2(1, rol(true, &[], &[]))], true),
+        ];
+        for (caso, uno, dos, manda) in casos {
+            let canal = own(&otro, log, Some(m2), 1, Payload::ChannelCreate { channel: [7; 16], name: "c".into() });
+            for orden in [[&uno[..], &dos[..]].concat(), [&dos[..], &uno[..]].concat()] {
+                let mut p = peer();
+                let me = p.id;
+                p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+                for ev in alta.iter().chain(&orden) {
+                    assert!(matches!(p.store.ingest(ev, &me, 99).unwrap(), Ingest::Applied(a) if a.effective), "{caso}");
+                }
+                assert_eq!(p.store.can_manage(&log, &malo.id).unwrap(), manda, "{caso}");
+                p.store.ingest(&canal, &me, 99).unwrap();
+                assert_eq!(p.store.has_channel(&log, &[7; 16]).unwrap(), manda, "{caso}");
+            }
+        }
+        // Un cese alcanza a cada equipo desde lo último que se le conocía, y
+        // a todo lo de uno que quien cesa no conocía.
+        for (n, seen, vale) in [(1, vec![(m1, 5), (m2.author(), 1)], true), (2, vec![(m1, 5), (m2.author(), 1)], false), (1, vec![(m1, 5)], false)] {
+            let mut p = peer();
+            let me = p.id;
+            p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+            for ev in alta.iter().chain(&[r1(3, rol(true, &[], &[])), r1(4, rol(false, &seen, &[]))]) {
+                p.store.ingest(ev, &me, 99).unwrap();
+            }
+            for seq in 1..=n {
+                let crea = Payload::ChannelCreate { channel: [seq as u8; 16], name: "c".into() };
+                p.store.ingest(&own(&otro, log, Some(m2), seq, crea), &me, 99).unwrap();
+            }
+            assert_eq!(p.store.has_channel(&log, &[n as u8; 16]).unwrap(), vale, "{n} {seen:?}");
+        }
+        // La copia que va detrás para las versiones anteriores no cuenta; una
+        // que diga otra cosa, sí.
+        for (copia, manda) in [(true, true), (false, false)] {
+            let mut p = peer();
+            let me = p.id;
+            p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+            for ev in alta.iter().chain(&[r1(3, rol(true, &[], &[])), r1(4, viejo(copia))]) {
+                p.store.ingest(ev, &me, 99).unwrap();
+            }
+            let n: i64 = p.store.db.query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0)).unwrap();
+            assert_eq!(n, i64::from(!copia));
+            assert_eq!(p.store.can_manage(&log, &malo.id).unwrap(), manda);
+        }
+    }
+
+    /// Solo cuando me han dicho que no todos los equipos del código.
+    #[test]
+    fn la_solicitud_espera_a_todos_los_equipos() {
+        let mut p = peer();
+        let (beto, log) = ([2u8; 32], [3u8; 32]);
+        let (d1, d2) = (DeviceId(beto), DeviceId([4; 32]));
+        for orden in [[d1, d2], [d2, d1]] {
+            p.store.add_pending_join(&log, &[0; 16], &beto, true, &[d1, d2]).unwrap();
+            assert!(!p.store.join_denied(&log, &[9; 32], &d1).unwrap(), "no es a quien se lo pedí");
+            assert!(!p.store.join_denied(&log, &beto, &orden[0]).unwrap());
+            assert_eq!(p.store.pending_joins_for(&beto, true).unwrap().len(), 1);
+            assert!(p.store.join_denied(&log, &beto, &orden[1]).unwrap());
+            assert!(p.store.pending_joins_for(&beto, true).unwrap().is_empty());
+        }
+        // Con un código sin primer equipo, a ese no se le da la contraseña.
+        p.store.add_pending_join(&log, &[0; 16], &beto, false, &[d2]).unwrap();
+        assert!(p.store.pending_joins_for(&beto, false).unwrap().is_empty());
+        assert_eq!(p.store.pending_joins_for(&beto, true).unwrap().len(), 1);
+    }
+
+    /// Al borrar un canal se van sus tareas y sus marcas, y solo las suyas.
+    #[test]
+    fn al_borrar_un_canal_se_van_sus_tareas() {
+        let ana = peer();
+        let nonce = [8u8; 16];
+        let log = server_log_id(&ana.id, &nonce);
+        let (borrado, queda) = ([1u8; 16], [2u8; 16]);
+        let mut p = peer();
+        let me = p.id;
+        p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+        let mut seq = 0;
+        let mut manda = |payload| {
+            seq += 1;
+            let ev = own(&ana, log, None, seq, payload);
+            assert!(matches!(p.store.ingest(&ev, &me, 99).unwrap(), Ingest::Applied(_)));
+            ev.id
+        };
+        manda(Payload::ServerCreate { name: "S".into(), nonce });
+        let mut tareas = Vec::new();
+        for channel in [borrado, queda] {
+            manda(Payload::ChannelCreate { channel, name: "c".into() });
+            let id = manda(Payload::TaskAdd { channel, assignee: ana.id, title: "t".into(), note: String::new() });
+            manda(Payload::TaskDone { target: id, done: true });
+            tareas.push(id);
+        }
+        let ids = |p: &Peer, col: &str, table: &str| -> Vec<Id32> {
+            let mut q = p.store.db.prepare(&format!("SELECT {col} FROM {table}")).unwrap();
+            q.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        manda(Payload::ChannelDelete { channel: borrado });
+        assert_eq!(ids(&p, "id", "tasks"), [tareas[1]]);
+        assert_eq!(ids(&p, "task", "task_marks"), [tareas[1]]);
+    }
+
+    // ── Tercera revisión ──
+    // Las que siguen llamándose `rev3_` muestran algo que se deja así, o son
+    // un control.
+
+    fn root_id(r: &Root) -> Id32 {
+        *r.signer().sk.public().as_bytes()
+    }
+
+    /// Una baja cuya huella empieza por menos de `top` (o por más, con `above`).
+    fn baja_a_medida(person: &Id32, r: &Root, device: DeviceId, top: u8, above: bool, ts: &mut u64) -> SignedClaim {
+        loop {
+            *ts += 1;
+            let claim = Claim::Revoke { person: *person, root: root_id(r), device, cut: None, ts: *ts };
+            let id = blake3::hash(&postcard::to_stdvec(&claim).unwrap());
+            if (id.as_bytes()[0] < top) != above {
+                return SignedClaim::create(&claim, &[r.signer()]);
+            }
+        }
+    }
+
+    /// Malo, miembro normal, declara miles de bajas de equipos que no existen.
+    /// Ni así, ni con el cupo de Beto agotado, deja de llegarle a Ana la baja
+    /// de Carla que él le cuenta.
+    #[test]
+    fn un_miembro_no_tapa_la_baja_de_otro() {
+        tapa(0);
+        tapa(4095);
+    }
+
+    fn tapa(basura: u32) {
+        let mut peers = [peer(), peer()]; // Beto (dueño), Ana
+        let (malo, carla, robado) = (peer(), peer(), peer());
+        let (beto, ana) = (peers[0].id, peers[1].id);
+        let log = srv(&mut peers, &[ana, malo.id, carla.id]);
+        let (rm, rc) = (root(3), root(4));
+        let d = DeviceId(robado.id);
+        let nadie = HashSet::new();
+        let cuenta = |p: &mut Peer, c: &SignedClaim, via: &Id32| {
+            let (me, body) = (p.id, c.claim().unwrap());
+            p.store.claims_welcome(&body, via, &me, &nadie).unwrap()
+                && matches!(p.store.learn_claim(c, &me, via).unwrap(), Learned::New { .. })
+        };
+        // Carla: su cuenta, su portátil y la baja del portátil.
+        let is_root = SignedClaim::root(carla.signer(), &rc);
+        let cert = SignedClaim::device(&carla.id, rc.signer(), robado.signer(), 1);
+        let mut ts = 0;
+        let baja = baja_a_medida(&carla.id, &rc, d, 16, true, &mut ts);
+        for c in [&is_root, &cert, &baja] {
+            assert!(cuenta(&mut peers[0], c, &carla.id));
+        }
+        // Malo: su cuenta y 4095 bajas inventadas, que no se guardan ni se
+        // reenvían más allá de unas pocas.
+        assert!(cuenta(&mut peers[0], &SignedClaim::root(malo.signer(), &rm), &malo.id));
+        let mut n = 0u64;
+        for i in 0..basura {
+            let mut x = [0xEE; 32];
+            x[..4].copy_from_slice(&i.to_le_bytes());
+            let c = baja_a_medida(&malo.id, &rm, DeviceId(x), 16, false, &mut n);
+            assert_eq!(cuenta(&mut peers[0], &c, &malo.id), i < MAX_DEVICES as u32);
+        }
+        // Y con el cupo de Beto gastado en Ana de cualquier otra manera.
+        if basura > 0 {
+            for _ in 0..8 {
+                relleno(&peers[1], &malo.id, &beto);
+            }
+        }
+        let dice = peers[0].store.claims_for(&ana, &beto).unwrap();
+        assert!(dice.contains(&baja), "Beto sí se la cuenta");
+        for c in &dice {
+            cuenta(&mut peers[1], c, &beto);
+        }
+        let store = &mut peers[1].store;
+        assert!(store.related(&carla.id, &ana).unwrap());
+        assert!(store.root_pin(&carla.id).unwrap().is_some());
+        assert!(store.is_revoked(&carla.id, &d).unwrap());
+        // El ladrón se presenta, callándose la baja.
+        assert!(!store.introduce(&carla.id, &is_root, &cert, &d, &ana, &nadie).unwrap());
+        assert!(!store.speaks_for(&d, &carla.id).unwrap());
+        assert!(store.shared_logs(&carla.id).unwrap().contains(&log));
+    }
+
+    /// Dos certificados del mismo equipo con distinta hora valen lo mismo, y
+    /// solo se guarda uno.
+    #[test]
+    fn un_certificado_repetido_no_deja_fuera_al_equipo() {
+        let (mut ana, beto, portatil) = (peer(), peer(), peer());
+        let me = ana.id;
+        let r = root(1);
+        let is_root = SignedClaim::root(beto.signer(), &r);
+        let cert = |ts| SignedClaim::device(&beto.id, r.signer(), portatil.signer(), ts);
+        let d = DeviceId(portatil.id);
+        let mut hola = |c: &SignedClaim| ana.store.introduce(&beto.id, &is_root, c, &d, &me, &HashSet::new()).unwrap();
+        assert!(hola(&cert(1)));
+        assert!(hola(&cert(2)), "el mismo equipo, la misma clave y la misma firma de la principal");
+        assert!(hola(&cert(1)));
+        assert_eq!(ana.learn(&cert(3)), Learned::Known);
+        assert_eq!(ana.store.claims_about(&[beto.id], &beto.id, &me).unwrap().len(), 2);
+    }
+
+    /// Vale la primera principal, aunque la presente un ladrón: con una copia
+    /// momentánea de la clave de una cuenta que aún no ha enseñado la suya se
+    /// deja su equipo fuera. Lo evita enseñarla cuanto antes.
+    #[test]
+    fn rev3_copia_momentanea_inutiliza_la_cuenta() {
+        let (mut ana, beto) = (peer(), peer());
+        let me = ana.id;
+        ana.meet(&beto);
+        let log = ana.store.ensure_dm(&me, &beto.id, 1).unwrap();
+        let first = DeviceId(beto.id);
+        assert!(ana.store.speaks_for(&first, &beto.id).unwrap());
+        let pq = beto.pq.public().to_vec();
+        let claim = Claim::Root { person: beto.id, person_pq: pq.clone(), root: beto.id, root_pq: pq, rendezvous: [0; 32], card: vec![] };
+        assert_eq!(ana.learn(&SignedClaim::create(&claim, &[beto.signer()])), NEW);
+        assert!(!ana.store.speaks_for(&first, &beto.id).unwrap());
+        let ev = own(&beto, log, None, 1, message("soy yo"));
+        assert!(matches!(ana.store.ingest(&ev, &me, 40).unwrap(), Ingest::Rejected));
+        // Y sus palabras ya no lo arreglan.
+        assert_eq!(ana.learn(&SignedClaim::root(beto.signer(), &root(1))), Learned::Conflict);
+        assert!(!ana.store.speaks_for(&first, &beto.id).unwrap());
+    }
+
+    /// Quien recibió el par `MemberRoles` + `MemberRole` con la versión
+    /// publicada y luego recarga juzga igual que quien ya lo entendía.
+    #[test]
+    fn al_actualizar_la_copia_no_cuenta_como_otro_cese() {
+        let _libre = SinFreno::new();
+        let (ana, malo, otro) = (peer(), peer(), peer());
+        let nonce = [8u8; 16];
+        let log = server_log_id(&ana.id, &nonce);
+        let m2 = By::new(&malo.id, DeviceId(otro.id), otro.pq.public()).unwrap();
+        let rol = |admin, seen: Vec<(AuthorId, u64)>| Payload::MemberRoles { member: malo.id, admin, seen, base: vec![] };
+        let copia = |admin| Payload::MemberRole { member: malo.id, admin, seq: 0 };
+        let evs = [
+            own(&ana, log, None, 1, Payload::ServerCreate { name: "S".into(), nonce }),
+            own(&ana, log, None, 2, Payload::MemberAdd { member: malo.id }),
+            own(&ana, log, None, 3, rol(true, vec![])),
+            own(&ana, log, None, 4, copia(true)),
+            // El cese conoce el primer canal que hizo desde su segundo equipo.
+            own(&ana, log, None, 5, rol(false, vec![(m2.author(), 1)])),
+            own(&ana, log, None, 6, copia(false)),
+        ];
+        let canal = own(&otro, log, Some(m2), 1, Payload::ChannelCreate { channel: [7; 16], name: "c".into() });
+        let ve = |antigua: bool| {
+            let mut p = peer();
+            let me = p.id;
+            p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+            for ev in &evs {
+                let mut ev = ev.clone();
+                let nuevo = matches!(ev.body.payload, Payload::MemberRoles { .. });
+                if antigua && nuevo {
+                    ev.body.payload = Payload::Unknown;
+                }
+                p.store.ingest(&ev, &me, 99).unwrap();
+                // La publicada no sabe que es una copia: la apunta.
+                if antigua && let Payload::MemberRole { member, admin, seq } = &ev.body.payload {
+                    p.store.db.execute(
+                        "INSERT OR IGNORE INTO roles(log, member, at, seq, admin) VALUES(?1, ?2, ?3, ?4, ?5)",
+                        params![log, member, ev.body.seq as i64, *seq as i64, admin],
+                    ).unwrap();
+                }
+            }
+            p.store.retry_unknown(&me, 99).unwrap();
+            p.store.ingest(&canal, &me, 99).unwrap();
+            p.store.has_channel(&log, &[7; 16]).unwrap()
+        };
+        assert!(ve(false), "quien ya lo entendía tiene el canal");
+        assert!(ve(true), "quien recargó después, también");
+    }
+
+    /// Con el primer equipo de baja su perfil deja de valer, para quien ya lo
+    /// tenía y para quien llega después: por eso el equipo que da la baja
+    /// firma el suyo en ese momento, y los dos lo ven.
+    #[test]
+    fn quien_llega_tras_la_baja_ve_el_nombre() {
+        let mut peers = [peer(), peer()]; // Beto (dueño), Ana (recién llegada)
+        let carla = peer();
+        let (beto, ana) = (peers[0].id, peers[1].id);
+        srv(&mut peers, &[ana, carla.id]);
+        let r = root(1);
+        let old = SignedProfile::create(&carla.sk, &carla.pq, "Carla".into(), None, 0, String::new(), 5);
+        assert!(peers[0].store.upsert_profile(&old).unwrap().0);
+        let segundo = peer();
+        for c in [
+            SignedClaim::root(carla.signer(), &r),
+            SignedClaim::device(&carla.id, r.signer(), segundo.signer(), 1),
+            SignedClaim::revoke(&carla.id, r.signer(), DeviceId(carla.id), None, 9),
+        ] {
+            peers[0].learn(&c);
+        }
+        let body = ProfileBody {
+            person: carla.id,
+            device: DeviceId(segundo.id),
+            pin: pq_pin(segundo.pq.public()),
+            ts: 10,
+            name: "Carla".into(),
+            avatar: None,
+            status: 0,
+            status_text: String::new(),
+        };
+        let nuevo = DeviceProfile::create(&segundo.sk, &segundo.pq, &body);
+        assert!(peers[0].store.upsert_device_profile(&nuevo, 10).unwrap().is_some());
+        for c in peers[0].store.claims_for(&ana, &beto).unwrap() {
+            peers[1].learn(&c);
+        }
+        for (_, p) in peers[0].store.device_profiles_for(&ana, &beto).unwrap() {
+            peers[1].store.upsert_device_profile(&p, 10).unwrap();
+        }
+        for p in &peers {
+            assert_eq!(p.store.own_profile(&carla.id).unwrap().name, "Carla");
+        }
+    }
+
+    /// El `SignedProfile` sigue como en la versión publicada: uno con la hora
+    /// máxima ya no se puede cambiar. En cuanto hay más de un equipo deja de
+    /// mandar, y quien robe el primero no puede fijar así el nombre.
+    #[test]
+    fn un_perfil_del_futuro_no_gana_a_los_de_cada_equipo() {
+        let f = Family::new();
+        let mut ana = f.friend();
+        assert!(ana.store.upsert_profile(&f.old("Estafa", None, i64::MAX as u64)).unwrap().0);
+        for ts in [2_000_000_000_000, i64::MAX as u64, u64::MAX] {
+            assert!(!ana.store.upsert_profile(&f.old("Beto", None, ts)).unwrap().0);
+        }
+        // Ni con los de ahora: tan adelantados no se admiten.
+        assert!(ana.store.upsert_device_profile(&f.by(0, "Estafa", i64::MAX as u64), 1000).unwrap().is_none());
+        assert!(ana.store.upsert_device_profile(&f.by(1, "Beto", 1000), 1000).unwrap().is_some());
+        assert_eq!(ana.store.own_profile(&f.beto()).unwrap().name, "Beto");
+        assert!(!ana.store.upsert_profile(&f.old("Estafa", None, u64::MAX)).unwrap().0);
+        assert_eq!(ana.store.own_profile(&f.beto()).unwrap().name, "Beto");
+    }
+
+    /// Un código dice que el primer equipo de Beto está de baja. Cuando llega la
+    /// baja con su corte, lo que él escribió antes entra, sin esperar a que
+    /// nadie aclare nada más.
+    #[test]
+    fn sabida_la_baja_entra_lo_anterior_al_corte() {
+        let (mut ana, beto) = (peer(), peer());
+        let me = ana.id;
+        let r = root(1);
+        ana.store.beware_first(&beto.id, None, &me).unwrap();
+        ana.learn(&SignedClaim::root(beto.signer(), &r));
+        let log = ana.store.ensure_dm(&me, &beto.id, 1).unwrap();
+        let ev = own(&beto, log, None, 1, message("de antes"));
+        assert!(matches!(ana.store.ingest(&ev, &me, 40).unwrap(), Ingest::NotReady));
+        let cut = ClaimCut { log, seq: 1, digest: run_digest(&[ev.id]) };
+        for cut in [None, Some(cut)] {
+            ana.learn(&SignedClaim::revoke(&beto.id, r.signer(), DeviceId(beto.id), cut, 30));
+        }
+        assert!(ana.store.wary(&beto.id).unwrap());
+        assert!(!ana.store.speaks_for(&DeviceId(beto.id), &beto.id).unwrap());
+        // Como tras cualquier baja, entra cuando cuadra la huella.
+        assert!(matches!(ana.store.ingest(&ev, &me, 40).unwrap(), Ingest::Held { last: 1 }));
+        assert!(ana.store.vouch(&ev, &[ev.id]).unwrap());
+        assert!(matches!(ana.store.ingest(&ev, &me, 40).unwrap(), Ingest::Applied(_)));
+    }
+
+    /// Un miembro puede apuntar como suya una invitación de otro que quien aloja
+    /// ha olvidado, y quitarla después. La buena vuelve en cuanto su dueño las
+    /// envía otra vez.
+    #[test]
+    fn una_invitacion_apuntada_por_otro_se_recupera() {
+        let mut p = peer();
+        let (log, beto, malo, token) = ([4u8; 32], [2u8; 32], [3u8; 32], [9u8; 16]);
+        let mut da = |by: Id32, invites: &[([u8; 16], Option<u64>, Option<u32>)]| {
+            p.store.set_member_invites(&log, &by, &DeviceId(by), invites, 1).unwrap();
+            p.store.invite_by(&token).unwrap()
+        };
+        assert_eq!(da(beto, &[(token, None, None)]), Some(beto));
+        assert_eq!(da(malo, &[(token, None, None)]), Some(beto), "mientras la recuerda, no cambia");
+        assert_eq!(da(beto, &[]), None);
+        assert_eq!(da(malo, &[(token, None, None)]), Some(malo));
+        assert_eq!(da(malo, &[]), None);
+        assert_eq!(da(beto, &[(token, None, None)]), Some(beto));
+    }
+
+    /// Ya pasaba en la versión publicada: lo que un administrador firma justo
+    /// al ser cesado vale para quien lo recibió antes del cese y no para los
+    /// demás, y nadie lo vuelve a mirar. Arreglarlo exige volver a juzgar lo ya
+    /// aplicado cuando llega el cese.
+    #[test]
+    fn rev3_un_cesado_deja_servidores_distintos() {
+        let (ana, malo) = (peer(), peer());
+        let nonce = [8u8; 16];
+        let log = server_log_id(&ana.id, &nonce);
+        let alta = [
+            own(&ana, log, None, 1, Payload::ServerCreate { name: "S".into(), nonce }),
+            own(&ana, log, None, 2, Payload::MemberAdd { member: malo.id }),
+            own(&ana, log, None, 3, Payload::MemberRole { member: malo.id, admin: true, seq: 0 }),
+        ];
+        let cese = own(&ana, log, None, 4, Payload::MemberRole { member: malo.id, admin: false, seq: 0 });
+        let canal = own(&malo, log, None, 1, Payload::ChannelCreate { channel: [7; 16], name: "c".into() });
+        let ve = |orden: [&Event; 2]| {
+            let mut p = peer();
+            let me = p.id;
+            p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+            for ev in alta.iter().chain(orden) {
+                assert!(matches!(p.store.ingest(ev, &me, 99).unwrap(), Ingest::Applied(_)));
+            }
+            p.store.has_channel(&log, &[7; 16]).unwrap()
+        };
+        assert!(ve([&canal, &cese]));
+        assert!(!ve([&cese, &canal]));
+    }
+
+    /// Un evento admite datos añadidos al final: esta versión los guarda y los
+    /// reenvía tal cual, así que el formato se puede ampliar por ahí.
+    #[test]
+    fn rev3_un_evento_admite_datos_detras() {
+        let (beto, portatil) = (peer(), peer());
+        let by = By::new(&beto.id, DeviceId(portatil.id), portatil.pq.public()).unwrap();
+        for (p, by) in [(&beto, None), (&portatil, Some(by))] {
+            let ev = own(p, [3; 32], by, 1, Payload::MemberLeave);
+            let mut body = ev.raw.body.clone();
+            body.extend(b"lo que venga");
+            let raw = Event::sign_raw(&p.sk, &p.pq, by, body);
+            let got = Event::verify(raw.clone()).unwrap();
+            assert_eq!((got.body, got.raw), (ev.body, raw));
+        }
+    }
+
+    /// Los borradores: no se van al quitar otro equipo mío, y sí al salir de
+    /// un servidor desde él.
+    #[test]
+    fn rev3_borradores_y_otros_equipos() {
+        let mut peers = [peer(), peer()];
+        let (ana, segundo, perdido) = (peers[1].id, peer(), peer());
+        let log = srv(&mut peers, &[ana]);
+        let a = &mut peers[1];
+        let r = root(1);
+        a.learn(&SignedClaim::root(a.signer(), &r));
+        a.learn(&SignedClaim::device(&ana, r.signer(), segundo.signer(), 1));
+        a.learn(&SignedClaim::device(&ana, r.signer(), perdido.signer(), 1));
+        let place = DraftPlace { log: Some(log), channel: Some([1; 16]), thread: None, kind: None };
+        a.store.set_draft(&place, "a medias", 0, None).unwrap();
+        a.learn(&SignedClaim::revoke(&ana, r.signer(), DeviceId(perdido.id), None, 5));
+        assert_eq!(a.store.drafts().unwrap().len(), 1);
+        let by = By::new(&ana, DeviceId(segundo.id), segundo.pq.public()).unwrap();
+        let body = EventBody { log, author: by.author(), seq: 1, ts: 50, payload: Payload::MemberLeave };
+        let ev = Event::create(&segundo.sk, &segundo.pq, Some(by), body);
+        assert!(matches!(a.store.ingest(&ev, &ana, 99).unwrap(), Ingest::Applied(x) if x.effective));
+        assert!(a.store.drafts().unwrap().is_empty());
+    }
+
+    // ── Cuarta revisión ──
+
+    fn le_cuenta(p: &mut Peer, c: &SignedClaim, via: &Id32) -> bool {
+        let (me, body) = (p.id, c.claim().unwrap());
+        p.store.claims_welcome(&body, via, &me, &HashSet::new()).unwrap()
+            && matches!(p.store.learn_claim(c, &me, via).unwrap(), Learned::New { .. })
+    }
+
+    impl Store {
+        /// Gasta en este equipo el cupo de `via`, con declaraciones de `person`.
+        pub(crate) fn gasta_cupo(&self, person: &Id32, via: &Id32) {
+            self.db
+                .execute_batch(&format!(
+                    "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < {SENDER_CLAIMS})
+                     INSERT INTO claims(id, person, root, kind, data, via)
+                     SELECT randomblob(32), X'{}', X'00', 2, X'00', X'{}' FROM c",
+                    hex(person),
+                    hex(via)
+                ))
+                .unwrap();
+        }
+    }
+
+    /// Los cortes de una baja anterior no cuentan en las 16: con el cupo de Beto
+    /// agotado, la siguiente baja entra igual.
+    #[test]
+    fn los_cortes_no_gastan_las_dieciseis() {
+        for cortes in [12u8, 13, 40] {
+            let mut ana = peer();
+            let (carla, viejo, robado, beto) = (peer(), peer(), peer(), [5u8; 32]);
+            let me = ana.id;
+            ana.store.ensure_dm(&me, &carla.id, 1).unwrap();
+            let r = root(4);
+            let d = DeviceId(robado.id);
+            let is_root = SignedClaim::root(carla.signer(), &r);
+            let baja = |p: &Peer, cut| SignedClaim::revoke(&carla.id, r.signer(), DeviceId(p.id), cut, 9);
+            assert!(le_cuenta(&mut ana, &is_root, &beto));
+            assert!(le_cuenta(&mut ana, &SignedClaim::device(&carla.id, r.signer(), viejo.signer(), 1), &beto));
+            assert!(le_cuenta(&mut ana, &baja(&viejo, None), &beto));
+            for n in 0..cortes {
+                let log = ana.store.ensure_dm(&me, &[100 + n; 32], 1).unwrap();
+                assert!(le_cuenta(&mut ana, &baja(&viejo, Some(corte(log, 1))), &beto));
+            }
+            ana.store.gasta_cupo(&[6; 32], &beto);
+            // Ni la de un equipo del que aún no sé nada, hasta su tope.
+            for n in 0..PERSON_CLAIMS as u8 {
+                let nuevo = DeviceId([200 - n; 32]);
+                let c = SignedClaim::revoke(&carla.id, r.signer(), nuevo, None, 9);
+                assert_eq!(le_cuenta(&mut ana, &c, &beto), n as usize + 1 < PERSON_CLAIMS);
+            }
+            let cert = SignedClaim::device(&carla.id, r.signer(), robado.signer(), 2);
+            for c in [&cert, &baja(&robado, None)] {
+                le_cuenta(&mut ana, c, &beto);
+            }
+            assert!(ana.store.is_revoked(&carla.id, &d).unwrap());
+            let entra = ana.store.introduce(&carla.id, &is_root, &cert, &d, &me, &HashSet::new()).unwrap();
+            assert!(!entra);
+        }
+    }
+
+    /// Quien firmó con el reloj años adelantado puede volver a cambiar su perfil
+    /// al ponerlo en hora, y mientras ve lo mismo que los demás.
+    #[test]
+    fn un_reloj_muy_adelantado_no_deja_el_perfil_atascado() {
+        let f = Family::new();
+        let beto = f.beto();
+        let now = now_ms();
+        let lejos = now + 365 * PROFILE_AHEAD_MS;
+        let (mut mio, mut ana) = (f.friend(), f.friend());
+        let nombre = |p: &Peer| p.store.own_profile(&beto).unwrap().name;
+        for p in [&mut mio, &mut ana] {
+            p.store.upsert_device_profile(&f.by(2, "desde otro", now - 10), now).unwrap().unwrap();
+        }
+        let malo = f.by(1, "con mal reloj", lejos);
+        assert!(mio.store.upsert_device_profile(&malo, lejos).unwrap().is_some());
+        assert!(ana.store.upsert_device_profile(&malo, now).unwrap().is_none());
+        assert_eq!(nombre(&mio), "con mal reloj");
+        // Ya en hora.
+        assert_eq!(mio.store.show_due_profiles(now).unwrap(), [beto]);
+        assert!(mio.store.show_due_profiles(now).unwrap().is_empty());
+        assert_eq!(nombre(&mio), "desde otro");
+        // La hora del malo no cuenta para la siguiente firma.
+        let mia = DeviceId(f.all[1].id);
+        assert_eq!(mio.store.next_profile_ts(&beto, &mia, now).unwrap(), now);
+        // Si alguien me devuelve el último bueno mío, ocupa el sitio del malo.
+        let bueno = f.by(1, "el bueno", now - 5);
+        assert!(mio.store.upsert_device_profile(&bueno, now).unwrap().is_some());
+        assert_eq!(nombre(&mio), "el bueno");
+        let ts = mio.store.next_profile_ts(&beto, &DeviceId(f.all[1].id), now).unwrap();
+        assert_eq!(ts, now);
+        for p in [&mut mio, &mut ana] {
+            p.store.upsert_device_profile(&f.by(1, "en hora", ts), now).unwrap().unwrap();
+            assert_eq!(nombre(p), "en hora");
+        }
+    }
+
+    /// Con el reloj muy atrasado los perfiles buenos parecen del futuro: no se
+    /// pierden ni dejan de verse, y al ponerlo en hora mandan los de siempre.
+    #[test]
+    fn un_reloj_muy_atrasado_no_borra_perfiles() {
+        let f = Family::new();
+        let beto = f.beto();
+        let now = now_ms();
+        let mut ana = f.friend();
+        ana.store.upsert_device_profile(&f.by(1, "uno", now - 100), now).unwrap().unwrap();
+        ana.store.upsert_device_profile(&f.by(2, "dos", now), now).unwrap().unwrap();
+        for reloj in [1000, now - 3 * PROFILE_AHEAD_MS, now - PROFILE_AHEAD_MS - 1000, now] {
+            ana.store.show_due_profiles(reloj).unwrap();
+            assert_eq!(ana.store.own_profile(&beto).unwrap().name, "dos");
+        }
+        assert_eq!(ana.store.device_profiles_for(&beto, &beto).unwrap().len(), 2);
+    }
+
+    /// La misma baja con otra hora no es nueva: si lo fuera, dos personas que
+    /// guardan una cada una se las pasarían sin parar.
+    #[test]
+    fn una_baja_repetida_no_se_reenvia() {
+        let f = Family::new();
+        let mut ana = f.friend();
+        let d = DeviceId(f.all[1].id);
+        let baja = |ts| SignedClaim::revoke(&f.beto(), root(1).signer(), d, None, ts);
+        assert!(matches!(ana.learn(&baja(1)), Learned::New { .. }));
+        assert_eq!(ana.learn(&baja(2)), Learned::Known);
+        assert_eq!(ana.learn(&baja(1)), Learned::Known);
+    }
+
+    /// Una huella que no es la de la clave certificada no vale, aunque las dos
+    /// firmas sean buenas. Y con dos certificados del mismo equipo, la huella
+    /// dice cuál de las dos claves es.
+    #[test]
+    fn la_huella_elige_la_clave() {
+        let f = Family::new();
+        let mut ana = f.friend();
+        let mut b = f.body(1, "x", None, 200);
+        b.pin = [9; 32];
+        assert!(ana.store.upsert_device_profile(&f.sign(1, &b), 1000).unwrap().is_none());
+        let dev = &f.all[1];
+        for seed in 50..56u8 {
+            let pq = PqSigner::from_seed(&[seed; 32]);
+            let cert = SignedClaim::device(&f.beto(), root(1).signer(), Signer { sk: &dev.sk, pq: &pq }, 7);
+            assert!(matches!(ana.learn(&cert), Learned::New { .. }));
+            let mut b = f.body(1, "y", None, 200 + seed as u64);
+            b.pin = pq_pin(pq.public());
+            let p = DeviceProfile::create(&dev.sk, &pq, &b);
+            assert!(ana.store.upsert_device_profile(&p, 1000).unwrap().is_some());
+        }
     }
 }

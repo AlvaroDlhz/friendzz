@@ -1081,7 +1081,6 @@ const messages: Messages = {
   'Principal': 'Principal',
   'Dejar de compartir la pantalla': 'Parar de compartilhar a tela',
   'Se dejó de compartir la pantalla: {reason}': 'O compartilhamento de tela parou: {reason}',
-  'el vídeo no respondió': 'o vídeo não respondeu',
   'compartir pantalla todavía no funciona en este sistema': 'o compartilhamento de tela ainda não funciona neste sistema',
   'no se pudo leer la pantalla': 'não foi possível ler a tela',
   'Hecho': 'Feito',

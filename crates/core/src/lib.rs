@@ -5,6 +5,7 @@
 //! agrupados en registros ("logs"): uno por conversación directa y uno por
 //! servidor.
 
+mod account;
 pub mod api;
 #[cfg(feature = "audio")]
 mod audio;
@@ -17,6 +18,7 @@ mod files;
 mod games;
 mod links;
 mod node;
+mod phrase;
 mod proto;
 pub mod rt;
 mod store;

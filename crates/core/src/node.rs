@@ -13,17 +13,18 @@ use std::{
 
 use iroh::{
     Endpoint, EndpointAddr, PublicKey, SecretKey,
-    endpoint::{Connection, presets},
+    endpoint::{Connection, RecvStream, presets},
 };
 use tokio::sync::{Notify, broadcast, mpsc};
 use tracing::{debug, warn};
 
 use crate::{
-    codes::{FriendCode, ServerInvite},
-    crypto::{self, Key, PqSigner},
+    account::{CLAIMS_BATCH, Claim, Root, SignedClaim, Signer},
+    codes::{Card, FriendCode, MAX_VIA, ServerInvite, Who},
+    crypto::{self, Key, PqSigner, Stream},
     error::{Error, Result},
     event::{
-        ARTIFACT_BOARD, ARTIFACT_CALENDAR, ARTIFACT_CONVERTER, ARTIFACT_TASKS, ARTIFACT_WIKI, MAX_WIKI_BODY_CHARS, split_skill, valid_wiki, seal_private, valid_calendar, valid_task, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
+        ARTIFACT_BOARD, ARTIFACT_CALENDAR, ARTIFACT_CONVERTER, ARTIFACT_TASKS, ARTIFACT_WIKI, MAX_WIKI_BODY_CHARS, split_skill, valid_wiki, seal_private, valid_calendar, valid_task, AuthorId, BoardItemId, ChannelId, DeviceId, DeviceProfile, DM_CHANNEL, ProfileBody, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS, MAX_BOARD_LIVE_BYTES, MAX_CHANNELS, Payload, SignedEvent, SignedProfile, blob_hash,
         dm_log_id, epoch_id, hex, image_mime, now_ms, parse_status, pq_pin, status_name, unhex,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
@@ -37,12 +38,13 @@ use crate::{
     links,
     rt::{self, Instant},
     games::{self, ManualGame, Playing},
+    phrase::{Lang, Phrase},
     proto::{
-        ACTIVITY_VERSION, ALPN, BATCH_BYTES, Msg, PROTO_VERSION, SCREEN_VERSION, VIDEO_VERSION,
+        ACTIVITY_VERSION, ALPN, BATCH_BYTES, CLAIMS_VERSION, Msg, PROTO_VERSION, SCREEN_VERSION, VIDEO_VERSION,
         handshake, read_msg,
         write_msg,
     },
-    store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, DraftPlace, Ingest, OwnProfile, Store},
+    store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, DraftPlace, Ingest, Learned, OwnProfile, Store},
     video::{self, Camera, Feed, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
         ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, WikiArticleView, GameView, GamesView, CamerasView, ScreenView, BanView, ChannelKind, ChannelView, ContactView, DraftView, GifView, InboxView, InviteView, LinkItem, Me,
@@ -57,6 +59,13 @@ use crate::{
 const RECONNECT_EVERY: Duration = Duration::from_secs(10);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 const JOIN_WAIT: Duration = Duration::from_secs(15);
+/// Veces que se repite a un equipo, en una conexión, qué equipos tiene alguien.
+const TELL_TIMES: u8 = 3;
+/// Cuánto tiempo después de una baja se pasa a los demás el perfil nuevo de
+/// esa persona. Siempre sería demasiado en un servidor grande.
+const GONE_NEWS_MS: u64 = 10 * 60 * 1000;
+/// Perfiles en cada mensaje: con sus firmas ocupan varios kilobytes cada uno.
+const PROFILE_BATCH: usize = 32;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const ONLINE_WAIT: Duration = Duration::from_secs(5);
 /// Tiempo sin recibir nada tras el que se prueba con otro miembro.
@@ -145,9 +154,27 @@ const GAMES_RELOAD: u32 = 20;
 
 type Outbox = mpsc::UnboundedSender<Msg>;
 
-/// Una conexión abierta con otro usuario.
+/// El otro extremo de una conexión: qué equipo es y de quién. Los permisos
+/// se miran siempre con `person`; lo que es de la conexión, con `device`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Peer {
+    device: DeviceId,
+    person: Id32,
+}
+
+impl Peer {
+    /// Si no es el primer equipo de su persona, sino uno con certificado.
+    fn certified(&self) -> bool {
+        self.device != DeviceId::first_of(&self.person)
+    }
+}
+
+/// Una conexión abierta con otro equipo.
 struct Link {
     id: u64,
+    /// De quién es ese equipo. Se guarda aquí para no tener que tomar el
+    /// almacén al mirar quién está conectado.
+    person: Id32,
     out: Outbox,
     conn: Connection,
     /// Clave de los paquetes de voz que envío por ella.
@@ -195,6 +222,8 @@ struct Call {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PeerVoice {
+    /// Con cuál de sus equipos está en la llamada.
+    device: DeviceId,
     server: Id32,
     channel: ChannelId,
     muted: bool,
@@ -207,6 +236,8 @@ const VIDEO_INPUT: &str = "video_input";
 
 struct Inner {
     endpoint: Endpoint,
+    /// Las palabras que se están enseñando, aún sin confirmar.
+    phrase: Mutex<Option<Phrase>>,
     sk: SecretKey,
     /// Clave de firma post-cuántica, que acompaña a la de `sk`.
     pq: PqSigner,
@@ -215,29 +246,34 @@ struct Inner {
     relay_only: bool,
     /// Alguien con quien hablo usa una versión más nueva que esta.
     outdated: AtomicBool,
+    /// Quién soy.
     me: Id32,
+    /// Este equipo: con qué clave firma y cómo se le encuentra en la red.
+    device: DeviceId,
     network: Network,
     store: Mutex<Store>,
-    /// Conexiones abiertas con cada usuario.
-    conns: Mutex<HashMap<Id32, Vec<Arc<Link>>>>,
-    /// Usuarios a los que estoy llamando o con los que mantengo una conexión
+    /// Conexiones abiertas con cada equipo.
+    conns: Mutex<HashMap<DeviceId, Vec<Arc<Link>>>>,
+    /// Equipos a los que estoy llamando o con los que mantengo una conexión
     /// iniciada por mí.
-    dialing: Mutex<HashSet<Id32>>,
+    dialing: Mutex<HashSet<DeviceId>>,
     events: broadcast::Sender<NodeEvent>,
     next_conn: AtomicU64,
     /// Despierta al bucle de reconexión.
     kick: Notify,
-    /// Imágenes ya pedidas a cada usuario en su conexión actual.
-    asked: Mutex<HashSet<(Id32, Id32)>>,
+    /// Imágenes ya pedidas a cada equipo en su conexión actual.
+    asked: Mutex<HashSet<(DeviceId, Id32)>>,
     /// Quién me pidió cada imagen que yo aún no tenía, para enviársela
     /// cuando me llegue.
-    waiting: Mutex<HashMap<Id32, HashSet<Id32>>>,
-    /// Claves de época y perfiles ya pedidos a cada usuario en su conexión
+    waiting: Mutex<HashMap<Id32, HashSet<DeviceId>>>,
+    /// Claves de época y perfiles ya pedidos a cada equipo en su conexión
     /// actual.
-    asked_keys: Mutex<HashSet<(Id32, EpochId)>>,
-    asked_profiles: Mutex<HashSet<(Id32, Id32)>>,
+    asked_keys: Mutex<HashSet<(DeviceId, EpochId)>>,
+    asked_profiles: Mutex<HashSet<(DeviceId, Id32)>>,
+    /// Quién ha dado de baja un equipo hace poco, y cuándo lo supe.
+    recent_gone: Mutex<HashMap<Id32, u64>>,
     /// Quién me pidió una clave de época que yo aún no tenía.
-    key_waiting: Mutex<HashMap<(Id32, EpochId), HashSet<Id32>>>,
+    key_waiting: Mutex<HashMap<(Id32, EpochId), HashSet<DeviceId>>>,
     audio: Arc<dyn AudioHost>,
     voice: Mutex<Voice>,
     /// Mi cámara, si está encendida, y por qué se apagó si falló.
@@ -250,8 +286,13 @@ struct Inner {
     video_tx: broadcast::Sender<Arc<VideoFrame>>,
     /// Orden de las imágenes que llegan de cada persona.
     video_in: Mutex<HashMap<(Id32, bool), Reorder>>,
-    /// Versión del protocolo que habla cada usuario conectado.
-    versions: Mutex<HashMap<Id32, u32>>,
+    /// Versión del protocolo que habla cada equipo conectado.
+    versions: Mutex<HashMap<DeviceId, u32>>,
+    /// De quién le he contado ya las declaraciones a cada equipo, al pedirlas.
+    told: Mutex<HashMap<(DeviceId, Id32), u8>>,
+    /// Eventos de equipos dados de baja, aún sin comprobar: quién me los da,
+    /// de qué registro y equipo son, y desde qué número van.
+    held: Mutex<HashMap<(DeviceId, Id32, AuthorId), (u64, Vec<Id32>)>>,
     /// Si este nodo mira a qué se juega en el equipo.
     games: bool,
     /// Despierta a quien mira los programas abiertos.
@@ -262,8 +303,8 @@ struct Inner {
     playing: Mutex<Option<Playing>>,
     /// Lo último que conté a los demás sobre a qué juego.
     shared: Mutex<Option<Playing>>,
-    /// A qué juega cada usuario conectado.
-    activity: Mutex<HashMap<Id32, Playing>>,
+    /// A qué se juega en cada equipo conectado, y de quién es.
+    activity: Mutex<HashMap<DeviceId, (Id32, Playing)>>,
     /// Para lanzar tareas de red desde hilos que no son de la red.
     runtime: rt::Handle,
     files: FileStore,
@@ -283,9 +324,9 @@ struct Download {
     done: u64,
     part: crate::disk::DiskFile,
     /// A quién se lo estoy pidiendo.
-    peer: Option<Id32>,
-    /// Quién ya dijo que no lo tiene.
-    tried: HashSet<Id32>,
+    peer: Option<DeviceId>,
+    /// Qué equipos ya dijeron que no lo tienen.
+    tried: HashSet<DeviceId>,
     last: Instant,
 }
 
@@ -319,21 +360,33 @@ impl Node {
             || (config.network == Network::Public && store.flag(RELAY_ONLY)?);
         let sk = store.secret_key()?;
         let pq = PqSigner::from_seed(&store.pq_seed()?);
-        let me = *sk.public().as_bytes();
-        store.resign_own(&me, &pq)?;
+        let device = DeviceId(*sk.public().as_bytes());
+        let me = store.own_person(&device)?;
+        // El perfil lo firma la clave que da nombre a la persona.
+        if me == device.0 {
+            store.resign_own(&device, &pq)?;
+        }
+        // Se cerró entre confirmar las palabras y borrarlas.
+        if store.root_pin(&me)?.is_some() {
+            if let Some((_, lang)) = store.pending_phrase()? {
+                store.forget_phrase(&lang)?;
+            }
+        }
         // Tras actualizar, lo que la versión anterior no entendía se aplica.
         store.retry_unknown(&me, now_ms())?;
         // El chat de notas privadas existe siempre.
         store.ensure_dm(&me, &me, now_ms())?;
         let outdated = store.has_unknown()?;
         let hidden = store.hidden_marks()?;
-        store.gc_blobs()?;
+        // El reloj puede haber cambiado desde la última vez.
+        store.show_due_profiles(now_ms())?;
+        store.gc_blobs(&me)?;
         let files = FileStore::open(config.data_dir.join("files"))?;
         files.gc(&store.file_ids()?)?;
         store.set_files(files.clone());
         // Un perfil anterior a las firmas post-cuánticas se vuelve a firmar.
-        let stale_profile =
-            valid_name(&store.own_profile(&me)?.name) && store.pq_key(&me)?.is_none();
+        let stale_profile = me == device.0
+            && valid_name(&store.own_profile(&me)?.name) && store.pq_key(&me)?.is_none();
 
         let builder = match config.network {
             // En el navegador no hay transportes IP: ya va todo por el relay.
@@ -352,7 +405,9 @@ impl Node {
         let (events, _) = broadcast::channel(1024);
         let inner = Arc::new(Inner {
             me,
+            device,
             endpoint,
+            phrase: Mutex::new(None),
             sk,
             pq,
             network: config.network,
@@ -369,6 +424,7 @@ impl Node {
             waiting: Mutex::new(HashMap::new()),
             asked_keys: Mutex::new(HashSet::new()),
             asked_profiles: Mutex::new(HashSet::new()),
+            recent_gone: Mutex::new(HashMap::new()),
             key_waiting: Mutex::new(HashMap::new()),
             audio: config.audio.unwrap_or_else(default_audio),
             voice: Mutex::new(Voice::default()),
@@ -379,6 +435,8 @@ impl Node {
             video_tx: broadcast::channel(256).0,
             video_in: Mutex::new(HashMap::new()),
             versions: Mutex::new(HashMap::new()),
+            held: Mutex::new(HashMap::new()),
+            told: Mutex::new(HashMap::new()),
             games: config.games,
             games_kick: Notify::new(),
             games_known: AtomicU64::new(0),
@@ -395,6 +453,7 @@ impl Node {
         if stale_profile {
             inner.update_profile(|_, _| Ok(()))?;
         }
+        inner.settle_profile()?;
         // Quien viene de una versión sin @ se queda con el de su nombre.
         inner.claim_handle()?;
 
@@ -509,7 +568,7 @@ impl Node {
             store.set_setting(AUTO_IMAGES, Some(mode))?;
             let mut all = Vec::new();
             for log in store.live_logs()? {
-                let hosted = store.host_of(&log)? == Some(me);
+                let hosted = store.host_of(&log)? == Some(self.inner.device);
                 all.extend(store.wanted_files(&log, hosted, &me, now_ms())?);
             }
             all
@@ -690,7 +749,12 @@ impl Node {
     pub fn playing_now(&self) -> Result<Vec<PlayerView>> {
         let playing: Vec<(Id32, Playing)> = {
             let activity = self.inner.activity.lock().unwrap();
-            activity.iter().map(|(id, p)| (*id, p.clone())).collect()
+            // Una vez cada persona, aunque juegue en dos equipos.
+            let people: HashSet<Id32> = activity.values().map(|(who, _)| *who).collect();
+            people
+                .into_iter()
+                .filter_map(|who| Some((who, playing_of(&activity, &who)?.clone())))
+                .collect()
         };
         let store = self.inner.store();
         let mut out = Vec::new();
@@ -775,6 +839,97 @@ impl Node {
         }))
     }
 
+    // ── Las 12 palabras de la cuenta ────────────────────────────────────
+    //
+    // Nada de esto está aún en `api`: la pantalla no las enseña hasta que
+    // sirvan para añadir un dispositivo.
+
+    /// En qué punto están: `none`, `pending` (por apuntar) o `done`.
+    pub fn phrase_state(&self) -> Result<&'static str> {
+        let store = self.inner.store();
+        Ok(if store.root_pin(&self.inner.me)?.is_some() {
+            "done"
+        } else if store.pending_phrase()?.is_some() {
+            "pending"
+        } else {
+            "none"
+        })
+    }
+
+    /// Idioma de las palabras de la cuenta.
+    pub fn phrase_lang(&self) -> Result<Option<String>> {
+        self.inner.store().phrase_lang()
+    }
+
+    /// Las palabras, para enseñarlas, en el idioma de la interfaz. Con
+    /// `keep` (cuentas que ya existían) se guardan hasta que las confirme, y
+    /// son las mismas cada vez que se piden; sin él, solo están en memoria.
+    pub fn phrase_show(&self, ui_lang: &str, keep: bool) -> Result<Vec<String>> {
+        let lang = Lang::for_ui(ui_lang);
+        let mut store = self.inner.store();
+        if store.root_pin(&self.inner.me)?.is_some() {
+            return Err(Error::Forbidden);
+        }
+        let mut draft = self.inner.phrase.lock().unwrap();
+        let saved = store
+            .pending_phrase()?
+            .filter(|(_, saved)| saved == lang.code())
+            .map(|(entropy, _)| Phrase::from_entropy(lang, &entropy));
+        let phrase = match saved.or_else(|| draft.take().filter(|p| p.lang() == lang)) {
+            Some(phrase) => phrase,
+            None => Phrase::generate(lang),
+        };
+        if keep {
+            store.set_pending_phrase(&phrase.entropy(), lang.code())?;
+        }
+        let words = phrase.words();
+        *draft = Some(phrase);
+        Ok(words)
+    }
+
+    /// Comprueba que las tiene apuntadas con unas cuantas, por su posición
+    /// desde 0. Si aciertan, la cuenta pasa a tener clave principal y las
+    /// palabras se borran: no se pueden volver a enseñar.
+    pub fn phrase_confirm(&self, words: &[(usize, String)]) -> Result<bool> {
+        // Las últimas que se enseñaron; si se recargó la página, las guardadas.
+        let shown = self.inner.phrase.lock().unwrap().take();
+        let phrase = match shown {
+            Some(phrase) => phrase,
+            None => match self.inner.store().pending_phrase()? {
+                Some((entropy, lang)) => Phrase::from_entropy(Lang::for_ui(&lang), &entropy),
+                None => return Ok(false),
+            },
+        };
+        if !phrase.confirms(words) {
+            *self.inner.phrase.lock().unwrap() = Some(phrase);
+            return Ok(false);
+        }
+        if let Err(e) = self.inner.adopt_root(&phrase.root()) {
+            *self.inner.phrase.lock().unwrap() = Some(phrase);
+            return Err(e);
+        }
+        self.inner.store().forget_phrase(phrase.lang().code())?;
+        Ok(true)
+    }
+
+    /// Si estas son las palabras de mi cuenta. No hace falta decir el idioma:
+    /// de los que valgan, solo uno da mi clave.
+    pub fn phrase_check(&self, text: &str) -> Result<bool> {
+        let Some(pin) = self.inner.store().root_pin(&self.inner.me)? else {
+            return Ok(false);
+        };
+        Ok(Lang::ALL
+            .into_iter()
+            .filter_map(|lang| Phrase::read(text, Some(lang)).ok())
+            .any(|phrase| phrase.root().pin() == pin))
+    }
+
+    /// Huella de la principal que conozco de alguien. Para pruebas.
+    #[doc(hidden)]
+    pub fn root_of(&self, person: &str) -> Result<Option<String>> {
+        Ok(self.inner.store().root_pin(&parse_id(person)?)?.map(|pin| hex(&pin)))
+    }
+
     /// Imagen guardada (foto de perfil o icono) y su tipo MIME.
     pub fn blob(&self, hash: &str) -> Result<Option<(&'static str, Vec<u8>)>> {
         let data = self.inner.store().blob(&parse_id(hash)?)?;
@@ -783,32 +938,28 @@ impl Node {
 
     /// Código que otra persona pega para añadirme como contacto.
     pub async fn friend_code(&self) -> String {
-        FriendCode {
-            addr: self.inner.dialable_addr().await,
-            pq: pq_pin(self.inner.pq.public()),
-        }
-        .encode()
+        FriendCode(self.inner.my_code().await).encode()
     }
 
     // ── Contactos y mensajes directos ───────────────────────────────────
 
     /// Añade un contacto a partir de su código y devuelve su identificador.
     pub fn add_contact(&self, code: &str) -> Result<String> {
-        let code = FriendCode::decode(code)?;
-        let peer = *code.addr.id.as_bytes();
+        let FriendCode(who) = FriendCode::decode(code)?;
+        let peer = who.person;
         if peer == self.inner.me {
             return Err(Error::Invalid("ese es tu propio código"));
         }
         {
             let mut store = self.inner.store();
-            if !store.set_pq_pin(&peer, &code.pq)? {
+            if !self.inner.learn_code(&mut store, &who)? {
                 return Err(Error::Invalid(
                     "ese código no coincide con la clave que ya conocías de esa persona",
                 ));
             }
-            store.set_addr(&peer, &encode_addr(&code.addr), true)?;
             store.ensure_dm(&self.inner.me, &peer, now_ms())?;
         }
+        self.inner.ask_themselves(&peer);
         self.inner.emit(NodeEvent::Changed);
         self.inner.kick.notify_one();
         Ok(hex(&peer))
@@ -819,7 +970,7 @@ impl Node {
         let mut list = inner.store().contacts(&inner.me, |id| inner.is_online(id))?;
         let activity = inner.activity.lock().unwrap();
         for contact in list.iter_mut().filter(|c| c.online) {
-            contact.activity = activity.get(&contact.raw).map(activity_view);
+            contact.activity = playing_of(&activity, &contact.raw).map(activity_view);
         }
         Ok(list)
     }
@@ -1165,7 +1316,10 @@ impl Node {
     }
 
     fn set_role(&self, log: Id32, member: Id32, admin: bool) -> Result<()> {
-        let seq = self.inner.store().author_seq(&log, &member)?;
+        let seq = self
+            .inner
+            .store()
+            .author_seq(&log, &AuthorId::first_of(&member))?;
         self.inner
             .publish(log, Payload::MemberRole { member, admin, seq })
     }
@@ -1182,7 +1336,8 @@ impl Node {
         let mut servers = self.inner.store().servers(&self.inner.me, now_ms())?;
         for server in &mut servers {
             if let Some(host) = &mut server.host {
-                host.online = host.mine || self.inner.is_online(&host.raw);
+                host.mine = host.raw == self.inner.device;
+                host.online = host.mine || self.inner.device_online(&host.raw);
             }
         }
         Ok(servers)
@@ -1210,7 +1365,7 @@ impl Node {
     }
 
     pub fn hidden_servers(&self) -> Result<Vec<crate::views::HiddenServerView>> {
-        self.inner.store().hidden_servers(&self.inner.me)
+        self.inner.store().hidden_servers(&self.inner.me, &self.inner.device)
     }
 
     /// Pone o quita un servidor mío de alojarse en este equipo. Alojándolo,
@@ -1226,14 +1381,14 @@ impl Node {
                 return Err(Error::Forbidden);
             }
             let host = store.host_of(&log)?;
-            if (on && host == Some(me)) || (!on && host.is_none()) {
+            if (on && host == Some(self.inner.device)) || (!on && host.is_none()) {
                 return Ok(());
             }
         }
         self.inner.publish(
             log,
             Payload::ServerHost {
-                host: on.then_some(me),
+                host: on.then_some(self.inner.device),
             },
         )?;
         if on {
@@ -1328,7 +1483,7 @@ impl Node {
         let mine = inner.shared.lock().unwrap().clone();
         let activity = inner.activity.lock().unwrap();
         for member in list.iter_mut().filter(|m| m.online) {
-            let playing = if member.is_me { mine.as_ref() } else { activity.get(&member.raw) };
+            let playing = if member.is_me { mine.as_ref() } else { playing_of(&activity, &member.raw) };
             member.activity = playing.map(activity_view);
         }
         Ok(list)
@@ -1374,31 +1529,21 @@ impl Node {
     async fn invite_code(&self, server: Id32, token: [u8; 16]) -> String {
         // Si el servidor se aloja en otro equipo, se entra por él: suele
         // estar encendido cuando yo no.
-        let host = (|| {
+        let host = {
             let store = self.inner.store();
-            let host = store.host_of(&server).ok()??;
-            if host == self.inner.me {
-                return None;
-            }
-            let addr = postcard::from_bytes::<EndpointAddr>(&store.addr(&host).ok()??).ok()?;
-            Some((addr, pq_pin(&store.pq_key(&host).ok()??)))
-        })();
-        if let Some((inviter, inviter_pq)) = host {
-            return ServerInvite {
-                server,
-                token,
-                inviter,
-                inviter_pq,
-            }
-            .encode();
-        }
-        ServerInvite {
-            server,
-            token,
-            inviter: self.inner.dialable_addr().await,
-            inviter_pq: pq_pin(self.inner.pq.public()),
-        }
-        .encode()
+            let owner = store.log_info(&server).ok().flatten().and_then(|i| i.owner);
+            let host = store.host_of(&server).ok().flatten();
+            owner.zip(host.filter(|host| *host != self.inner.device))
+        };
+        let mine = self.inner.dialable_addr().await;
+        let who = host
+            .and_then(|(owner, host)| self.inner.who(&owner, host, &mine))
+            .filter(|_| host.is_some_and(|(_, h)| matches!(self.inner.store().addr(&h), Ok(Some(_)))));
+        let who = match who {
+            Some(who) => who,
+            None => self.inner.my_code().await,
+        };
+        ServerInvite { server, token, who }.encode()
     }
 
     /// Mis invitaciones a un servidor que siguen valiendo.
@@ -1414,6 +1559,7 @@ impl Node {
                 expires: row.expires,
                 max_uses: row.max_uses,
                 uses: row.uses,
+                voided: row.voided,
             });
         }
         Ok(out)
@@ -1432,7 +1578,9 @@ impl Node {
     /// Entra en un servidor con un código de invitación.
     pub async fn join_server(&self, code: &str) -> Result<String> {
         let invite = ServerInvite::decode(code)?;
-        let inviter = *invite.inviter.id.as_bytes();
+        // Se le pide a una persona, en el equipo suyo que conteste.
+        let inviter = invite.who.person;
+        let first = invite.who.first.is_some();
         let server = hex(&invite.server);
         if inviter == self.inner.me {
             return Err(Error::Invalid("esa invitación la creaste tú"));
@@ -1456,22 +1604,24 @@ impl Node {
             if !back && store.log_info(&invite.server)?.is_some() {
                 return Ok(server);
             }
-            if !store.set_pq_pin(&inviter, &invite.inviter_pq)? {
+            if !self.inner.learn_code(&mut store, &invite.who)? {
                 return Err(Error::Invalid(
                     "esa invitación no coincide con la clave que ya conocías de quien invita",
                 ));
             }
-            store.set_addr(&inviter, &encode_addr(&invite.inviter), true)?;
-            store.add_pending_join(&invite.server, &invite.token, &inviter)?;
+            let devices: Vec<DeviceId> =
+                invite.who.addrs().map(|a| DeviceId(*a.id.as_bytes())).collect();
+            store.add_pending_join(&invite.server, &invite.token, &inviter, first, &devices)?;
         }
         // Si ya hay conexión, se pide ahora; si no, se pedirá al conectar.
-        self.inner.send_to(
-            &inviter,
-            Msg::Join {
-                server: invite.server,
-                token: invite.token,
-            },
-        );
+        for (peer, out) in self.inner.links_of(&inviter) {
+            if first || peer.certified() {
+                let _ = out.send(Msg::Join {
+                    server: invite.server,
+                    token: invite.token,
+                });
+            }
+        }
         self.inner.kick.notify_one();
 
         let wait = async {
@@ -2450,7 +2600,7 @@ impl Node {
             .map(|(id, p)| participant(id, p))
             .collect();
         if let Some(call) = &voice.current {
-            participants.push(participant(&self.inner.me, &call.state()));
+            participants.push(participant(&self.inner.me, &call.state(self.inner.device)));
         }
         participants.sort_by(|a, b| a.id.cmp(&b.id));
         VoiceView {
@@ -3378,12 +3528,44 @@ impl Inner {
         let _ = self.events.send(event);
     }
 
-    fn is_online(&self, peer: &Id32) -> bool {
-        self.conns.lock().unwrap().contains_key(peer)
+    /// Si esa persona tiene algún equipo conectado.
+    fn is_online(&self, person: &Id32) -> bool {
+        self.conns
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .any(|link| link.person == *person)
     }
 
-    fn send_to(&self, peer: &Id32, msg: Msg) -> bool {
-        match self.conns.lock().unwrap().get(peer).and_then(|c| c.first()) {
+    fn device_online(&self, device: &DeviceId) -> bool {
+        self.conns.lock().unwrap().contains_key(device)
+    }
+
+    /// Los equipos conectados de una persona.
+    fn online_devices(&self, person: &Id32) -> Vec<DeviceId> {
+        self.conns
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, links)| links.iter().any(|link| link.person == *person))
+            .map(|(device, _)| *device)
+            .collect()
+    }
+
+    /// Envía algo a todos los equipos conectados de una persona.
+    fn send_to(&self, person: &Id32, msg: Msg) -> bool {
+        let mut sent = false;
+        for device in self.online_devices(person) {
+            sent |= self.send_device(&device, msg.clone());
+        }
+        sent
+    }
+
+    /// Envía algo a un equipo concreto: lo que responde a algo suyo o forma
+    /// parte de su conexión.
+    fn send_device(&self, device: &DeviceId, msg: Msg) -> bool {
+        match self.conns.lock().unwrap().get(device).and_then(|c| c.first()) {
             Some(link) => link.out.send(msg).is_ok(),
             None => false,
         }
@@ -3419,7 +3601,7 @@ impl Inner {
             *shared = now.clone();
         }
         let msg = activity_msg(now.as_ref());
-        let peers: Vec<Id32> = self
+        let peers: Vec<DeviceId> = self
             .versions
             .lock()
             .unwrap()
@@ -3428,7 +3610,7 @@ impl Inner {
             .map(|(peer, _)| *peer)
             .collect();
         for peer in peers {
-            self.send_to(&peer, msg.clone());
+            self.send_device(&peer, msg.clone());
         }
         self.emit(NodeEvent::Changed);
         Ok(())
@@ -3457,38 +3639,137 @@ impl Inner {
         &self,
         change: impl FnOnce(&mut Store, &mut OwnProfile) -> Result<()>,
     ) -> Result<()> {
-        let profile = {
+        {
             let mut store = self.store();
             let mut own = store.own_profile(&self.me)?;
             change(&mut store, &mut own)?;
             if !valid_name(&own.name) {
                 return Err(Error::Invalid("elige antes un nombre"));
             }
-            let profile = SignedProfile::create(
-                &self.sk,
-                &self.pq,
-                own.name,
-                own.avatar,
-                own.status,
-                own.status_text,
-                now_ms(),
-            );
-            store.upsert_profile(&profile)?;
-            store.gc_blobs()?;
-            profile
+            self.sign_profile(&mut store, own)?;
+            store.gc_blobs(&self.me)?;
+        }
+        self.tell_profile()
+    }
+
+    /// Firma un cambio de mi perfil con la clave de este equipo y lo guarda.
+    fn sign_profile(&self, store: &mut Store, own: OwnProfile) -> Result<()> {
+        let now = now_ms();
+        if !store.many_devices(&self.me)? {
+            // Solo queda fuera si este equipo ya no es de la cuenta.
+            return if self.me == self.device.0 {
+                store.upsert_profile(&self.first_profile(own, now))?;
+                Ok(())
+            } else {
+                Err(Error::Forbidden)
+            };
+        }
+        store.show_due_profiles(now)?;
+        let ts = store.next_profile_ts(&self.me, &self.device, now)?;
+        let saved = store.upsert_device_profile(&self.device_profile(own, ts), now)?;
+        if saved.is_none() {
+            return Err(Error::Forbidden);
+        }
+        self.mirror_profile(store)?;
+        Ok(())
+    }
+
+    fn first_profile(&self, own: OwnProfile, ts: u64) -> SignedProfile {
+        let OwnProfile { name, avatar, status, status_text } = own;
+        SignedProfile::create(&self.sk, &self.pq, name, avatar, status, status_text, ts)
+    }
+
+    fn device_profile(&self, own: OwnProfile, ts: u64) -> DeviceProfile {
+        let OwnProfile { name, avatar, status, status_text } = own;
+        let body = ProfileBody {
+            person: self.me,
+            device: self.device,
+            pin: pq_pin(self.pq.public()),
+            ts,
+            name,
+            avatar,
+            status,
+            status_text,
+        };
+        DeviceProfile::create(&self.sk, &self.pq, &body)
+    }
+
+    /// Pone al día lo que firma mi primer equipo cuando la cuenta tiene otros:
+    /// su primer `DeviceProfile`, con lo que ya tenía, y el `SignedProfile` de
+    /// las versiones publicadas. Devuelve si firmó algo.
+    fn mirror_profile(&self, store: &mut Store) -> Result<bool> {
+        if self.me != self.device.0 {
+            return Ok(false);
+        }
+        let now = now_ms();
+        let mut signed = false;
+        if let Some((own, ts)) = store.unsigned_first(&self.me)? {
+            let p = self.device_profile(own, ts.min(now));
+            signed |= store.upsert_device_profile(&p, now)?.is_some();
+        }
+        if let Some((own, ts)) = store.mirror(&self.me, now)? {
+            signed |= store.upsert_profile(&self.first_profile(own, ts))?.0;
+        }
+        Ok(signed)
+    }
+
+    /// Han cambiado mis equipos, o mi perfil desde otro de ellos.
+    fn settle_profile(&self) -> Result<()> {
+        let signed = self.mirror_profile(&mut self.store())?;
+        if signed {
+            self.tell_profile()?;
+        }
+        Ok(())
+    }
+
+    /// Envía mi perfil a todos los conectados, cada firma a quien la entienda.
+    fn tell_profile(&self) -> Result<()> {
+        let (name, first, devices) = {
+            let store = self.store();
+            let mut first = store.profiles_for(&self.me, &self.me)?;
+            first.retain(|p| p.id == self.me);
+            let mut devices = store.device_profiles_for(&self.me, &self.me)?;
+            devices.retain(|(person, _)| *person == self.me);
+            let devices: Vec<DeviceProfile> = devices.into_iter().map(|(_, p)| p).collect();
+            (store.own_profile(&self.me)?.name, first, devices)
         };
         self.emit(NodeEvent::Profile {
             peer: hex(&self.me),
-            name: profile.name.clone(),
+            name,
         });
-        self.send_all(Msg::Profiles(vec![profile]));
+        if !devices.is_empty() {
+            let peers: Vec<DeviceId> = self.conns.lock().unwrap().keys().copied().collect();
+            for peer in peers.iter().filter(|d| self.knows_claims(d)) {
+                for batch in devices.chunks(PROFILE_BATCH) {
+                    self.send_device(peer, Msg::DeviceProfiles(batch.to_vec()));
+                }
+            }
+        }
+        if !first.is_empty() {
+            self.send_all(Msg::Profiles(first));
+        }
         Ok(())
+    }
+
+    /// Tras dar de baja un equipo desde este: firma otra vez el perfil con el
+    /// que me quedo, para que nadie siga viendo el que firmó aquel. Antes hay
+    /// que enseñarlo y, si es dudoso (`kept_profile`), preguntar.
+    #[cfg_attr(not(test), expect(dead_code, reason = "lo usará «quitar un equipo»"))]
+    fn renew_profile(&self) -> Result<()> {
+        let kept = self.store().kept_profile(&self.me)?;
+        let Some((kept, _)) = kept else {
+            return Ok(());
+        };
+        self.update_profile(|_, own| {
+            *own = kept;
+            Ok(())
+        })
     }
 
     /// Pide a `peer` las imágenes en uso que aún no tengo y que no le haya
     /// pedido ya en esta conexión.
-    fn request_blobs(&self, peer: &Id32) -> Result<()> {
-        let missing = self.store().missing_blobs()?;
+    fn request_blobs(&self, peer: &DeviceId) -> Result<()> {
+        let missing = self.store().missing_blobs(&self.me)?;
         let mut asked = self.asked.lock().unwrap();
         let new: Vec<Id32> = missing
             .into_iter()
@@ -3497,7 +3778,7 @@ impl Inner {
             .collect();
         drop(asked);
         if !new.is_empty() {
-            self.send_to(peer, Msg::BlobRequest(new));
+            self.send_device(peer, Msg::BlobRequest(new));
         }
         Ok(())
     }
@@ -3531,7 +3812,7 @@ impl Inner {
         let voice = self.voice.lock().unwrap();
         match voice.current.as_ref().filter(|c| c.server == server) {
             Some(call) => {
-                let state = call.state();
+                let state = call.state(self.device);
                 Msg::VoiceState {
                     server,
                     channel: Some(state.channel),
@@ -3550,7 +3831,7 @@ impl Inner {
 
     /// Si estoy en un canal de un servidor que comparto con `peer`, se lo
     /// digo: acaba de conectarse o de entrar en el servidor.
-    fn voice_hello(&self, peer: &Id32) -> Result<()> {
+    fn voice_hello(&self, peer: &Peer) -> Result<()> {
         let Some(server) = self
             .voice
             .lock()
@@ -3561,15 +3842,15 @@ impl Inner {
         else {
             return Ok(());
         };
-        if self.store().shared_logs(peer)?.contains(&server) {
-            self.send_to(peer, self.voice_msg(server));
+        if self.store().shared_logs(&peer.person)?.contains(&server) {
+            self.send_device(&peer.device, self.voice_msg(server));
         }
         Ok(())
     }
 
     fn voice_state(
         &self,
-        peer: &Id32,
+        peer: &Peer,
         server: Id32,
         channel: Option<ChannelId>,
         muted: bool,
@@ -3578,9 +3859,10 @@ impl Inner {
         let state = match channel {
             Some(channel) => {
                 let store = self.store();
-                (store.shared_logs(peer)?.contains(&server)
+                (store.shared_logs(&peer.person)?.contains(&server)
                     && store.is_voice_channel(&server, &channel)?)
                 .then_some(PeerVoice {
+                    device: peer.device,
                     server,
                     channel,
                     muted,
@@ -3591,16 +3873,20 @@ impl Inner {
         };
         let mut voice = self.voice.lock().unwrap();
         let changed = match state {
-            Some(state) => voice.peers.insert(*peer, state) != Some(state),
-            // Solo cuenta si sale del servidor donde lo teníamos.
+            Some(state) => voice.peers.insert(peer.person, state) != Some(state),
+            // Solo cuenta si sale del servidor donde lo teníamos, y lo dice
+            // el equipo con el que estaba.
             None => {
-                let here = voice.peers.get(peer).is_some_and(|p| p.server == server);
-                here && voice.peers.remove(peer).is_some()
+                let here = voice
+                    .peers
+                    .get(&peer.person)
+                    .is_some_and(|p| p.server == server && p.device == peer.device);
+                here && voice.peers.remove(&peer.person).is_some()
             }
         };
         if changed {
             if state.is_none() {
-                voice.speaking.remove(peer);
+                voice.speaking.remove(&peer.person);
             }
             let together = voice.current.as_ref().is_some_and(|call| {
                 state.is_some_and(|p| p.server == call.server && p.channel == call.channel)
@@ -3609,7 +3895,7 @@ impl Inner {
             drop(voice);
             if together {
                 // Acaba de llegar: su vídeo empieza por una imagen completa.
-                if let Some(links) = self.conns.lock().unwrap().get(peer) {
+                if let Some(links) = self.conns.lock().unwrap().get(&peer.device) {
                     for link in links {
                         for skip in &link.video_skip {
                             skip.store(true, Ordering::Relaxed);
@@ -3617,7 +3903,7 @@ impl Inner {
                     }
                 }
             } else {
-                self.video_gone(peer);
+                self.video_gone(&peer.person);
             }
             self.emit(NodeEvent::Voice);
             // Quien acaba de entrar no siempre sabe quién estaba ya (pudo
@@ -3631,7 +3917,7 @@ impl Inner {
         Ok(())
     }
 
-    /// `peer` se desconectó: ya no está en ningún canal.
+    /// Esa persona ya no está en ningún canal.
     fn voice_gone(&self, peer: &Id32) {
         let mut voice = self.voice.lock().unwrap();
         if voice.peers.remove(peer).is_some() {
@@ -3690,7 +3976,7 @@ impl Inner {
         }
         let needed = if screen { SCREEN_VERSION } else { VIDEO_VERSION };
 
-        let targets: Vec<Id32> = {
+        let targets: Vec<DeviceId> = {
             let voice = self.voice.lock().unwrap();
             let Some(call) = &voice.current else {
                 return;
@@ -3698,13 +3984,13 @@ impl Inner {
             let versions = self.versions.lock().unwrap();
             voice
                 .peers
-                .iter()
-                .filter(|(id, p)| {
+                .values()
+                .filter(|p| {
                     p.server == call.server
                         && p.channel == call.channel
-                        && versions.get(*id).is_some_and(|v| *v >= needed)
+                        && versions.get(&p.device).is_some_and(|v| *v >= needed)
                 })
-                .map(|(id, _)| *id)
+                .map(|p| p.device)
                 .collect()
         };
         let mut want_key = false;
@@ -3749,13 +4035,13 @@ impl Inner {
     }
 
     /// Una imagen de vídeo ya descifrada que llegó de `peer`.
-    fn video_packet(&self, peer: &Id32, plain: &[u8]) {
+    fn video_packet(&self, peer: &Peer, plain: &[u8]) {
         let (screen, wire) = match plain.split_first() {
             Some((&STREAM_VIDEO, wire)) => (false, wire),
             Some((&STREAM_SCREEN, wire)) => (true, wire),
             _ => return,
         };
-        let Some(frame) = VideoFrame::from_wire(*peer, screen, wire) else {
+        let Some(frame) = VideoFrame::from_wire(peer.person, screen, wire) else {
             return;
         };
         {
@@ -3763,8 +4049,12 @@ impl Inner {
             let together = voice.current.as_ref().is_some_and(|call| {
                 voice
                     .peers
-                    .get(peer)
-                    .is_some_and(|p| p.server == call.server && p.channel == call.channel)
+                    .get(&peer.person)
+                    .is_some_and(|p| {
+                        p.device == peer.device
+                            && p.server == call.server
+                            && p.channel == call.channel
+                    })
             });
             if !together {
                 return;
@@ -3774,7 +4064,7 @@ impl Inner {
             .video_in
             .lock()
             .unwrap()
-            .entry((*peer, screen))
+            .entry((peer.person, screen))
             .or_default()
             .push(frame);
         for frame in ready {
@@ -3810,16 +4100,16 @@ impl Inner {
 
     /// Envía un paquete de mi voz a cada persona del canal.
     fn voice_send(&self, seq: u32, data: &[u8]) {
-        let targets: Vec<Id32> = {
+        let targets: Vec<DeviceId> = {
             let voice = self.voice.lock().unwrap();
             let Some(call) = &voice.current else {
                 return;
             };
             voice
                 .peers
-                .iter()
-                .filter(|(_, p)| p.server == call.server && p.channel == call.channel)
-                .map(|(id, _)| *id)
+                .values()
+                .filter(|p| p.server == call.server && p.channel == call.channel)
+                .map(|p| p.device)
                 .collect()
         };
         if targets.is_empty() {
@@ -3839,7 +4129,7 @@ impl Inner {
     }
 
     /// Un paquete de voz ya descifrado que llegó de `peer`.
-    fn voice_packet(&self, peer: &Id32, plain: &[u8]) {
+    fn voice_packet(&self, peer: &Peer, plain: &[u8]) {
         let Some((seq, data)) = plain.split_first_chunk::<4>() else {
             return;
         };
@@ -3847,11 +4137,15 @@ impl Inner {
         if let Some(call) = &voice.current
             && voice
                 .peers
-                .get(peer)
-                .is_some_and(|p| p.server == call.server && p.channel == call.channel)
+                .get(&peer.person)
+                .is_some_and(|p| {
+                    p.device == peer.device
+                        && p.server == call.server
+                        && p.channel == call.channel
+                })
         {
             call.engine
-                .packet(*peer, u32::from_le_bytes(*seq), data.to_vec());
+                .packet(peer.person, u32::from_le_bytes(*seq), data.to_vec());
         }
     }
 
@@ -4002,7 +4296,7 @@ impl Inner {
     }
 
     /// Empieza a descargar un adjunto, si no está ya o en ello.
-    fn start_download(&self, id: &Id32, prefer: Option<Id32>) -> Result<()> {
+    fn start_download(&self, id: &Id32, prefer: Option<DeviceId>) -> Result<()> {
         let (log, file) = self.store().file_for(id, None)?.ok_or(Error::NotFound)?;
         let size = file.cipher_size();
         if self.files.has(id) {
@@ -4062,16 +4356,19 @@ impl Inner {
             }
             return Ok(());
         }
-        let usable = |d: &Download, p: &Id32| !d.tried.contains(p) && self.is_online(p);
+        let usable = |d: &Download, p: &DeviceId| !d.tried.contains(p) && self.device_online(p);
         if !d.peer.is_some_and(|p| usable(d, &p)) {
-            d.peer = members.into_iter().find(|p| usable(d, p));
+            d.peer = members
+                .iter()
+                .flat_map(|person| self.online_devices(person))
+                .find(|p| usable(d, p));
         }
         match d.peer {
             Some(peer) => {
                 d.last = Instant::now();
                 let offset = d.done;
                 drop(downloads);
-                self.send_to(&peer, Msg::FileRequest { id: *id, offset });
+                self.send_device(&peer, Msg::FileRequest { id: *id, offset });
             }
             None => {
                 let (done, size) = (d.done, d.size);
@@ -4084,7 +4381,7 @@ impl Inner {
     }
 
     /// Quien servía la descarga no puede seguir: se prueba con otro.
-    fn file_unavailable(&self, id: &Id32, peer: &Id32) -> Result<()> {
+    fn file_unavailable(&self, id: &Id32, peer: &DeviceId) -> Result<()> {
         {
             let mut downloads = self.downloads.lock().unwrap();
             match downloads.get_mut(id) {
@@ -4098,7 +4395,7 @@ impl Inner {
         self.request_file(id)
     }
 
-    fn file_chunk(&self, peer: &Id32, id: Id32, offset: u64, data: Vec<u8>) -> Result<()> {
+    fn file_chunk(&self, peer: &DeviceId, id: Id32, offset: u64, data: Vec<u8>) -> Result<()> {
         use std::io::Write;
         let progress = {
             let mut downloads = self.downloads.lock().unwrap();
@@ -4132,8 +4429,8 @@ impl Inner {
     }
 
     /// Reintenta las descargas que `peer` servía o que llevan mucho paradas.
-    fn check_downloads(&self, gone: Option<&Id32>) {
-        let stuck: Vec<(Id32, Id32)> = self
+    fn check_downloads(&self, gone: Option<&DeviceId>) {
+        let stuck: Vec<(Id32, DeviceId)> = self
             .downloads
             .lock()
             .unwrap()
@@ -4156,18 +4453,18 @@ impl Inner {
 
     /// Descarga las imágenes recientes que faltan de los registros que
     /// comparto con `peer`, que acaba de conectarse.
-    fn fetch_wanted(&self, peer: &Id32) -> Result<()> {
+    fn fetch_wanted(&self, peer: &Peer) -> Result<()> {
         let wanted: Vec<Id32> = {
             let store = self.store();
             let mut all = Vec::new();
-            for log in store.shared_logs(peer)? {
-                let all_files = store.host_of(&log)? == Some(self.me);
+            for log in store.shared_logs(&peer.person)? {
+                let all_files = store.host_of(&log)? == Some(self.device);
                 all.extend(store.wanted_files(&log, all_files, &self.me, now_ms())?);
             }
             all
         };
         for id in wanted {
-            self.start_download(&id, Some(*peer))?;
+            self.start_download(&id, Some(peer.device))?;
         }
         Ok(())
     }
@@ -4192,7 +4489,7 @@ impl Inner {
 
     /// Si este equipo aloja ese servidor.
     fn hosts(&self, log: &Id32) -> bool {
-        self.store().host_of(log).ok().flatten() == Some(self.me)
+        self.store().host_of(log).ok().flatten() == Some(self.device)
     }
 
     /// Le dice al equipo que aloja un servidor qué invitaciones mías valen.
@@ -4200,17 +4497,26 @@ impl Inner {
         let (host, invites) = {
             let store = self.store();
             match store.host_of(log)? {
-                Some(host) if host != self.me => (host, store.invites_to_share(log, now_ms())?),
+                Some(host) if host != self.device => (host, store.invites_to_share(log, now_ms())?),
                 _ => return Ok(()),
             }
         };
-        self.send_to(
+        self.send_device(
             &host,
             Msg::Invites {
                 server: *log,
                 invites,
             },
         );
+        Ok(())
+    }
+
+    /// Lo mismo, en todos los servidores.
+    fn share_all_invites(&self) -> Result<()> {
+        let logs = self.store().open_logs()?;
+        for log in logs {
+            self.share_invites(&log)?;
+        }
         Ok(())
     }
 
@@ -4244,13 +4550,14 @@ impl Inner {
 
     /// Todo lo que ocurre tras incorporar un evento nuevo: avisar a la
     /// interfaz y reenviarlo a quien corresponda.
-    fn after_applied(&self, ev: &Event, applied: &Applied, source: Option<Id32>) -> Result<()> {
+    fn after_applied(&self, ev: &Event, applied: &Applied, source: Option<DeviceId>) -> Result<()> {
         let b = &ev.body;
         if applied.unknown {
             self.set_outdated();
         }
-        let recipients = {
+        let (author, recipients) = {
             let store = self.store();
+            let author = ev.person();
             if applied.effective {
                 // Si iba cifrado, lo que cuenta es el contenido ya en claro.
                 let payload = applied.content.as_ref().unwrap_or(&b.payload);
@@ -4259,7 +4566,7 @@ impl Inner {
             if applied.new_log {
                 self.emit(NodeEvent::Changed);
             }
-            store.recipients(&b.log, &self.me)?
+            (author, store.recipients(&b.log, &self.me)?)
         };
 
         // Una clave recién creada llega a cada miembro antes que el primer
@@ -4284,15 +4591,15 @@ impl Inner {
         if source.is_some() {
             let wanted = self.store().wanted_secrets(&b.log)?;
             if !wanted.is_empty() {
-                for peer in recipients.iter().filter(|peer| self.is_online(peer)) {
-                    self.request_secrets(peer, b.log, wanted.clone());
+                for peer in recipients.iter().flat_map(|p| self.online_devices(p)) {
+                    self.request_secrets(&peer, b.log, wanted.clone());
                 }
             }
         }
 
-        for peer in recipients {
-            if Some(peer) != source && peer != b.author {
-                self.send_to(&peer, Msg::Push(ev.raw.clone()));
+        for peer in recipients.iter().flat_map(|p| self.online_devices(p)) {
+            if Some(peer) != source && peer != ev.device() {
+                self.send_device(&peer, Msg::Push(ev.raw.clone()));
             }
         }
 
@@ -4310,7 +4617,9 @@ impl Inner {
                     logs: vec![clock],
                 },
             );
-            self.voice_hello(member)?;
+            for device in self.online_devices(member) {
+                self.voice_hello(&Peer { device, person: *member })?;
+            }
         }
         if let Payload::MemberAdd { member } = &b.payload
             && applied.effective
@@ -4322,7 +4631,7 @@ impl Inner {
         if let Payload::MemberHandle { member, handle } = &b.payload
             && applied.effective
             && *member == self.me
-            && b.author != self.me
+            && author != self.me
         {
             let name = self.store().server_name(&b.log)?.unwrap_or_default();
             self.emit(NodeEvent::HandleAssigned {
@@ -4350,7 +4659,7 @@ impl Inner {
             }
             // Sus adjuntos ya no los usa ningún mensaje.
             self.gc_files()?;
-            if b.author != self.me {
+            if author != self.me {
                 let name = self.store().server_name(&b.log)?.unwrap_or_default();
                 self.emit(NodeEvent::ServerDeleted {
                     server: hex(&b.log),
@@ -4373,22 +4682,24 @@ impl Inner {
                 });
             } else {
                 // Ya no está entre los destinatarios: se le dice aparte.
-                if Some(*member) != source {
-                    self.send_to(member, Msg::Push(ev.raw.clone()));
+                for device in self.online_devices(member) {
+                    if Some(device) != source {
+                        self.send_device(&device, Msg::Push(ev.raw.clone()));
+                    }
                 }
                 self.voice_left(member, &b.log);
             }
         }
         if let Payload::MemberLeave = &b.payload
             && applied.effective
-            && b.author != self.me
+            && author != self.me
         {
-            self.voice_left(&b.author, &b.log);
+            self.voice_left(&author, &b.log);
         }
         if let Payload::ServerIcon { .. } = &b.payload
             && applied.effective
         {
-            self.store().gc_blobs()?;
+            self.store().gc_blobs(&self.me)?;
             if let Some(peer) = &source {
                 self.request_blobs(peer)?;
             }
@@ -4407,17 +4718,17 @@ impl Inner {
                         self.leave_voice()?;
                     }
                 }
-                Payload::File { file, .. } if b.author != self.me => {
+                Payload::File { file, .. } if author != self.me => {
                     // Lo aloje o no, una imagen solo llega sola si viene
                     // de alguien de quien se aceptan.
                     let wanted = self.hosts(&b.log)
                         || (file.auto_download()
-                            && self.store().trusts_images(&b.log, &b.author, &self.me, now_ms())?);
+                            && self.store().trusts_images(&b.log, &author, &self.me, now_ms())?);
                     if wanted {
                         self.start_download(&file.id, source)?;
                     }
                 }
-                Payload::Sticker { file, .. } if b.author != self.me => {
+                Payload::Sticker { file, .. } if author != self.me => {
                     self.start_download(&file.id, source)?;
                 }
                 _ => {}
@@ -4605,7 +4916,7 @@ impl Inner {
 
     /// Pide a `peer` claves de contenidos reservados que aún no le haya
     /// pedido.
-    fn request_secrets(&self, peer: &Id32, log: Id32, ids: Vec<EpochId>) {
+    fn request_secrets(&self, peer: &DeviceId, log: Id32, ids: Vec<EpochId>) {
         let mut asked = self.asked_keys.lock().unwrap();
         let ids: Vec<EpochId> = ids
             .into_iter()
@@ -4613,7 +4924,7 @@ impl Inner {
             .collect();
         drop(asked);
         if !ids.is_empty() {
-            self.send_to(peer, Msg::SecretRequest { log, ids });
+            self.send_device(peer, Msg::SecretRequest { log, ids });
         }
     }
 
@@ -4652,7 +4963,7 @@ impl Inner {
     }
 
     /// Pide a `peer` claves de época que aún no le haya pedido.
-    fn request_keys(&self, peer: &Id32, log: Id32, epochs: Vec<EpochId>) {
+    fn request_keys(&self, peer: &DeviceId, log: Id32, epochs: Vec<EpochId>) {
         let mut asked = self.asked_keys.lock().unwrap();
         let epochs: Vec<EpochId> = epochs
             .into_iter()
@@ -4660,7 +4971,7 @@ impl Inner {
             .collect();
         drop(asked);
         if !epochs.is_empty() {
-            self.send_to(peer, Msg::KeyRequest { log, epochs });
+            self.send_device(peer, Msg::KeyRequest { log, epochs });
         }
     }
 
@@ -4694,7 +5005,12 @@ impl Inner {
                 .unwrap()
                 .remove(&(log, epoch_id(&key)));
             for waiter in waiters.into_iter().flatten() {
-                self.send_to(
+                // Desde que la pidió pudo salir del servidor o dejar de hablar
+                // por quien decía ser.
+                if !self.may_read(&waiter, &log)? {
+                    continue;
+                }
+                self.send_device(
                     &waiter,
                     Msg::Keys {
                         log,
@@ -4706,30 +5022,32 @@ impl Inner {
         Ok(())
     }
 
-    /// Primeras tramas de una conexión, tras el `Hello`.
-    fn greet(&self, peer: &Id32, out: &Outbox) -> Result<()> {
+    /// Si un equipo conectado habla ahora por alguien que está en ese registro.
+    fn may_read(&self, device: &DeviceId, log: &Id32) -> Result<bool> {
+        let person = {
+            let conns = self.conns.lock().unwrap();
+            conns.get(device).and_then(|links| links.first()).map(|l| l.person)
+        };
+        let Some(person) = person else { return Ok(false) };
         let store = self.store();
-        send_profiles(out, store.profiles_for(peer, &self.me)?);
+        Ok(store.speaks_for(device, &person)? && store.shared_logs(&person)?.contains(log))
+    }
+
+    /// Primeras tramas de una conexión, tras el `Hello`.
+    fn greet(&self, peer: &Peer, out: &Outbox) -> Result<()> {
+        let store = self.store();
+        send_profiles(out, store.profiles_for(&peer.person, &self.me)?);
         self.send_addrs(&store, peer, out)?;
-        let shared = store.shared_logs(peer)?;
+        let shared = store.shared_logs(&peer.person)?;
         let logs = shared
             .iter()
             .map(|log| store.clock(log))
             .collect::<Result<Vec<_>>>()?;
         let _ = out.send(Msg::Summary { full: true, logs });
-        for (server, token) in store.pending_joins_for(peer)? {
+        for (server, token) in store.pending_joins_for(&peer.person, peer.certified())? {
             let _ = out.send(Msg::Join { server, token });
         }
-        // A quien aloja un servidor, mis invitaciones: las atiende por mí.
-        for log in &shared {
-            if store.host_of(log)? == Some(*peer) {
-                let _ = out.send(Msg::Invites {
-                    server: *log,
-                    invites: store.invites_to_share(log, now_ms())?,
-                });
-            }
-        }
-        let missing = store.missing_blobs()?;
+        let missing = store.missing_blobs(&self.me)?;
         if !missing.is_empty() {
             let _ = out.send(Msg::BlobRequest(missing.into_iter().take(64).collect()));
         }
@@ -4749,9 +5067,25 @@ impl Inner {
         Ok(())
     }
 
-    fn send_addrs(&self, store: &Store, peer: &Id32, out: &Outbox) -> Result<()> {
+    /// A quien aloja un servidor, mis invitaciones: las atiende por mí. Se
+    /// llama con su resumen completo, que va detrás de todas sus
+    /// declaraciones: así nunca le doy una que debería estar anulada.
+    fn give_invites(&self, peer: &Peer, out: &Outbox) -> Result<()> {
+        let store = self.store();
+        for log in store.shared_logs(&peer.person)? {
+            if store.host_of(&log)? == Some(peer.device) {
+                let _ = out.send(Msg::Invites {
+                    server: log,
+                    invites: store.invites_to_share(&log, now_ms())?,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn send_addrs(&self, store: &Store, peer: &Peer, out: &Outbox) -> Result<()> {
         let addrs: Vec<EndpointAddr> = store
-            .addrs_for(peer, &self.me)?
+            .addrs_for(&peer.person, &self.me)?
             .iter()
             .filter_map(|bytes| postcard::from_bytes(bytes).ok())
             .collect();
@@ -4761,17 +5095,31 @@ impl Inner {
         Ok(())
     }
 
-    fn handle(&self, peer: &Id32, msg: Msg, out: &Outbox) -> Result<()> {
+    fn handle(&self, peer: &Peer, msg: Msg, out: &Outbox) -> Result<()> {
         match msg {
             Msg::Hello { addr } => {
-                if addr.id.as_bytes() == peer {
-                    self.store().set_addr(peer, &encode_addr(&addr), true)?;
+                if *addr.id.as_bytes() == peer.device.0 {
+                    self.store().set_addr(&peer.device, &encode_addr(&addr), true)?;
                 }
             }
             Msg::Version(theirs) => {
-                self.versions.lock().unwrap().insert(*peer, theirs);
+                self.versions.lock().unwrap().insert(peer.device, theirs);
                 if theirs > PROTO_VERSION {
                     self.set_outdated();
+                }
+                // Llega antes que su resumen, así que va por delante de los
+                // eventos, que no se entienden sin saber de quién es cada equipo.
+                if theirs >= CLAIMS_VERSION {
+                    let store = self.store();
+                    send_claims(out, store.claims_for(&peer.person, &self.me)?);
+                    send_device_profiles(out, store.device_profiles_for(&peer.person, &self.me)?);
+                    drop(store);
+                    // Al conocer una baja mía, quien aloja borra mis
+                    // invitaciones: van otra vez las que valen, por si las
+                    // recibió antes.
+                    if self.store().has_revoked(&self.me)? {
+                        self.share_all_invites()?;
+                    }
                 }
                 // Las versiones anteriores no sabrían qué hacer con esto.
                 if theirs >= ACTIVITY_VERSION {
@@ -4786,71 +5134,122 @@ impl Inner {
                     since: since.min(now_ms()),
                 });
                 let mut activity = self.activity.lock().unwrap();
-                let changed = activity.get(peer) != playing.as_ref();
+                let changed = activity.get(&peer.device).map(|(_, p)| p) != playing.as_ref();
                 match playing {
-                    Some(playing) => activity.insert(*peer, playing),
-                    None => activity.remove(peer),
+                    Some(playing) => activity.insert(peer.device, (peer.person, playing)),
+                    None => activity.remove(&peer.device),
                 };
                 drop(activity);
                 if changed {
                     self.emit(NodeEvent::Changed);
                 }
             }
+            Msg::Claims(claims) => self.learn_claims(peer, claims, out)?,
+            // Solo vale antes que la versión: ver `identify`.
+            Msg::Iam { .. } => {}
             Msg::Unknown => self.set_outdated(),
             Msg::Profiles(profiles) => {
                 let mut changed = false;
                 let mut new_key = false;
                 for p in profiles {
-                    if p.id == self.me || !p.is_valid() {
+                    // El mío lo firmo yo; en otro equipo, el de mi primero.
+                    if p.id == self.device.0 || !p.is_valid() {
                         continue;
                     }
                     let (saved, key) = self.store().upsert_profile(&p)?;
                     new_key |= key;
                     if saved {
                         changed = true;
+                        let name = self.store().own_profile(&p.id)?.name;
                         self.emit(NodeEvent::Profile {
                             peer: hex(&p.id),
-                            name: p.name,
+                            name,
                         });
                     }
                 }
                 if changed {
                     // Quien cambió o quitó su foto: la anterior se borra.
-                    self.store().gc_blobs()?;
-                    self.request_blobs(peer)?;
+                    self.store().gc_blobs(&self.me)?;
+                    self.request_blobs(&peer.device)?;
                 }
                 if new_key {
                     // Ya puedo comprobar firmas que antes no: pido lo que
                     // tuve que dejar pasar.
-                    let store = self.store();
-                    let logs = store
-                        .shared_logs(peer)?
-                        .iter()
-                        .map(|log| store.clock(log))
-                        .collect::<Result<Vec<_>>>()?;
-                    let _ = out.send(Msg::Summary { full: false, logs });
+                    self.catch_up(peer, out)?;
+                }
+            }
+            Msg::DeviceProfiles(profiles) => {
+                let (mut changed, mut mine) = (false, false);
+                for p in profiles.into_iter().take(PROFILE_BATCH) {
+                    // El de este equipo también: si lo firmé con el reloj mal,
+                    // así vuelve el último que aceptaron los demás.
+                    let (person, name) = {
+                        let mut store = self.store();
+                        let Some(person) = store.upsert_device_profile(&p, now_ms())? else {
+                            continue;
+                        };
+                        (person, store.own_profile(&person)?.name)
+                    };
+                    changed = true;
+                    mine |= person == self.me;
+                    self.emit(NodeEvent::Profile { peer: hex(&person), name });
+                    self.pass_profile(&person, &p, &peer.device)?;
+                }
+                if changed {
+                    self.store().gc_blobs(&self.me)?;
+                    self.request_blobs(&peer.device)?;
+                }
+                if mine {
+                    self.settle_profile()?;
                 }
             }
             Msg::ProfileRequest(ids) => {
-                let profiles = self.store().profiles_for(peer, &self.me)?;
-                send_profiles(
-                    out,
-                    profiles
+                let store = self.store();
+                // De quien no puedo contarle nada, ni lo apunto.
+                let mut people: HashSet<Id32> =
+                    store.people_for(&peer.person, &self.me)?.into_iter().collect();
+                let ids: HashSet<Id32> = ids.into_iter().take(256).collect();
+                people.retain(|p| ids.contains(p));
+                if people.is_empty() {
+                    return Ok(());
+                }
+                let mut profiles = store.profiles_for(&peer.person, &self.me)?;
+                profiles.retain(|p| people.contains(&p.id));
+                // Delante, qué equipos tienen: sin saberlo, el perfil podría
+                // no ser el que vale. Pocas veces por conexión: lo que
+                // cambie después ya se lo cuento sin que lo pida, y solo hay
+                // que repetirlo si lo descartó por no conocer a esa persona.
+                if self.knows_claims(&peer.device) {
+                    let mut told = self.told.lock().unwrap();
+                    let fresh: HashSet<Id32> = people
                         .into_iter()
-                        .filter(|p| ids.contains(&p.id))
-                        .collect(),
-                );
+                        .filter(|p| {
+                            let n = told.entry((peer.device, *p)).or_default();
+                            *n = n.saturating_add(1);
+                            *n <= TELL_TIMES
+                        })
+                        .collect();
+                    drop(told);
+                    if !fresh.is_empty() {
+                        let about: Vec<Id32> = fresh.iter().copied().collect();
+                        send_claims(out, store.claims_about(&about, &peer.person, &self.me)?);
+                        let mut profiles = store.device_profiles_for(&peer.person, &self.me)?;
+                        profiles.retain(|(person, _)| fresh.contains(person));
+                        send_device_profiles(out, profiles);
+                    }
+                }
+                send_profiles(out, profiles);
             }
             Msg::KeyRequest { log, epochs } => {
                 // Solo para miembros del registro.
                 let store = self.store();
-                if store.shared_logs(peer)?.contains(&log) {
+                if store.shared_logs(&peer.person)?.contains(&log) {
                     let epochs: Vec<EpochId> = epochs.into_iter().take(256).collect();
                     let keys = store.epoch_keys(&log, &epochs)?;
                     let mut waiting = self.key_waiting.lock().unwrap();
                     for epoch in &epochs {
                         if !keys.iter().any(|k| epoch_id(k) == *epoch) && waiting.len() < 4096 {
-                            waiting.entry((log, *epoch)).or_default().insert(*peer);
+                            waiting.entry((log, *epoch)).or_default().insert(peer.device);
                         }
                     }
                     drop(waiting);
@@ -4860,7 +5259,7 @@ impl Inner {
                 }
             }
             Msg::Keys { log, keys } => {
-                if self.store().shared_logs(peer)?.contains(&log) {
+                if self.store().shared_logs(&peer.person)?.contains(&log) {
                     self.learn_keys(log, keys)?;
                 }
             }
@@ -4868,16 +5267,16 @@ impl Inner {
                 // Solo a miembros del registro, y a cada uno solo las de lo
                 // que va dirigido a él.
                 let store = self.store();
-                if store.shared_logs(peer)?.contains(&log) {
+                if store.shared_logs(&peer.person)?.contains(&log) {
                     let ids: Vec<EpochId> = ids.into_iter().take(256).collect();
-                    let keys = store.secrets_for(&log, &ids, peer)?;
+                    let keys = store.secrets_for(&log, &ids, &peer.person)?;
                     if !keys.is_empty() {
                         let _ = out.send(Msg::Secrets { log, keys });
                     }
                 }
             }
             Msg::Secrets { log, keys } => {
-                if self.store().shared_logs(peer)?.contains(&log) {
+                if self.store().shared_logs(&peer.person)?.contains(&log) {
                     self.learn_secrets(log, keys)?;
                 }
             }
@@ -4890,19 +5289,19 @@ impl Inner {
             Msg::BoardLive { log, channel, data } => {
                 // Solo de quien comparte ese chat conmigo.
                 if data.len() <= MAX_BOARD_LIVE_BYTES
-                    && self.store().recipients(&log, &self.me)?.contains(peer)
+                    && self.store().recipients(&log, &self.me)?.contains(&peer.person)
                 {
                     self.emit(NodeEvent::BoardLive {
                         chat: hex(&log),
                         channel: hex(&channel),
-                        peer: hex(peer),
+                        peer: hex(&peer.person),
                         data,
                     });
                 }
             }
             Msg::FileRequest { id, offset } => {
                 // Solo para miembros de un registro donde se envió.
-                let allowed = self.store().file_for(&id, Some(peer))?.is_some();
+                let allowed = self.store().file_for(&id, Some(&peer.person))?.is_some();
                 let chunk = if allowed {
                     self.files.read_cipher(&id, offset)?
                 } else {
@@ -4913,8 +5312,8 @@ impl Inner {
                     None => Msg::FileMissing(id),
                 });
             }
-            Msg::FileChunk { id, offset, data } => self.file_chunk(peer, id, offset, data)?,
-            Msg::FileMissing(id) => self.file_unavailable(&id, peer)?,
+            Msg::FileChunk { id, offset, data } => self.file_chunk(&peer.device, id, offset, data)?,
+            Msg::FileMissing(id) => self.file_unavailable(&id, &peer.device)?,
             Msg::BlobRequest(hashes) => {
                 let store = self.store();
                 for hash in hashes.iter().take(64) {
@@ -4925,7 +5324,7 @@ impl Inner {
                         None => {
                             let mut waiting = self.waiting.lock().unwrap();
                             if waiting.len() < 1024 {
-                                waiting.entry(*hash).or_default().insert(*peer);
+                                waiting.entry(*hash).or_default().insert(peer.device);
                             }
                         }
                     }
@@ -4936,13 +5335,16 @@ impl Inner {
                 let hash = blob_hash(&data);
                 if image_mime(&data).is_some() {
                     let mut store = self.store();
-                    if store.missing_blobs()?.contains(&hash) {
+                    if store.missing_blobs(&self.me)?.contains(&hash) {
                         store.put_blob(&hash, &data)?;
                         drop(store);
+                        // Si se borra y vuelve a hacer falta (alguien vuelve a
+                        // una foto anterior), se puede pedir otra vez.
+                        self.asked.lock().unwrap().retain(|(_, h)| *h != hash);
                         self.emit(NodeEvent::Changed);
                         let waiters = self.waiting.lock().unwrap().remove(&hash);
                         for waiter in waiters.into_iter().flatten() {
-                            self.send_to(&waiter, Msg::Blob(data.clone()));
+                            self.send_device(&waiter, Msg::Blob(data.clone()));
                         }
                     }
                 }
@@ -4950,8 +5352,8 @@ impl Inner {
             Msg::Addrs(addrs) => {
                 let mut store = self.store();
                 for addr in addrs {
-                    let id = *addr.id.as_bytes();
-                    if id != self.me {
+                    let id = DeviceId(*addr.id.as_bytes());
+                    if id != self.device {
                         store.set_addr(&id, &encode_addr(&addr), false)?;
                     }
                 }
@@ -4963,11 +5365,11 @@ impl Inner {
                 let mut ask_back = Vec::new();
                 {
                     let store = self.store();
-                    let mut pending: HashSet<Id32> = store.shared_logs(peer)?.into_iter().collect();
+                    let mut pending: HashSet<Id32> = store.shared_logs(&peer.person)?.into_iter().collect();
                     for theirs in logs {
                         if !pending.remove(&theirs.log) {
                             // Lo expulsaron estando desconectado: que se entere.
-                            events.extend(store.kick_events(&theirs.log, peer, &theirs.clock)?);
+                            events.extend(store.kick_events(&theirs.log, &peer.person, &theirs.clock)?);
                             continue;
                         }
                         events.extend(store.events_after(&theirs.log, &theirs.clock)?);
@@ -4989,29 +5391,32 @@ impl Inner {
                         logs: ask_back,
                     });
                 }
-            }
-            Msg::Events(events) => {
-                for raw in events {
-                    self.ingest_remote(peer, raw, false, out)?;
+                // Ese resumen va detrás de todas sus declaraciones: si otro
+                // equipo suyo no ha dicho ya que el primero está de baja, es
+                // que no lo está.
+                if full && peer.certified() && self.store().first_cleared(&peer.person)? {
+                    self.catch_up(peer, out)?;
+                    self.kick.notify_one();
+                }
+                if full {
+                    self.give_invites(peer, out)?;
                 }
             }
-            Msg::Push(raw) => self.ingest_remote(peer, raw, true, out)?,
+            Msg::Events(events) => {
+                self.ingest_all(peer, events, false, out)?;
+            }
+            Msg::Push(raw) => self.ingest_all(peer, vec![raw], true, out)?,
             Msg::Join { server, token } => self.handle_join(peer, server, token, out)?,
             Msg::Invites { server, invites } => {
                 let mut store = self.store();
-                if store.host_of(&server)? == Some(self.me) && store.is_member(&server, peer)? {
+                if store.host_of(&server)? == Some(self.device) && store.is_member(&server, &peer.person)? {
                     let invites: Vec<_> = invites.into_iter().take(100).collect();
-                    store.set_member_invites(&server, peer, &invites, now_ms())?;
+                    store.set_member_invites(&server, &peer.person, &peer.device, &invites, now_ms())?;
                 }
             }
             Msg::JoinDenied { server } => {
                 let mut store = self.store();
-                let mine = store
-                    .pending_joins_for(peer)?
-                    .iter()
-                    .any(|(log, _)| *log == server);
-                if mine {
-                    store.remove_pending_join(&server)?;
+                if store.join_denied(&server, &peer.person, &peer.device)? {
                     store.hide_if_outside(&server, &self.me)?;
                     drop(store);
                     self.emit(NodeEvent::JoinDenied {
@@ -5023,34 +5428,460 @@ impl Inner {
         Ok(())
     }
 
-    fn ingest_remote(&self, peer: &Id32, raw: SignedEvent, live: bool, out: &Outbox) -> Result<()> {
+    /// Si entiende las declaraciones de cuentas. A una versión anterior no se
+    /// le envían: las tomaría por un mensaje desconocido.
+    fn knows_claims(&self, device: &DeviceId) -> bool {
+        let versions = self.versions.lock().unwrap();
+        versions.get(device).is_some_and(|v| *v >= CLAIMS_VERSION)
+    }
+
+    /// Guarda lo que otros dicen de qué equipos son de quién, y se lo pasa a
+    /// quien le interese.
+    fn learn_claims(&self, peer: &Peer, claims: Vec<SignedClaim>, out: &Outbox) -> Result<()> {
+        let mut new = Vec::new();
+        let mut moved = Vec::new();
+        let mut mine = false;
+        // Si me faltaba una clave para leer algo de lo que me dio este equipo.
+        let mut missed = false;
+        let online = self.people_online();
+        for claim in claims.into_iter().take(CLAIMS_BATCH) {
+            let Some(body) = claim.claim() else { continue };
+            let person = *body.person();
+            let learned = {
+                let mut store = self.store();
+                if !store.claims_welcome(&body, &peer.person, &self.me, &online)? {
+                    continue;
+                }
+                store.learn_claim(&claim, &self.me, &peer.person)?
+            };
+            match learned {
+                Learned::New { gone, author } => {
+                    mine |= person == self.me;
+                    let asked = self.asked_profiles.lock().unwrap();
+                    missed |= asked.contains(&(peer.device, person))
+                        || author.is_some_and(|a| asked.contains(&(peer.device, a.0)));
+                    drop(asked);
+                    new.push(claim.id());
+                    // Se corta con el equipo que esa persona da de baja. Si
+                    // se presentó como de otra, no es asunto suyo.
+                    if let Some(device) = gone {
+                        let now = now_ms();
+                        let mut gone = self.recent_gone.lock().unwrap();
+                        gone.retain(|_, at| now.saturating_sub(*at) < GONE_NEWS_MS);
+                        gone.insert(person, now);
+                        drop(gone);
+                        self.cut_off(&person, &device);
+                        moved.push((person, device));
+                    }
+                }
+                Learned::Conflict if person == self.me => {
+                    warn!("alguien con mis claves presentó otra clave principal para mi cuenta");
+                }
+                Learned::Conflict => warn!("otra clave principal para alguien que ya tenía una"),
+                _ => {}
+            }
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        if missed {
+            self.catch_up(peer, out)?;
+        }
+        self.share_claims(&new, &moved, Some(peer.device))?;
+        if mine || !moved.is_empty() {
+            self.share_all_invites()?;
+        }
+        if mine {
+            self.settle_profile()?;
+        }
+        if !moved.is_empty() {
+            self.ask_invites(&moved)?;
+            // Si otro equipo suyo no la sabía, lo del primero quedó esperando.
+            for (person, device) in &moved {
+                if *device == DeviceId::first_of(person) && self.store().wary(person)? {
+                    for (peer, out) in self.links_of(person) {
+                        self.catch_up(&peer, &out)?;
+                    }
+                }
+            }
+            // De quien se vuelve a ver un perfil anterior, su foto.
+            self.request_blobs(&peer.device)?;
+        }
+        self.emit(NodeEvent::Changed);
+        Ok(())
+    }
+
+    /// He olvidado las invitaciones que conocía un equipo dado de baja, y
+    /// puede que algún miembro ya me hubiera dado las buenas. Con un resumen
+    /// completo, detrás de la baja que acabo de pasarles, me las dan otra vez.
+    fn ask_invites(&self, moved: &[(Id32, DeviceId)]) -> Result<()> {
+        if !moved.iter().any(|(person, _)| *person == self.me) {
+            return Ok(());
+        }
+        let peers: Vec<Peer> = self
+            .conns
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(device, links)| {
+                Some(Peer {
+                    device: *device,
+                    person: links.first()?.person,
+                })
+            })
+            .collect();
+        for peer in peers {
+            let store = self.store();
+            let mut hosts = false;
+            let mut logs = Vec::new();
+            for log in store.shared_logs(&peer.person)? {
+                hosts |= store.host_of(&log)? == Some(self.device);
+                logs.push(store.clock(&log)?);
+            }
+            drop(store);
+            if hosts {
+                self.send_device(&peer.device, Msg::Summary { full: true, logs });
+            }
+        }
+        Ok(())
+    }
+
+    /// Pasa declaraciones recién conocidas a quien le interesen.
+    fn share_claims(
+        &self,
+        new: &[Id32],
+        moved: &[(Id32, DeviceId)],
+        from: Option<DeviceId>,
+    ) -> Result<()> {
+        let others: Vec<Peer> = self
+            .conns
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(device, links)| {
+                Some(Peer {
+                    device: *device,
+                    person: links.first()?.person,
+                })
+            })
+            .filter(|p| Some(p.device) != from && !moved.contains(&(p.person, p.device)))
+            .collect();
+        for other in others {
+            if self.knows_claims(&other.device) {
+                let mut claims = self.store().claims_for(&other.person, &self.me)?;
+                claims.retain(|c| new.contains(&c.id()));
+                for batch in claims.chunks(CLAIMS_BATCH) {
+                    self.send_device(&other.device, Msg::Claims(batch.to_vec()));
+                }
+                // Con la baja deja de verse el perfil de ese equipo: va detrás
+                // el que vale, si ya lo tengo.
+                if !claims.is_empty() && !moved.is_empty() {
+                    let mut profiles = self.store().device_profiles_for(&other.person, &self.me)?;
+                    profiles.retain(|(person, _)| moved.iter().any(|(p, _)| p == person));
+                    let profiles: Vec<_> = profiles.into_iter().map(|(_, p)| p).collect();
+                    for batch in profiles.chunks(PROFILE_BATCH) {
+                        self.send_device(&other.device, Msg::DeviceProfiles(batch.to_vec()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Pasa el perfil nuevo de alguien a sus otros equipos, que no siempre
+    /// están conectados entre sí. Si acaba de dar uno de baja, también a quien
+    /// comparta algo con él: puede que se haya quedado sin ver su nombre.
+    fn pass_profile(&self, person: &Id32, p: &DeviceProfile, from: &DeviceId) -> Result<()> {
+        let news = self
+            .recent_gone
+            .lock()
+            .unwrap()
+            .get(person)
+            .is_some_and(|at| now_ms().saturating_sub(*at) < GONE_NEWS_MS);
+        let others: Vec<Peer> = {
+            let conns = self.conns.lock().unwrap();
+            conns
+                .iter()
+                .filter_map(|(device, links)| Some(Peer { device: *device, person: links.first()?.person }))
+                .filter(|o| o.device != *from && (news || o.person == *person))
+                .collect()
+        };
+        for other in others {
+            if self.knows_claims(&other.device)
+                && (other.person == *person
+                    || self.store().people_for(&other.person, &self.me)?.contains(person))
+            {
+                self.send_device(&other.device, Msg::DeviceProfiles(vec![p.clone()]));
+            }
+        }
+        Ok(())
+    }
+
+    /// Da a mi cuenta su clave principal y lo cuenta a los demás. La cuenta
+    /// sigue llamándose igual, y este equipo firma como siempre.
+    fn adopt_root(&self, root: &Root) -> Result<()> {
+        if self.me != self.device.0 {
+            return Err(Error::Forbidden);
+        }
+        let me = Signer {
+            sk: &self.sk,
+            pq: &self.pq,
+        };
+        let claim = SignedClaim::root(me, root);
+        match self.store().adopt_claim(&claim, &self.me)? {
+            Learned::New { .. } => {}
+            Learned::Known => return Ok(()),
+            _ => return Err(Error::Forbidden),
+        }
+        self.share_claims(&[claim.id()], &[], None)
+    }
+
+    /// Personas con algún equipo conectado.
+    fn people_online(&self) -> HashSet<Id32> {
+        let conns = self.conns.lock().unwrap();
+        conns.values().flatten().map(|l| l.person).collect()
+    }
+
+    /// Vuelve a preguntar qué equipos tiene alguien y cuáles ha dado de baja.
+    /// Lo que me dijeran cuando no teníamos nada que ver pudo descartarse.
+    fn ask_about(&self, people: &[Id32], peer: &Peer, out: &Outbox) {
+        if self.knows_claims(&peer.device) {
+            for batch in people.chunks(256) {
+                let _ = out.send(Msg::ProfileRequest(batch.to_vec()));
+            }
+        }
+    }
+
+    /// Lo mismo, a los equipos de esa persona que estén conectados.
+    fn ask_themselves(&self, person: &Id32) {
+        for (peer, out) in self.links_of(person) {
+            self.ask_about(&[*person], &peer, &out);
+        }
+    }
+
+    /// Los equipos conectados de una persona.
+    fn links_of(&self, person: &Id32) -> Vec<(Peer, Outbox)> {
+        let conns = self.conns.lock().unwrap();
+        conns
+            .iter()
+            .filter_map(|(device, links)| {
+                let link = links.first().filter(|l| l.person == *person)?;
+                Some((Peer { device: *device, person: *person }, link.out.clone()))
+            })
+            .collect()
+    }
+
+    /// Corta con un equipo que ya no habla por esa persona.
+    fn cut_off(&self, person: &Id32, device: &DeviceId) {
+        let conns = self.conns.lock().unwrap();
+        for link in conns.get(device).into_iter().flatten() {
+            if link.person == *person {
+                link.conn.close(0u32.into(), b"equipo");
+            }
+        }
+    }
+
+    /// Pide otra vez lo que me falta de lo que compartimos.
+    fn catch_up(&self, peer: &Peer, out: &Outbox) -> Result<()> {
+        let store = self.store();
+        let logs = store
+            .shared_logs(&peer.person)?
+            .iter()
+            .map(|log| store.clock(log))
+            .collect::<Result<Vec<_>>>()?;
+        let _ = out.send(Msg::Summary { full: false, logs });
+        Ok(())
+    }
+
+    /// Con qué me presento: nada si este equipo es el primero de mi cuenta.
+    fn introduction(&self) -> Result<Option<Msg>> {
+        if self.me == self.device.0 {
+            return Ok(None);
+        }
+        let claims = self.store().claims_for(&self.me, &self.me)?;
+        let find = |ok: &dyn Fn(&Claim) -> bool| {
+            claims.iter().find(|c| c.claim().is_some_and(|c| *c.person() == self.me && ok(&c)))
+        };
+        let root = find(&|c| matches!(c, Claim::Root { .. }));
+        let device =
+            find(&|c| matches!(c, Claim::Device { device, .. } if *device == self.device));
+        Ok(root.zip(device).map(|(root, device)| Msg::Iam {
+            person: self.me,
+            root: root.clone(),
+            device: device.clone(),
+        }))
+    }
+
+    /// Lo que lleva un código que nombra a `person`: sus equipos, empezando
+    /// por `lead`. `mine` es mi dirección.
+    fn who(&self, person: &Id32, lead: DeviceId, mine: &EndpointAddr) -> Option<Who> {
+        let store = self.store();
+        let pq = if *person == self.device.0 {
+            pq_pin(self.pq.public())
+        } else {
+            pq_pin(&store.pq_key(person).ok()??)
+        };
+        let mut devices = store.devices_of(person).ok()?;
+        devices.sort_by_key(|d| *d != lead);
+        let addr = |device: &DeviceId| {
+            if *device == self.device {
+                return Some(mine.clone());
+            }
+            let saved = store.addr(device).ok()??;
+            postcard::from_bytes::<EndpointAddr>(&saved).ok()
+        };
+        let first = DeviceId::first_of(person);
+        let mut who = Who {
+            person: *person,
+            pq,
+            first: None,
+            card: store.card(person).ok()?.map(|(root, sig)| Card { root, sig }),
+            via: Vec::new(),
+            gone: store.gone(person).ok()?,
+        };
+        for device in devices {
+            if device == first {
+                // Aunque no sepa dónde está: sin él, otros creerían que ya
+                // no es suyo.
+                who.first = addr(&device)
+                    .or_else(|| Some(EndpointAddr::new(PublicKey::from_bytes(person).ok()?)));
+            } else if who.via.len() < MAX_VIA {
+                who.via.extend(addr(&device));
+            }
+        }
+        Some(who)
+    }
+
+    /// Lo que llevan mis códigos.
+    async fn my_code(&self) -> Who {
+        let mine = self.dialable_addr().await;
+        self.who(&self.me, self.device, &mine).unwrap_or_else(|| Who {
+            person: self.me,
+            pq: pq_pin(self.pq.public()),
+            first: Some(mine),
+            card: None,
+            via: Vec::new(),
+            gone: None,
+        })
+    }
+
+    /// Apunta lo que dice un código de una persona. Falso si contradice lo
+    /// que ya sabía de ella.
+    fn learn_code(&self, store: &mut Store, who: &Who) -> Result<bool> {
+        if !store.set_pq_pin(&who.person, &who.pq)? {
+            return Ok(false);
+        }
+        // Antes que la principal: con ella ya no sería una desconocida.
+        if who.first.is_none() {
+            store.beware_first(&who.person, who.gone.as_ref(), &self.me)?;
+        }
+        if let Some(card) = &who.card
+            && !store.set_root_pin(&who.person, &card.root)?
+        {
+            return Ok(false);
+        }
+        // Las direcciones van aparte de las que ya sé y no las sustituyen: un
+        // código puede ser viejo, o llevar alguna que no es suya.
+        let addrs: Vec<_> = who
+            .addrs()
+            .map(|a| (DeviceId(*a.id.as_bytes()), encode_addr(a)))
+            .collect();
+        store.set_hints(&who.person, &addrs)?;
+        Ok(true)
+    }
+
+    /// Atiende unos eventos que me da alguien. `met` son las personas con las
+    /// que por ellos empiezo a tener algo que ver.
+    fn ingest_all(
+        &self,
+        peer: &Peer,
+        events: Vec<SignedEvent>,
+        live: bool,
+        out: &Outbox,
+    ) -> Result<()> {
+        let mut met = Vec::new();
+        let done = events
+            .into_iter()
+            .try_for_each(|raw| self.ingest_remote(peer, raw, live, &mut met, out));
+        self.ask_met(&met, peer, out);
+        done
+    }
+
+    /// Pregunta por gente con la que acabo de empezar a tener algo que ver por
+    /// lo que me contó `peer`.
+    fn ask_met(&self, met: &[Id32], peer: &Peer, out: &Outbox) {
+        if self.knows_claims(&peer.device) {
+            self.ask_about(met, peer, out);
+        } else if !met.is_empty() {
+            // Él no sabe nada de equipos ni de bajas: a todos los demás.
+            let links: Vec<_> = {
+                let conns = self.conns.lock().unwrap();
+                let first = |(device, links): (&DeviceId, &Vec<Arc<Link>>)| {
+                    let link = links.first()?;
+                    Some((Peer { device: *device, person: link.person }, link.out.clone()))
+                };
+                conns.iter().filter_map(first).collect()
+            };
+            for (other, out) in links {
+                self.ask_about(met, &other, &out);
+            }
+        }
+    }
+
+    fn ingest_remote(
+        &self,
+        peer: &Peer,
+        raw: SignedEvent,
+        live: bool,
+        met: &mut Vec<Id32>,
+        out: &Outbox,
+    ) -> Result<()> {
         let Some(event) = Event::verify(raw) else {
-            debug!("evento con firma no válida de {}", hex(peer));
+            debug!("evento con firma no válida de {}", hex(&peer.person));
             return Ok(());
         };
         // La firma post-cuántica se comprueba con la clave que el autor
         // publicó en su perfil. Si aún no la conozco, pido el perfil y el
         // evento volverá a llegar al sincronizar.
-        match self.store().pq_key(&event.body.author)? {
+        let author = event.person();
+        let key = self.store().event_pq_key(&event)?;
+        match key {
             Some(key) => {
                 if !event.pq_ok(&key) {
-                    debug!("evento con firma post-cuántica no válida de {}", hex(peer));
+                    debug!("evento con firma post-cuántica no válida de {}", hex(&peer.person));
                     return Ok(());
                 }
             }
             None => {
-                let author = event.body.author;
-                if self.asked_profiles.lock().unwrap().insert((*peer, author)) {
+                if self.asked_profiles.lock().unwrap().insert((peer.device, event.body.author.0)) {
                     let _ = out.send(Msg::ProfileRequest(vec![author]));
                 }
                 return Ok(());
             }
         }
-        let result = self.store().ingest(&event, &self.me, now_ms())?;
+        // Con quién puede empezar aquí mi relación: quien entra en un
+        // servidor o quien me escribe por primera vez.
+        let who = match &event.body.payload {
+            Payload::MemberAdd { member } => *member,
+            _ => author,
+        };
+        let (result, stranger) = {
+            let mut store = self.store();
+            let stranger = !store.related(&who, &self.me)?;
+            (store.ingest(&event, &self.me, now_ms())?, stranger)
+        };
         match result {
-            Ingest::Applied(applied) => self.after_applied(&event, &applied, Some(*peer))?,
+            Ingest::Applied(applied) => {
+                self.after_applied(&event, &applied, Some(peer.device))?;
+                // También al ponerme al día: sus declaraciones llegan antes
+                // que los eventos, cuando aún no la conocía.
+                if stranger && !met.contains(&who) && self.store().related(&who, &self.me)? {
+                    met.push(who);
+                }
+            }
             // Solo se pide ponerse al día ante un evento en vivo; así una
             // respuesta de sincronización nunca provoca otra en bucle.
+            Ingest::Held { last } => self.hold(peer, &event, last, out)?,
             Ingest::NotReady if live => {
                 let clock = self.store().clock(&event.body.log)?;
                 let _ = out.send(Msg::Summary {
@@ -5063,20 +5894,61 @@ impl Inner {
         Ok(())
     }
 
-    fn handle_join(&self, peer: &Id32, server: Id32, token: [u8; 16], out: &Outbox) -> Result<()> {
+    /// Aparta un evento de un equipo dado de baja hasta tener, de quien me lo
+    /// da, todos los que faltan hasta el corte. Si cuadran con la huella, se
+    /// los vuelvo a pedir y ya entran; si no, se olvidan. Cada cual responde
+    /// de lo que da: uno que mienta no estropea lo que dé otro.
+    fn hold(&self, peer: &Peer, event: &Event, last: u64, out: &Outbox) -> Result<()> {
+        let b = &event.body;
+        let key = (peer.device, b.log, b.author);
+        let run = {
+            // En este orden: con el almacén tomado se miran las conexiones, y
+            // con ellas tomadas se toca `held`.
+            let mut store = self.store();
+            let mut held = self.held.lock().unwrap();
+            let next = store.author_seq(&b.log, &b.author)? + 1;
+            if b.seq == next {
+                held.insert(key, (next, Vec::new()));
+            }
+            let Some((first, ids)) = held.get_mut(&key) else {
+                return Ok(());
+            };
+            if *first != next || b.seq != next + ids.len() as u64 {
+                return Ok(());
+            }
+            ids.push(event.id);
+            if b.seq < last {
+                return Ok(());
+            }
+            let ids = held.remove(&key).map(|(_, ids)| ids).unwrap_or_default();
+            store.vouch(event, &ids)?
+        };
+        if run {
+            let clock = self.store().clock(&b.log)?;
+            let _ = out.send(Msg::Summary {
+                full: false,
+                logs: vec![clock],
+            });
+        } else {
+            warn!("lo que da {} de un equipo de baja no cuadra", hex(&peer.person));
+        }
+        Ok(())
+    }
+
+    fn handle_join(&self, peer: &Peer, server: Id32, token: [u8; 16], out: &Outbox) -> Result<()> {
         let (allowed, is_member) = {
             let store = self.store();
             (
                 store.invite_ok(&server, &token, now_ms())?
                     && store.is_member(&server, &self.me)?
-                    && !store.is_banned(&server, peer)?
+                    && !store.is_banned(&server, &peer.person)?
                     // A quien la hizo le pudieron quitar el permiso después.
                     && (!store.invites_closed(&server)?
                         || store.can_manage(&server, &store.invite_by(&token)?.unwrap_or(self.me))?)
                     && store
                         .invite_by(&token)?
                         .is_none_or(|by| store.is_member(&server, &by).unwrap_or(false)),
-                store.is_member(&server, peer)?,
+                store.is_member(&server, &peer.person)?,
             )
         };
         if !allowed && !is_member {
@@ -5085,67 +5957,144 @@ impl Inner {
         }
         if !is_member {
             self.store().invite_used(&token)?;
-            self.publish(server, Payload::MemberAdd { member: *peer })?;
+            self.publish(server, Payload::MemberAdd { member: peer.person })?;
         }
         let store = self.store();
-        send_profiles(out, store.profiles_for(peer, &self.me)?);
+        if self.knows_claims(&peer.device) {
+            send_claims(out, store.claims_for(&peer.person, &self.me)?);
+            send_device_profiles(out, store.device_profiles_for(&peer.person, &self.me)?);
+        }
+        send_profiles(out, store.profiles_for(&peer.person, &self.me)?);
         self.send_addrs(&store, peer, out)?;
         send_events(out, store.events_after(&server, &[])?);
         Ok(())
     }
 
-    fn register(&self, peer: Id32, link: Arc<Link>) {
+    /// Apunta la conexión, si ese equipo sigue siendo de quien era al
+    /// empezar a saludar y no está de baja. Todo con el almacén tomado: o la
+    /// baja se ve aquí, o quien la aprenda ve la conexión y la corta.
+    fn register(&self, peer: Peer, link: Arc<Link>) -> bool {
+        let store = self.store();
+        if !allowed(&store, &peer) {
+            return false;
+        }
         let mut conns = self.conns.lock().unwrap();
-        let list = conns.entry(peer).or_default();
-        let first = list.is_empty();
+        // Se avisa de que llega la persona, no cada uno de sus equipos.
+        let first = !conns.values().flatten().any(|l| l.person == peer.person);
+        // Un equipo es de una persona a la vez: si antes se presentó como de
+        // otra, aquello se acabó.
+        if let Some(links) = conns.get_mut(&peer.device) {
+            links.retain(|l| {
+                let same = l.person == peer.person;
+                if !same {
+                    l.conn.close(0u32.into(), b"equipo");
+                }
+                same
+            });
+            if links.is_empty() {
+                self.forget_device(&peer.device);
+            }
+        }
         // La más reciente va delante, que es por donde se envía: si la otra
         // parte se reinició (o se recargó su pestaña), la vieja ya no lleva
         // a nadie aunque aún no haya caducado.
-        list.insert(0, link);
+        conns.entry(peer.device).or_default().insert(0, link);
         drop(conns);
+        drop(store);
         if first {
             self.emit(NodeEvent::PeerStatus {
-                peer: hex(&peer),
+                peer: hex(&peer.person),
                 online: true,
             });
         }
+        true
     }
 
-    fn unregister(&self, peer: &Id32, id: u64) {
+    /// Si ese equipo sigue siendo de quien era al conectar y no está de baja.
+    fn still(&self, peer: &Peer) -> bool {
+        allowed(&self.store(), peer)
+    }
+
+    fn unregister(&self, peer: &Peer, id: u64) {
+        let device = &peer.device;
         let mut conns = self.conns.lock().unwrap();
-        let Some(list) = conns.get_mut(peer) else {
+        let Some(list) = conns.get_mut(device) else {
             return;
         };
         list.retain(|l| l.id != id);
         let last = list.is_empty();
+        let left = !list.iter().any(|l| l.person == peer.person);
         if last {
-            conns.remove(peer);
-            self.versions.lock().unwrap().remove(peer);
-            self.activity.lock().unwrap().remove(peer);
-            self.asked.lock().unwrap().retain(|(p, _)| p != peer);
-            self.asked_keys.lock().unwrap().retain(|(p, _)| p != peer);
-            self.asked_profiles
-                .lock()
-                .unwrap()
-                .retain(|(p, _)| p != peer);
+            conns.remove(device);
+            self.forget_device(device);
         }
+        let online = conns.values().flatten().any(|l| l.person == peer.person);
         drop(conns);
-        if last {
+        if !online {
             self.emit(NodeEvent::PeerStatus {
-                peer: hex(peer),
+                peer: hex(&peer.person),
                 online: false,
             });
-            self.check_downloads(Some(peer));
-            self.voice_gone(peer);
         }
+        if last {
+            self.check_downloads(Some(device));
+        }
+        // Si hablaba con otro de sus equipos, sigue en la llamada.
+        let here = left && {
+            let voice = self.voice.lock().unwrap();
+            voice
+                .peers
+                .get(&peer.person)
+                .is_some_and(|p| p.device == *device)
+        };
+        if here {
+            self.voice_gone(&peer.person);
+        }
+    }
+
+    /// Lo que apunté de un equipo mientras estaba conectado.
+    fn forget_device(&self, device: &DeviceId) {
+        self.versions.lock().unwrap().remove(device);
+        self.held.lock().unwrap().retain(|(from, ..), _| from != device);
+        self.told.lock().unwrap().retain(|(to, _), _| to != device);
+        // Si vuelve, quizá sea en nombre de otro: que pida otra vez.
+        self.key_waiting.lock().unwrap().retain(|_, waiters| {
+            waiters.remove(device);
+            !waiters.is_empty()
+        });
+        self.waiting.lock().unwrap().retain(|_, waiters| {
+            waiters.retain(|w| w != device);
+            !waiters.is_empty()
+        });
+        self.activity.lock().unwrap().remove(device);
+        self.asked.lock().unwrap().retain(|(p, _)| p != device);
+        self.asked_keys.lock().unwrap().retain(|(p, _)| p != device);
+        self.asked_profiles.lock().unwrap().retain(|(p, _)| p != device);
     }
 }
 
 /// Envía perfiles en lotes: con sus claves y firmas post-cuánticas ocupan
 /// varios kilobytes cada uno.
 fn send_profiles(out: &Outbox, profiles: Vec<SignedProfile>) {
-    for batch in profiles.chunks(32) {
+    for batch in profiles.chunks(PROFILE_BATCH) {
         let _ = out.send(Msg::Profiles(batch.to_vec()));
+    }
+}
+
+fn send_device_profiles(out: &Outbox, profiles: Vec<(Id32, DeviceProfile)>) {
+    let profiles: Vec<DeviceProfile> = profiles.into_iter().map(|(_, p)| p).collect();
+    for batch in profiles.chunks(PROFILE_BATCH) {
+        let _ = out.send(Msg::DeviceProfiles(batch.to_vec()));
+    }
+}
+
+fn allowed(store: &Store, peer: &Peer) -> bool {
+    store.speaks_for(&peer.device, &peer.person).unwrap_or(false)
+}
+
+fn send_claims(out: &Outbox, claims: Vec<SignedClaim>) {
+    for batch in claims.chunks(CLAIMS_BATCH) {
+        let _ = out.send(Msg::Claims(batch.to_vec()));
     }
 }
 
@@ -5171,7 +6120,7 @@ async fn accept_loop(inner: Arc<Inner>) {
         let inner = inner.clone();
         rt::spawn(async move {
             match incoming.await {
-                Ok(conn) => run_conn(inner, conn, false).await,
+                Ok(conn) => run_conn(inner, conn, None).await,
                 Err(e) => debug!("conexión entrante fallida: {e}"),
             }
         });
@@ -5180,6 +6129,18 @@ async fn accept_loop(inner: Arc<Inner>) {
 
 /// Mantiene conexión con todos los usuarios conocidos, reintentando cada
 /// cierto tiempo con los que no están.
+/// A qué juega una persona, en el equipo que sea.
+fn playing_of<'a>(
+    activity: &'a HashMap<DeviceId, (Id32, Playing)>,
+    person: &Id32,
+) -> Option<&'a Playing> {
+    activity
+        .values()
+        .filter(|(who, _)| who == person)
+        .map(|(_, playing)| playing)
+        .max_by_key(|playing| playing.since)
+}
+
 fn activity_view(playing: &Playing) -> ActivityView {
     ActivityView {
         name: playing.name.clone(),
@@ -5249,18 +6210,39 @@ async fn games_loop(inner: Arc<Inner>) {
 
 async fn connect_loop(inner: Arc<Inner>) {
     while !inner.endpoint.is_closed() {
-        let peers = inner.store().known_peers(&inner.me).unwrap_or_default();
-        for peer in peers {
-            if inner.is_online(&peer) || !inner.dialing.lock().unwrap().insert(peer) {
+        let known = inner.store().known_peers(&inner.me).unwrap_or_default();
+        // Un mismo equipo lo pueden dar por suyo varias personas: vale que
+        // conteste como cualquiera de ellas.
+        let mut devices: HashMap<DeviceId, Vec<Id32>> = HashMap::new();
+        for (person, device) in known {
+            if device != inner.device {
+                devices.entry(device).or_default().push(person);
+            }
+        }
+        for (device, people) in devices {
+            if inner.device_online(&device) || !inner.dialing.lock().unwrap().insert(device) {
                 continue;
             }
             let inner = inner.clone();
             rt::spawn(async move {
-                dial(&inner, peer).await;
-                inner.dialing.lock().unwrap().remove(&peer);
+                dial(&inner, device, people).await;
+                inner.dialing.lock().unwrap().remove(&device);
             });
         }
         inner.check_downloads(None);
+        let due = inner.store().show_due_profiles(now_ms());
+        match due {
+            Ok(people) if people.is_empty() => {}
+            Ok(people) => {
+                if people.contains(&inner.me)
+                    && let Err(e) = inner.settle_profile()
+                {
+                    warn!("no se pudo poner al día mi perfil: {e}");
+                }
+                inner.emit(NodeEvent::Changed);
+            }
+            Err(e) => warn!("no se pudo mirar qué perfiles toca enseñar: {e}"),
+        }
         tokio::select! {
             _ = inner.kick.notified() => {}
             _ = rt::sleep(RECONNECT_EVERY) => {}
@@ -5268,51 +6250,138 @@ async fn connect_loop(inner: Arc<Inner>) {
     }
 }
 
-async fn dial(inner: &Arc<Inner>, peer: Id32) {
-    let stored = inner.store().addr(&peer).ok().flatten();
-    let addr = match stored.and_then(|b| postcard::from_bytes::<EndpointAddr>(&b).ok()) {
-        Some(addr) => addr,
-        None => match PublicKey::from_bytes(&peer) {
-            Ok(id) => EndpointAddr::new(id),
-            Err(_) => return,
-        },
+/// Llama a un equipo que creo de alguna de esas personas, a la vez donde lo
+/// vi la última vez y donde decían sus códigos. Conteste donde conteste, la
+/// conexión demuestra que tiene esa clave.
+async fn dial(inner: &Arc<Inner>, peer: DeviceId, people: Vec<Id32>) {
+    let Ok(id) = PublicKey::from_bytes(&peer.0) else {
+        return;
     };
+    let mut addr = EndpointAddr::new(id);
+    {
+        let store = inner.store();
+        let saved = store.addr(&peer).ok().flatten();
+        let hints = people.iter().filter_map(|p| store.hint(p, &peer).ok().flatten());
+        for data in saved.into_iter().chain(hints) {
+            if let Ok(other) = postcard::from_bytes::<EndpointAddr>(&data)
+                && other.id == id
+            {
+                addr.addrs.extend(other.addrs);
+            }
+        }
+    }
     match rt::timeout(DIAL_TIMEOUT, inner.endpoint.connect(addr, ALPN)).await {
-        Ok(Ok(conn)) => run_conn(inner.clone(), conn, true).await,
-        Ok(Err(e)) => debug!("no se pudo conectar con {}: {e}", hex(&peer)),
-        Err(_) => debug!("tiempo agotado conectando con {}", hex(&peer)),
+        Ok(Ok(conn)) => run_conn(inner.clone(), conn, Some(people)).await,
+        Ok(Err(e)) => debug!("no se pudo conectar con {peer:?}: {e}"),
+        Err(_) => debug!("tiempo agotado conectando con {peer:?}"),
+    }
+}
+
+/// Lo primero que dice quien conecta, hasta su versión incluida.
+struct Opening {
+    person: Id32,
+    /// Lo que hay que atender en cuanto quede apuntada la conexión.
+    msgs: Vec<Msg>,
+}
+
+/// Averigua de quién es el equipo con el que hablo. `None` si hay que colgar.
+/// Hasta entonces no se le cuenta ni se le admite nada más.
+async fn identify(
+    inner: &Inner,
+    device: &DeviceId,
+    recv: &mut RecvStream,
+    open: &mut Stream,
+) -> Option<Opening> {
+    let mut msgs = Vec::new();
+    let mut iam = None;
+    loop {
+        match read_msg(recv, open).await {
+            Ok(Some(Msg::Iam { person, root, device })) if iam.is_none() => {
+                iam = Some((person, root, device));
+            }
+            Ok(Some(Msg::Iam { .. })) => return None,
+            Ok(Some(msg @ Msg::Hello { .. })) if msgs.is_empty() => msgs.push(msg),
+            Ok(Some(msg @ Msg::Version(_))) => {
+                msgs.push(msg);
+                break;
+            }
+            // Todas las versiones publicadas dicen la suya. Quien no, es la
+            // persona de su clave y no entiende nada nuevo.
+            Ok(Some(msg)) => {
+                msgs.extend([Msg::Version(0), msg]);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    let Some((person, root, cert)) = iam else {
+        return Some(Opening { person: device.0, msgs });
+    };
+    let online = inner.people_online();
+    let known = inner.store().introduce(&person, &root, &cert, device, &inner.me, &online);
+    match known {
+        Ok(true) => Some(Opening { person, msgs }),
+        Ok(false) => {
+            debug!("{device:?} dice ser de alguien y no lo demuestra");
+            None
+        }
+        Err(e) => {
+            warn!("no se pudo mirar de quién es {device:?}: {e}");
+            None
+        }
     }
 }
 
 /// Atiende una conexión hasta que se cierra.
-async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
-    let peer = *conn.remote_id().as_bytes();
-    if peer == inner.me {
+///
+/// `expected`: si la abro yo, las personas a las que llamo.
+async fn run_conn(inner: Arc<Inner>, conn: Connection, expected: Option<Vec<Id32>>) {
+    let dialer = expected.is_some();
+    let device = DeviceId(*conn.remote_id().as_bytes());
+    if device == inner.device {
         return;
     }
+    let introduction = match inner.introduction() {
+        Ok(introduction) => introduction,
+        Err(e) => {
+            warn!("no puedo presentarme a {device:?}: {e}");
+            return;
+        }
+    };
     let (out, mut outbox) = mpsc::unbounded_channel::<Msg>();
     let _ = out.send(Msg::Hello {
         addr: inner.endpoint.addr(),
     });
+    if let Some(iam) = introduction {
+        let _ = out.send(iam);
+    }
     let _ = out.send(Msg::Version(PROTO_VERSION));
 
     // Quien llama abre el stream; el otro lo acepta al recibir el `Hello`.
-    let streams = if dialer {
-        conn.open_bi().await
-    } else {
-        conn.accept_bi().await
-    };
+    let streams = rt::timeout(HANDSHAKE_TIMEOUT, async {
+        if dialer {
+            conn.open_bi().await
+        } else {
+            conn.accept_bi().await
+        }
+    })
+    .await;
     let (mut send, mut recv) = match streams {
-        Ok(s) => s,
-        Err(e) => {
-            debug!("no se pudo abrir el stream con {}: {e}", hex(&peer));
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            debug!("no se pudo abrir el stream con {device:?}: {e}");
+            return;
+        }
+        Err(_) => {
+            debug!("tiempo agotado esperando el stream de {device:?}");
+            conn.close(0u32.into(), b"tarde");
             return;
         }
     };
 
     let keys = rt::timeout(
         HANDSHAKE_TIMEOUT,
-        handshake(&mut send, &mut recv, dialer, &inner.me, &peer),
+        handshake(&mut send, &mut recv, dialer, &inner.device, &device),
     )
     .await;
     let crate::proto::Channel {
@@ -5323,11 +6392,11 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
     } = match keys {
         Ok(Ok(keys)) => keys,
         Ok(Err(e)) => {
-            debug!("acuerdo de claves fallido con {}: {e}", hex(&peer));
+            debug!("acuerdo de claves fallido con {device:?}: {e}");
             return;
         }
         Err(_) => {
-            debug!("tiempo agotado acordando claves con {}", hex(&peer));
+            debug!("tiempo agotado acordando claves con {device:?}");
             return;
         }
     };
@@ -5341,14 +6410,33 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
         let _ = send.finish();
     });
 
-    let id = inner.next_conn.fetch_add(1, Ordering::Relaxed);
-    if let Err(e) = inner.greet(&peer, &out) {
-        warn!("error preparando la conexión con {}: {e}", hex(&peer));
+    let opening = rt::timeout(HANDSHAKE_TIMEOUT, identify(&inner, &device, &mut recv, &mut open));
+    let Ok(Some(Opening { person, msgs })) = opening.await else {
+        writer.abort();
+        conn.close(0u32.into(), b"quien");
+        return;
+    };
+    let peer = Peer { device, person };
+    if let Some(expected) = expected {
+        // Un código decía que aquí estaba alguien que no está.
+        for other in expected.iter().filter(|p| **p != person) {
+            if let Err(e) = inner.store().drop_hint(other, &device) {
+                warn!("no se pudo olvidar una dirección: {e}");
+            }
+        }
+        if !expected.contains(&person) {
+            writer.abort();
+            conn.close(0u32.into(), b"quien");
+            return;
+        }
     }
-    inner.register(
+
+    let id = inner.next_conn.fetch_add(1, Ordering::Relaxed);
+    let registered = inner.register(
         peer,
         Arc::new(Link {
             id,
+            person,
             out: out.clone(),
             conn: conn.clone(),
             voice_tx,
@@ -5357,11 +6445,33 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
             video_skip: [AtomicBool::new(true), AtomicBool::new(true)],
         }),
     );
+    // Un equipo dado de baja no entra: ni recibe ni da nada.
+    if !registered {
+        writer.abort();
+        conn.close(0u32.into(), b"baja");
+        return;
+    }
+    // Puede ser la primera vez que este equipo sabe que no es el único mío.
+    if person == inner.me
+        && let Err(e) = inner.settle_profile()
+    {
+        warn!("no se pudo poner al día mi perfil: {e}");
+    }
+    // Su versión va delante: con ella salen las cuentas que le interesan,
+    // sin las que no entendería lo demás.
+    for msg in msgs.iter().filter(|m| matches!(m, Msg::Hello { .. } | Msg::Version(_))) {
+        if let Err(e) = inner.handle(&peer, msg.clone(), &out) {
+            warn!("error atendiendo a {device:?}: {e}");
+        }
+    }
+    if let Err(e) = inner.greet(&peer, &out) {
+        warn!("error preparando la conexión con {device:?}: {e}");
+    }
     if let Err(e) = inner
         .fetch_wanted(&peer)
         .and_then(|_| inner.voice_hello(&peer))
     {
-        warn!("error preparando la conexión con {}: {e}", hex(&peer));
+        warn!("error preparando la conexión con {device:?}: {e}");
     }
 
     // La voz llega en paquetes sueltos, fuera del stream de mensajes.
@@ -5393,16 +6503,35 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, dialer: bool) {
         })
     };
 
+    for msg in msgs {
+        if !matches!(msg, Msg::Hello { .. } | Msg::Version(_))
+            && let Err(e) = inner.handle(&peer, msg, &out)
+        {
+            warn!("error atendiendo a {device:?}: {e}");
+        }
+    }
     loop {
         match read_msg(&mut recv, &mut open).await {
             Ok(Some(msg)) => {
+                // Cortar la conexión no deshace lo que ya había llegado.
+                if !inner.still(&peer) {
+                    break;
+                }
+                match msg {
+                    // La versión se dice una vez: responder cuesta mucho más
+                    // que repetirla.
+                    Msg::Version(_) => continue,
+                    // Ya sé con quién hablo, y eso no cambia.
+                    Msg::Iam { .. } => break,
+                    _ => {}
+                }
                 if let Err(e) = inner.handle(&peer, msg, &out) {
-                    warn!("error atendiendo a {}: {e}", hex(&peer));
+                    warn!("error atendiendo a {device:?}: {e}");
                 }
             }
             Ok(None) => break,
             Err(e) => {
-                debug!("conexión con {} interrumpida: {e}", hex(&peer));
+                debug!("conexión con {device:?} interrumpida: {e}");
                 break;
             }
         }
@@ -5431,8 +6560,9 @@ fn encode_addr(addr: &EndpointAddr) -> Vec<u8> {
 
 impl Call {
     /// Mi estado tal como lo ven los demás.
-    fn state(&self) -> PeerVoice {
+    fn state(&self, device: DeviceId) -> PeerVoice {
         PeerVoice {
+            device,
             server: self.server,
             channel: self.channel,
             // Quien no oye tampoco habla.
@@ -5484,4 +6614,1204 @@ fn parse_id(s: &str) -> Result<Id32> {
 
 fn net(e: impl std::fmt::Display) -> Error {
     Error::Net(e.to_string())
+}
+
+#[cfg(test)]
+mod baja_tests {
+    use super::*;
+    use crate::{account::Root, event::Event};
+
+    async fn start(dir: &tempfile::TempDir, name: &str) -> Node {
+        let node = Node::start(Config {
+            data_dir: dir.path().to_path_buf(),
+            network: Network::Local,
+            db_key: None,
+            audio: Some(Arc::new(crate::voice::SilentHost)),
+            games: false,
+        })
+        .await
+        .unwrap();
+        node.set_name(name).unwrap();
+        node
+    }
+
+    async fn eventually(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..300 {
+            if check() {
+                return;
+            }
+            rt::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no se cumplió a tiempo: {what}");
+    }
+
+    /// Beto escribe en un servidor y da de baja ese equipo. Quien entra
+    /// después recibe lo que escribió antes, y nada de lo falso.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn quien_entra_tras_una_baja_recibe_lo_bueno() {
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        let channel = a.channels(&server).unwrap()[0].id.clone();
+        let count = |n: &Node| {
+            n.messages(&server, Some(&channel), None, 100).map_or(0, |m| m.len())
+        };
+        eventually("Beto entra", || b.channels(&server).is_ok_and(|c| !c.is_empty())).await;
+        for n in 0..5 {
+            b.send_message(&server, Some(&channel), &format!("bueno {n}"), None).unwrap();
+        }
+        eventually("Ana los tiene", || count(&a) == 5).await;
+
+        let root = Root::from_seed(&[8; 64]);
+        b.inner.adopt_root(&root).unwrap();
+        eventually("Ana conoce la principal", || {
+            a.inner.store().root_pin(&b.inner.me).unwrap().is_some()
+        })
+        .await;
+        let device = b.inner.device;
+        let cut = a.inner.store().cut_here(&log, &AuthorId(device.0)).unwrap();
+        let last = cut.seq;
+        let baja = SignedClaim::revoke(&b.inner.me, root.signer(), device, Some(cut), now_ms());
+        let from = Peer { device: a.inner.device, person: a.inner.me };
+        a.inner.learn_claims(&from, vec![baja], &mpsc::unbounded_channel().0).unwrap();
+        eventually("Ana corta con ese equipo", || !a.inner.device_online(&device)).await;
+
+        let c = start(&dirs[2], "Carla").await;
+        c.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        eventually("Carla recibe lo de antes", || count(&c) == 5).await;
+        assert!(c.inner.store().is_revoked(&device.0, &device).unwrap());
+        // Y fue comprobando la huella, no por llegar antes que la baja.
+        assert_eq!(c.inner.store().vouched_count(), last as i64);
+
+        // Lo que firme ahora, con un número nuevo o repetido, no entra.
+        for seq in [last, last + 1] {
+            let body = EventBody {
+                log,
+                author: AuthorId(device.0),
+                seq,
+                ts: 1,
+                payload: Payload::MemberLeave,
+            };
+            let raw = Event::sign_raw(&b.inner.sk, &b.inner.pq, None, postcard::to_stdvec(&body).unwrap());
+            let (out, _rx) = mpsc::unbounded_channel();
+            c.inner.ingest_all(&from, vec![raw], true, &out).unwrap();
+            assert_eq!(c.inner.store().author_seq(&log, &AuthorId(device.0)).unwrap(), last);
+        }
+        assert_eq!(c.members(&server).unwrap().len(), 3);
+        for n in [a, b, c] {
+            n.shutdown().await;
+        }
+    }
+
+    /// Quien aloja borra las invitaciones de antes de la baja y se queda con
+    /// las de después, aunque conozca la baja más tarde.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn el_que_aloja_anula_las_invitaciones_de_antes() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        a.set_server_hosted(&server, true).unwrap();
+        b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        // Los canales llegan antes que su alta, y sin ella no puede invitar.
+        eventually("Beto entra", || {
+            b.inner.store().is_member(&log, &b.inner.me).unwrap()
+        })
+        .await;
+        let token = |code: &str| ServerInvite::decode(code).unwrap().token;
+        let ok = |n: &Node, t: &[u8; 16]| n.inner.store().invite_ok(&log, t, now_ms()).unwrap();
+        let old = token(&b.create_invite(&server, None, None).await.unwrap());
+        eventually("la tiene quien aloja", || ok(&a, &old)).await;
+
+        // Beto quita otro equipo suyo y hace una invitación nueva.
+        let root = Root::from_seed(&[8; 64]);
+        b.inner.adopt_root(&root).unwrap();
+        let baja = SignedClaim::revoke(&b.inner.me, root.signer(), DeviceId([5; 32]), None, now_ms());
+        let from = Peer { device: DeviceId([6; 32]), person: b.inner.me };
+        b.inner.learn_claims(&from, vec![baja], &mpsc::unbounded_channel().0).unwrap();
+        assert!(!ok(&b, &old));
+        eventually("se anula", || !ok(&a, &old)).await;
+        let new = token(&b.create_invite(&server, None, None).await.unwrap());
+        eventually("la nueva vale", || ok(&a, &new)).await;
+        for n in [a, b] {
+            n.shutdown().await;
+        }
+    }
+
+    // ── Revisión de seguridad ──
+    /// El ladrón deja abierta una conexión sin terminar de saludar. Le dan de
+    /// baja, y entonces la termina.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rev_conexion_a_medias_no_sobrevive_a_la_baja() {
+        use crate::{event::open_payload, proto::{read_msg, write_msg}};
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        let channel = a.channels(&server).unwrap()[0].id.clone();
+        let root = Root::from_seed(&[8; 64]);
+        b.inner.adopt_root(&root).unwrap();
+        eventually("raíz", || a.inner.store().root_pin(&b.inner.me).unwrap().is_some()).await;
+
+        // Su copia de la clave: los dos a la vez se quitarían los paquetes.
+        b.shutdown().await;
+        eventually("Beto se va", || !a.inner.device_online(&b.inner.device)).await;
+        let ladron = Endpoint::builder(presets::Minimal)
+            .secret_key(b.inner.sk.clone())
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let conn = ladron.connect(a.inner.endpoint.addr(), ALPN).await.unwrap();
+        rt::sleep(Duration::from_secs(1)).await;
+
+        let device = b.inner.device;
+        let cut = a.inner.store().cut_here(&log, &AuthorId(device.0)).unwrap();
+        let baja = SignedClaim::revoke(&b.inner.me, root.signer(), device, Some(cut), now_ms());
+        let from = Peer { device: a.inner.device, person: a.inner.me };
+        a.inner.learn_claims(&from, vec![baja], &mpsc::unbounded_channel().0).unwrap();
+        assert!(a.inner.store().is_revoked(&device.0, &device).unwrap());
+        eventually("corta las que conocía", || !a.inner.device_online(&device)).await;
+        a.send_message(&server, Some(&channel), "secreto posterior", None).unwrap();
+
+        // Termina de saludar dentro del plazo: por tiempo no se le corta.
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let Ok(mut ch) = handshake(&mut send, &mut recv, true, &device, &a.inner.device).await else {
+            // Se le corta nada más saludar; si no, no habría probado nada.
+            let why = conn.close_reason();
+            assert!(
+                matches!(&why, Some(iroh::endpoint::ConnectionError::ApplicationClosed(c)) if c.reason == "baja"),
+                "{why:?}"
+            );
+            a.shutdown().await;
+            return;
+        };
+        let _ = write_msg(&mut send, &mut ch.seal, &Msg::Version(PROTO_VERSION)).await;
+        let _ = write_msg(&mut send, &mut ch.seal, &Msg::Summary { full: true, logs: vec![] }).await;
+        let mut sealed = Vec::new();
+        let mut leido = false;
+        let end = Instant::now() + Duration::from_secs(20);
+        while !leido && Instant::now() < end {
+            let Ok(Ok(Some(msg))) = rt::timeout(Duration::from_secs(5), read_msg(&mut recv, &mut ch.open)).await else { break };
+            match msg {
+                Msg::Events(evs) => {
+                    for e in evs {
+                        let body = crate::event::decode_body(&e.body).unwrap();
+                        if let Payload::Sealed { epoch, data } = body.payload {
+                            let _ = write_msg(&mut send, &mut ch.seal, &Msg::KeyRequest { log, epochs: vec![epoch] }).await;
+                            sealed.push((body.author, body.seq, data));
+                        }
+                    }
+                }
+                Msg::Keys { keys, .. } => {
+                    for k in &keys {
+                        for (author, seq, data) in &sealed {
+                            if let Some(Payload::Message { text, .. }) = open_payload(k, &log, author, *seq, data) {
+                                leido |= text == "secreto posterior";
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(!leido && sealed.is_empty());
+        assert!(!a.inner.device_online(&device));
+
+        // Y quien conecta y no dice nada no se queda colgado para siempre.
+        let mudo = Endpoint::builder(presets::Minimal)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let conn = mudo.connect(a.inner.endpoint.addr(), ALPN).await.unwrap();
+        let closed = rt::timeout(HANDSHAKE_TIMEOUT + Duration::from_secs(5), conn.closed());
+        assert!(closed.await.is_ok());
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    /// Tras dar de baja el equipo que aloja, los códigos ya no llevan a él.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rev_las_invitaciones_no_llevan_al_equipo_robado() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        a.set_server_hosted(&server, true).unwrap();
+        b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        eventually("aloja", || b.inner.store().host_of(&log).unwrap() == Some(a.inner.device)).await;
+        let root = Root::from_seed(&[8; 64]);
+        a.inner.adopt_root(&root).unwrap();
+        eventually("raíz", || b.inner.store().root_pin(&a.inner.me).unwrap().is_some()).await;
+        let robado = a.inner.device;
+        let cut = b.inner.store().cut_here(&log, &AuthorId(robado.0)).unwrap();
+        let baja = SignedClaim::revoke(&a.inner.me, root.signer(), robado, Some(cut), now_ms());
+        let from = Peer { device: b.inner.device, person: b.inner.me };
+        b.inner.learn_claims(&from, vec![baja], &mpsc::unbounded_channel().0).unwrap();
+        assert!(b.inner.store().is_revoked(&robado.0, &robado).unwrap());
+        let code = b.create_invite(&server, None, None).await.unwrap();
+        let invite = ServerInvite::decode(&code).unwrap();
+        assert_eq!((invite.who.person, invite.who.via.len()), (b.inner.me, 0));
+        assert!(b.servers().unwrap()[0].host.is_none());
+        assert!(b.inner.store().invite_ok(&log, &invite.token, now_ms()).unwrap());
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    /// Alguien con la clave copiada no puede darle a mi nodo otra principal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rev_nadie_me_pone_otra_principal() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = start(&dir, "Ana").await;
+        let words = a.phrase_show("es", true).unwrap();
+        assert_eq!(a.phrase_state().unwrap(), "pending");
+        let me = Signer { sk: &a.inner.sk, pq: &a.inner.pq };
+        let falsa = Root::from_seed(&[66; 64]);
+        let claim = SignedClaim::root(me, &falsa);
+        let from = Peer { device: DeviceId([1; 32]), person: [1; 32] };
+        a.inner.learn_claims(&from, vec![claim], &mpsc::unbounded_channel().0).unwrap();
+        assert_eq!(a.phrase_state().unwrap(), "pending");
+        assert!(a.inner.store().root_conflict(&a.inner.me).unwrap());
+        a.shutdown().await;
+        drop(a);
+        // Ni al reiniciar se pierden mis palabras, y siguen valiendo.
+        let a = start(&dir, "Ana").await;
+        let ask: Vec<_> = [0, 1, 2].iter().map(|n| (*n, words[*n].clone())).collect();
+        a.phrase_confirm(&ask).unwrap();
+        assert_eq!(a.phrase_state().unwrap(), "done");
+        assert_ne!(a.inner.store().root_pin(&a.inner.me).unwrap(), Some(falsa.pin()));
+        a.shutdown().await;
+    }
+
+    /// Quien pregunta por alguien recibe también sus declaraciones, unas pocas veces por conexión.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn al_pedir_un_perfil_llegan_sus_equipos_y_bajas() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let server = a.create_server("Amikos").unwrap();
+        b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        let root = Root::from_seed(&[8; 64]);
+        b.inner.adopt_root(&root).unwrap();
+        eventually("raíz", || a.inner.store().root_pin(&b.inner.me).unwrap().is_some()).await;
+        let sk = SecretKey::from_bytes(&[5; 32]);
+        let pq = PqSigner::from_seed(&[5; 32]);
+        let other = DeviceId(*sk.public().as_bytes());
+        let from = Peer { device: b.inner.device, person: b.inner.me };
+        let signer = Signer { sk: &sk, pq: &pq };
+        a.inner
+            .learn_claims(&from, vec![
+                SignedClaim::device(&b.inner.me, root.signer(), signer, 1),
+                SignedClaim::revoke(&b.inner.me, root.signer(), other, None, 2),
+            ], &mpsc::unbounded_channel().0)
+            .unwrap();
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let mut ask = || {
+            a.inner.handle(&from, Msg::ProfileRequest(vec![b.inner.me]), &out).unwrap();
+            let (mut profiles, mut claims) = (0, 0);
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    Msg::Profiles(p) => profiles += p.len(),
+                    Msg::Claims(c) => {
+                        assert_eq!(profiles, 0, "las declaraciones van delante");
+                        claims += c.len();
+                    }
+                    _ => {}
+                }
+            }
+            (profiles, claims)
+        };
+        for _ in 0..TELL_TIMES {
+            assert_eq!(ask(), (1, 3));
+        }
+        assert_eq!(ask(), (1, 0));
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    /// Decir la versión muchas veces no multiplica la respuesta.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_version_se_atiende_una_vez() {
+        use crate::proto::{read_msg, write_msg};
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = start(&dir, "Ana").await;
+        a.inner.adopt_root(&Root::from_seed(&[8; 64])).unwrap();
+        let sk = SecretKey::from_bytes(&[5; 32]);
+        let me = DeviceId(*sk.public().as_bytes());
+        let other = Endpoint::builder(presets::Minimal)
+            .secret_key(sk)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let conn = other.connect(a.inner.endpoint.addr(), ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let mut ch = handshake(&mut send, &mut recv, true, &me, &a.inner.device).await.unwrap();
+        for _ in 0..50 {
+            write_msg(&mut send, &mut ch.seal, &Msg::Version(PROTO_VERSION)).await.unwrap();
+        }
+        let mut claims = 0;
+        while let Ok(Ok(Some(msg))) =
+            rt::timeout(Duration::from_secs(2), read_msg(&mut recv, &mut ch.open)).await
+        {
+            claims += usize::from(matches!(msg, Msg::Claims(_)));
+        }
+        assert_eq!(claims, 1);
+        a.shutdown().await;
+    }
+
+    // ── Segunda revisión ──
+
+    /// Carla entra en el servidor con Ana desconectada, y después se da de
+    /// baja su equipo. Cuando Ana vuelve, Beto le cuenta la baja ANTES de que
+    /// ella sepa que Carla es miembro: la descarta, y la pide al saberlo.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rev2_la_baja_llega_a_quien_estaba_desconectado() {
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let server = b.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        a.join_server(&b.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        eventually("Ana dentro", || a.inner.store().is_member(&log, &a.inner.me).unwrap()).await;
+        // Beto la llamaría cada poco, y una segunda conexión repetiría las
+        // declaraciones por suerte. Marcada como «ya llamando», no lo hace.
+        assert!(b.inner.dialing.lock().unwrap().insert(a.inner.device));
+        a.shutdown().await;
+        drop(a);
+
+        // Carla entra; su equipo se da de baja y Beto lo sabe.
+        let c = start(&dirs[2], "Carla").await;
+        c.join_server(&b.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        let root = Root::from_seed(&[8; 64]);
+        c.inner.adopt_root(&root).unwrap();
+        eventually("raíz", || b.inner.store().root_pin(&c.inner.me).unwrap().is_some()).await;
+        let robado = c.inner.device;
+        eventually("Carla dentro", || c.inner.store().is_member(&log, &c.inner.me).unwrap()).await;
+        rt::sleep(Duration::from_secs(1)).await;
+        let cut = b.inner.store().cut_here(&log, &AuthorId(robado.0)).unwrap();
+        let baja = SignedClaim::revoke(&c.inner.me, root.signer(), robado, Some(cut), now_ms());
+        let from = Peer { device: DeviceId([1; 32]), person: c.inner.me };
+        b.inner.learn_claims(&from, vec![baja], &mpsc::unbounded_channel().0).unwrap();
+        eventually("Beto corta", || !b.inner.device_online(&robado)).await;
+
+        // Vuelve Ana y se pone al día con Beto, que sigue conectado.
+        let a = start(&dirs[0], "Ana").await;
+        eventually("Ana sabe que Carla es miembro", || {
+            a.inner.store().is_member(&log, &c.inner.me).unwrap()
+        })
+        .await;
+        eventually("Ana conoce la baja", || a.inner.store().is_revoked(&robado.0, &robado).unwrap()).await;
+        assert!(a.inner.device_online(&b.inner.device), "sin otra conexión con Beto");
+
+        // El equipo robado no conecta con ella ni lee lo nuevo.
+        let channel = a.channels(&server).unwrap()[0].id.clone();
+        a.send_message(&server, Some(&channel), "secreto posterior", None).unwrap();
+        rt::sleep(Duration::from_secs(12)).await;
+        assert!(!a.inner.device_online(&robado));
+        assert!(
+            c.messages(&server, Some(&channel), None, 100)
+                .unwrap()
+                .iter()
+                .all(|m| m.text != "secreto posterior")
+        );
+        for n in [a, b, c] {
+            n.shutdown().await;
+        }
+    }
+
+    /// Lo que conté siendo un desconocido pudo olvidarse. Al escribir por
+    /// primera vez, en la misma conexión, me lo vuelven a preguntar.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lo_olvidado_se_pide_al_empezar_a_hablar() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let root = Root::from_seed(&[8; 64]);
+        b.inner.adopt_root(&root).unwrap();
+        let otro = DeviceId([5; 32]);
+        let baja = SignedClaim::revoke(&b.inner.me, root.signer(), otro, None, now_ms());
+        b.inner.store().adopt_claim(&baja, &b.inner.me).unwrap();
+        b.add_contact(&a.friend_code().await).unwrap();
+        let beto = b.inner.me;
+        eventually("la baja llega", || a.inner.store().has_revoked(&beto).unwrap()).await;
+        assert!(!a.inner.store().related(&beto, &a.inner.me).unwrap());
+        a.inner.store().forget(&beto);
+        assert!(!a.inner.store().has_revoked(&beto).unwrap());
+        b.send_message(&hex(&dm_log_id(&b.inner.me, &a.inner.me)), None, "hola", None).unwrap();
+        eventually("llega otra vez", || a.inner.store().has_revoked(&beto).unwrap()).await;
+        for n in [a, b] {
+            n.shutdown().await;
+        }
+    }
+
+    // ── Varios equipos ──
+
+    async fn open(dir: &tempfile::TempDir) -> Node {
+        Node::start(Config {
+            data_dir: dir.path().to_path_buf(),
+            network: Network::Local,
+            db_key: None,
+            audio: Some(Arc::new(crate::voice::SilentHost)),
+            games: false,
+        })
+        .await
+        .unwrap()
+    }
+
+    /// Otro equipo de la persona de `first`, como lo dejará «unir un equipo».
+    async fn second(dir: &tempfile::TempDir, first: &Node, root: &Root) -> Node {
+        let n = open(dir).await;
+        let signer = Signer { sk: &n.inner.sk, pq: &n.inner.pq };
+        let cert = SignedClaim::device(&first.inner.me, root.signer(), signer, 1);
+        let mut claims = first.inner.store().claims_for(&first.inner.me, &first.inner.me).unwrap();
+        claims.push(cert);
+        for claim in &claims {
+            n.inner.store().adopt_claim(claim, &first.inner.me).unwrap();
+        }
+        n.inner.store().set_own_person(&first.inner.me);
+        n.shutdown().await;
+        drop(n);
+        let n = open(dir).await;
+        assert_eq!(n.inner.me, first.inner.me);
+        assert_ne!(n.inner.device, first.inner.device);
+        n
+    }
+
+    /// Beto habla desde un segundo equipo y para todos es Beto. Después quita
+    /// el primero, y quien recibe su código nunca habla con quien lo tiene.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn el_segundo_equipo_se_presenta_y_su_codigo_no_lleva_al_primero() {
+        let dirs: Vec<_> = (0..4).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let root = Root::from_seed(&[8; 64]);
+        b.inner.adopt_root(&root).unwrap();
+        let beto = b.inner.me;
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        let channel = a.channels(&server).unwrap()[0].id.clone();
+        b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        eventually("Beto entra", || a.inner.store().is_member(&log, &beto).unwrap()).await;
+        let b2 = second(&dirs[2], &b, &root).await;
+        b2.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        eventually("sus dos equipos", || a.inner.links_of(&beto).len() == 2).await;
+        assert_eq!(a.members(&server).unwrap().len(), 2, "es la misma persona");
+        // Los canales llegan antes que su alta, y sin ella no puede escribir.
+        eventually("se ve dentro", || b2.inner.store().is_member(&log, &beto).unwrap()).await;
+        b2.send_message(&server, Some(&channel), "desde el portátil", None).unwrap();
+        let ve = |n: &Node, text: &str| {
+            n.messages(&server, Some(&channel), None, 100)
+                .is_ok_and(|l| l.iter().any(|m| m.text == text && m.author == hex(&beto)))
+        };
+        eventually("Ana lo lee", || ve(&a, "desde el portátil")).await;
+        eventually("y su primer equipo", || ve(&b, "desde el portátil")).await;
+        b2.set_name("Otro").unwrap();
+        let nombre = |n: &Node, id: &Id32| n.inner.store().own_profile(id).unwrap().name;
+        eventually("Ana ve el nombre nuevo", || nombre(&a, &beto) == "Otro").await;
+        eventually("y su primer equipo", || b.me().unwrap().name == "Otro").await;
+
+        // Da de baja el primero. Ana se entera por el segundo.
+        let robado = b.inner.device;
+        let cut = a.inner.store().cut_here(&log, &AuthorId(beto)).unwrap();
+        let baja = |cut| SignedClaim::revoke(&beto, root.signer(), robado, cut, now_ms());
+        let yo = Peer { device: robado, person: beto };
+        b2.inner.learn_claims(&yo, vec![baja(None), baja(Some(cut))], &mpsc::unbounded_channel().0).unwrap();
+        eventually("Ana corta con él", || !a.inner.device_online(&robado)).await;
+        assert!(a.inner.device_online(&b2.inner.device));
+
+        // Su código ya no nombra ese equipo, y Carla, que no conoce a nadie,
+        // no deja entrar a quien lo tiene aunque llame él primero.
+        let code = b2.friend_code().await;
+        assert!(code.starts_with("fzu2_"));
+        let c = start(&dirs[3], "Carla").await;
+        // Con el portátil apagado nadie le puede contar la baja a Carla.
+        b2.shutdown().await;
+        drop(b2);
+        c.add_contact(&code).unwrap();
+        b.add_contact(&c.friend_code().await).unwrap();
+        rt::sleep(Duration::from_secs(3)).await;
+        assert!(!c.inner.device_online(&robado));
+        assert!(!c.inner.store().is_revoked(&beto, &robado).unwrap());
+        let b2 = open(&dirs[2]).await;
+        b2.add_contact(&c.friend_code().await).unwrap();
+        eventually("Carla habla con Beto", || c.inner.device_online(&b2.inner.device)).await;
+        eventually("y sabe la baja", || c.inner.store().is_revoked(&beto, &robado).unwrap()).await;
+        rt::sleep(Duration::from_secs(3)).await;
+        assert!(!c.inner.device_online(&robado));
+        assert_eq!(c.contacts().unwrap()[0].id, hex(&beto));
+        // Y con su invitación se entra por él.
+        let invite = b2.create_invite(&server, None, None).await.unwrap();
+        assert!(invite.starts_with("fzs2_"));
+        c.join_server(&invite).await.unwrap();
+        for n in [a, b, b2, c] {
+            n.shutdown().await;
+        }
+    }
+
+    /// Beto cambia su perfil desde el segundo equipo. Con él en manos de un
+    /// ladrón, lo quita desde el primero y vuelve lo que él había elegido. Con
+    /// el primero robado, queda el último del otro, y quien conoce a Beto
+    /// después lo ve igual, con su foto.
+    #[tokio::test]
+    async fn el_perfil_se_cambia_desde_cualquier_equipo() {
+        let _libre = crate::store::SinFreno::new();
+        let foto = |n: u8| {
+            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+            png.extend([n; 40]);
+            png
+        };
+        for roban_el_primero in [false, true] {
+            let dirs: Vec<_> = (0..4).map(|_| tempfile::TempDir::new().unwrap()).collect();
+            let a = start(&dirs[0], "Ana").await;
+            let b = start(&dirs[1], "Beto").await;
+            b.set_avatar(Some(&foto(1))).unwrap();
+            let root = Root::from_seed(&[8; 64]);
+            b.inner.adopt_root(&root).unwrap();
+            let beto = b.inner.me;
+            let server = a.create_server("Amikos").unwrap();
+            let log = parse_id(&server).unwrap();
+            b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+            eventually("Beto entra", || a.inner.store().is_member(&log, &beto).unwrap()).await;
+            let b2 = second(&dirs[2], &b, &root).await;
+            b2.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+            b2.add_contact(&b.friend_code().await).ok();
+            let ve = |n: &Node, name: &str, n_foto: u8| {
+                let store = n.inner.store();
+                let own = store.own_profile(&beto).unwrap();
+                own.name == name
+                    && own.avatar == Some(blob_hash(&foto(n_foto)))
+                    && !store.missing_blobs(&n.inner.me).unwrap().contains(&own.avatar.unwrap())
+            };
+            eventually("el segundo recibe el perfil", || ve(&b2, "Beto", 1)).await;
+            b2.set_name("Beto del portátil").unwrap();
+            b2.set_avatar(Some(&foto(2))).unwrap();
+            for n in [&a, &b, &b2] {
+                eventually("todos lo ven", || ve(n, "Beto del portátil", 2)).await;
+            }
+            // El primero lo firma también para las versiones publicadas, y
+            // conserva aparte lo que él había elegido.
+            let mine = b.inner.store().profiles_for(&beto, &beto).unwrap();
+            let copy = mine.iter().find(|p| p.id == beto).unwrap();
+            assert_eq!(copy.name, "Beto del portátil");
+            eventually("cada equipo tiene el de los dos", || {
+                [&a, &b, &b2].iter().all(|n| n.inner.store().device_profiles_for(&beto, &beto).unwrap().len() == 2)
+            })
+            .await;
+
+            let (robado, queda) = if roban_el_primero { (&b, &b2) } else { (&b2, &b) };
+            let baja = SignedClaim::revoke(&beto, root.signer(), robado.inner.device, None, now_ms());
+            let otro = Peer { device: robado.inner.device, person: beto };
+            queda.inner.learn_claims(&otro, vec![baja], &mpsc::unbounded_channel().0).unwrap();
+            queda.inner.renew_profile().unwrap();
+            let (name, n_foto) =
+                if roban_el_primero { ("Beto del portátil", 2) } else { ("Beto", 1) };
+            eventually("queda el bueno", || ve(queda, name, n_foto)).await;
+            eventually("Ana lo ve", || ve(&a, name, n_foto)).await;
+            // Lo que cambie el ladrón ya no llega a nadie.
+            let _ = robado.set_name("Ladrón");
+            robado.shutdown().await;
+
+            // Carla conoce a Beto ahora.
+            let c = start(&dirs[3], "Carla").await;
+            c.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+            eventually("Carla lo ve", || ve(&c, name, n_foto)).await;
+            assert!(ve(&a, name, n_foto));
+            // Y sigue pudiendo cambiarlo.
+            queda.set_name("Beto otra vez").unwrap();
+            for n in [&a, &c] {
+                eventually("el cambio llega", || ve(n, "Beto otra vez", n_foto)).await;
+            }
+            for n in [a, queda.clone(), c] {
+                n.shutdown().await;
+            }
+        }
+    }
+
+    /// Ana aloja su servidor en un equipo y se lo roban. Lo quita desde el
+    /// otro, que pasa a alojarlo: la invitación de Beto que conocía el robado
+    /// ya no vale en ningún sitio, aunque Beto se entere tarde. Beto lo ve, y
+    /// la que hace después sí vale.
+    #[tokio::test]
+    async fn la_baja_del_que_aloja_anula_las_de_los_miembros() {
+        let _libre = crate::store::SinFreno::new();
+        for beto_apagado in [false, true] {
+            let dirs: Vec<_> = (0..4).map(|_| tempfile::TempDir::new().unwrap()).collect();
+            let a = start(&dirs[0], "Ana").await;
+            let b = start(&dirs[1], "Beto").await;
+            let root = Root::from_seed(&[8; 64]);
+            a.inner.adopt_root(&root).unwrap();
+            let ana = a.inner.me;
+            let server = a.create_server("Amikos").unwrap();
+            let log = parse_id(&server).unwrap();
+            b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+            let beto = b.inner.me;
+            eventually("Beto entra", || b.inner.store().is_member(&log, &beto).unwrap()).await;
+            let a2 = second(&dirs[2], &a, &root).await;
+            a2.join_server(&b.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+            eventually("el segundo entra", || a2.inner.store().is_member(&log, &beto).unwrap()).await;
+            let aloja = |n: &Node, quien: DeviceId| n.inner.store().host_of(&log).unwrap() == Some(quien);
+            let token = |code: &str| ServerInvite::decode(code).unwrap().token;
+            let ok = |n: &Node, t: &[u8; 16]| n.inner.store().invite_ok(&log, t, now_ms()).unwrap();
+
+            let robado = a.inner.device;
+            a.set_server_hosted(&server, true).unwrap();
+            eventually("aloja el primero", || aloja(&b, robado) && aloja(&a2, robado)).await;
+            let vieja = token(&b.create_invite(&server, None, None).await.unwrap());
+            eventually("la conoce", || ok(&a, &vieja)).await;
+
+            // Aloja el segundo, y también la conoce.
+            a.set_server_hosted(&server, false).unwrap();
+            eventually("ya no aloja", || a2.inner.store().host_of(&log).unwrap().is_none()).await;
+            a2.set_server_hosted(&server, true).unwrap();
+            let ahora = a2.inner.device;
+            eventually("aloja el segundo", || aloja(&b, ahora)).await;
+            b.inner.share_all_invites().unwrap();
+            eventually("la conoce el segundo", || ok(&a2, &vieja)).await;
+            let b = if beto_apagado {
+                b.shutdown().await;
+                drop(b);
+                None
+            } else {
+                Some(b)
+            };
+            a.shutdown().await;
+
+            let cut = a2.inner.store().cut_here(&log, &AuthorId(ana)).unwrap();
+            let baja = |cut| SignedClaim::revoke(&ana, root.signer(), robado, cut, now_ms());
+            let yo = Peer { device: robado, person: ana };
+            // Si Beto lo supo antes que quien aloja y ya hizo otra, esa no se
+            // pierde.
+            let mut temprana = None;
+            if let Some(b) = &b {
+                b.inner.store().learn_claim(&baja(None), &beto, &ana).unwrap();
+                let t = token(&b.create_invite(&server, None, None).await.unwrap());
+                eventually("la temprana llega", || ok(&a2, &t)).await;
+                temprana = Some(t);
+            }
+            a2.inner
+                .learn_claims(&yo, vec![baja(None), baja(Some(cut))], &mpsc::unbounded_channel().0)
+                .unwrap();
+            if let Some(t) = temprana {
+                eventually("la temprana vale", || ok(&a2, &t)).await;
+            }
+            assert!(!ok(&a2, &vieja), "no espera a Beto");
+            let b = match b {
+                Some(b) => b,
+                None => open(&dirs[1]).await,
+            };
+            eventually("Beto se entera", || b.inner.store().is_revoked(&ana, &robado).unwrap()).await;
+            rt::sleep(Duration::from_secs(1)).await;
+            assert!(!ok(&b, &vieja) && !ok(&a2, &vieja), "no la ha vuelto a dar");
+            let lista = b.invites(&server).await.unwrap();
+            assert!(lista.iter().any(|i| i.id == hex(&vieja) && i.voided));
+
+            // Hecha con quien aloja apagado, le llega al volver.
+            a2.shutdown().await;
+            drop(a2);
+            let nueva = b.create_invite(&server, None, None).await.unwrap();
+            let a2 = open(&dirs[2]).await;
+            eventually("la nueva vale", || ok(&a2, &token(&nueva))).await;
+            assert_eq!(b.members(&server).unwrap().len(), 2, "quien estaba dentro, sigue");
+            let c = start(&dirs[3], "Carla").await;
+            // Su código lleva la dirección de quien aloja, que ha cambiado.
+            let ahora = a2.inner.dialable_addr().await;
+            let guardada = || {
+                let data = b.inner.store().addr(&a2.inner.device).unwrap().unwrap();
+                postcard::from_bytes::<EndpointAddr>(&data).unwrap()
+            };
+            eventually("Beto sabe dónde está", || guardada().addrs == ahora.addrs).await;
+            let lista = b.invites(&server).await.unwrap();
+            let nueva = lista.iter().find(|i| i.id == hex(&token(&nueva))).unwrap();
+            c.join_server(&nueva.code).await.unwrap();
+            for n in [b, a2, c] {
+                n.shutdown().await;
+            }
+        }
+    }
+
+    /// Conecta a `to` con esa clave y le dice `msgs`. Devuelve la conexión.
+    async fn llama(to: &Node, seed: u8, msgs: &[Msg]) -> (Endpoint, Connection) {
+        use crate::proto::write_msg;
+        let sk = SecretKey::from_bytes(&[seed; 32]);
+        let me = DeviceId(*sk.public().as_bytes());
+        let ep = Endpoint::builder(presets::Minimal)
+            .secret_key(sk)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let conn = ep.connect(to.inner.endpoint.addr(), ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let mut ch = handshake(&mut send, &mut recv, true, &me, &to.inner.device).await.unwrap();
+        for msg in msgs {
+            write_msg(&mut send, &mut ch.seal, msg).await.unwrap();
+        }
+        // Si se sueltan, se cierra el flujo.
+        rt::spawn(async move {
+            let _keep = (send, ch);
+            while crate::proto::read_frame(&mut recv).await.is_ok_and(|f| f.is_some()) {}
+        });
+        (ep, conn)
+    }
+
+    /// Las declaraciones pueden venir en muchos lotes: hasta el último no se
+    /// admite al primer equipo de quien me dieron un código sin él.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_me_fio_del_primero_hasta_oirlo_todo() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = start(&dir, "Ana").await;
+        let (sk, pq) = (SecretKey::from_bytes(&[21; 32]), PqSigner::from_seed(&[21; 32]));
+        let (sk2, pq2) = (SecretKey::from_bytes(&[23; 32]), PqSigner::from_seed(&[23; 32]));
+        let beto = *sk.public().as_bytes();
+        let root = Root::from_seed(&[8; 64]);
+        let first = DeviceId(beto);
+        let otro = Peer { device: DeviceId(*sk2.public().as_bytes()), person: beto };
+        let who = Who {
+            person: beto,
+            pq: pq_pin(pq.public()),
+            first: None,
+            card: None,
+            via: vec![EndpointAddr::new(sk2.public())],
+            gone: None,
+        };
+        a.add_contact(&FriendCode(who).encode()).unwrap();
+        let (out, _rx) = mpsc::unbounded_channel();
+        let oye = |msg| a.inner.handle(&otro, msg, &out).unwrap();
+        oye(Msg::Claims(vec![
+            SignedClaim::root(Signer { sk: &sk, pq: &pq }, &root),
+            SignedClaim::device(&beto, root.signer(), Signer { sk: &sk2, pq: &pq2 }, 1),
+        ]));
+        let vale = || a.inner.store().speaks_for(&first, &beto).unwrap();
+        assert!(!vale());
+        oye(Msg::Summary { full: false, logs: vec![] });
+        assert!(!vale());
+        oye(Msg::Claims(vec![SignedClaim::revoke(&beto, root.signer(), DeviceId([5; 32]), None, 2)]));
+        assert!(!vale());
+        oye(Msg::Summary { full: true, logs: vec![] });
+        assert!(vale(), "nadie ha dicho que esté de baja");
+        a.shutdown().await;
+    }
+
+    /// Nadie entra en nombre de otro, y nadie cambia de nombre a medias.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn solo_se_presenta_quien_puede() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = start(&dir, "Ana").await;
+        let keys = |n: u8| (SecretKey::from_bytes(&[n; 32]), PqSigner::from_seed(&[n; 32]));
+        let (beto, malo, equipo) = (keys(21), keys(22), keys(23));
+        fn de(k: &(SecretKey, PqSigner)) -> Signer<'_> {
+            Signer { sk: &k.0, pq: &k.1 }
+        }
+        let id = |k: &(SecretKey, PqSigner)| *k.0.public().as_bytes();
+        let (rb, rm) = (Root::from_seed(&[8; 64]), Root::from_seed(&[9; 64]));
+        let iam = |p: &(SecretKey, PqSigner), r: &Root, d: &(SecretKey, PqSigner)| Msg::Iam {
+            person: id(p),
+            root: SignedClaim::root(de(p), r),
+            device: SignedClaim::device(&id(p), r.signer(), de(d), 1),
+        };
+        let version = || Msg::Version(PROTO_VERSION);
+        let d = DeviceId(id(&equipo));
+        let quien = |a: &Node| a.inner.conns.lock().unwrap().get(&d).and_then(|l| l.first().map(|l| l.person));
+
+        let bueno = iam(&beto, &rb, &equipo);
+        let (_e1, c1) = llama(&a, 23, &[bueno.clone(), version()]).await;
+        eventually("entra como Beto", || quien(&a) == Some(id(&beto))).await;
+        // El certificado de otro equipo, o en nombre de otra persona, no vale.
+        let Msg::Iam { root, device, .. } = bueno.clone() else { panic!() };
+        let ajeno = Msg::Iam { person: id(&malo), root, device };
+        for (seed, msgs) in [
+            (22, vec![bueno.clone(), version()]),
+            (23, vec![ajeno, version()]),
+            (23, vec![bueno.clone(), bueno.clone(), version()]),
+            // Beto ya tiene otra principal: esta no vale.
+            (23, vec![iam(&beto, &rm, &equipo), version()]),
+        ] {
+            let (_e, c) = llama(&a, seed, &msgs).await;
+            assert!(rt::timeout(Duration::from_secs(5), c.closed()).await.is_ok());
+        }
+        assert_eq!(quien(&a), Some(id(&beto)));
+        // Presentarse tarde corta, y como otra persona sustituye lo anterior.
+        let (_e2, c2) = llama(&a, 23, &[version(), bueno.clone()]).await;
+        assert!(rt::timeout(Duration::from_secs(5), c2.closed()).await.is_ok());
+        let (_e3, _c3) = llama(&a, 23, &[iam(&malo, &rm, &equipo), version()]).await;
+        eventually("ahora es de Malo", || quien(&a) == Some(id(&malo))).await;
+        assert!(rt::timeout(Duration::from_secs(5), c1.closed()).await.is_ok());
+        eventually("y ya no de Beto", || !a.inner.is_online(&id(&beto))).await;
+        // De baja para Beto no entra como Beto, y como Malo sigue.
+        let from = Peer { device: DeviceId([1; 32]), person: id(&beto) };
+        let baja = SignedClaim::revoke(&id(&beto), rb.signer(), d, None, 9);
+        a.inner.learn_claims(&from, vec![baja], &mpsc::unbounded_channel().0).unwrap();
+        let (_e4, c4) = llama(&a, 23, &[bueno, version()]).await;
+        assert!(rt::timeout(Duration::from_secs(5), c4.closed()).await.is_ok());
+        assert!(a.inner.store().speaks_for(&d, &id(&malo)).unwrap());
+        a.shutdown().await;
+    }
+
+    // ── Tercera revisión ──
+
+    /// Si quien me presenta a alguien no sabe nada de bajas, pregunto a los
+    /// demás que estén conectados.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn si_uno_no_sabe_de_bajas_pregunto_a_los_demas() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = start(&dir, "Ana").await;
+        let (_e, _c, mut rx) = llama_y_oye(&a, 23, &[Msg::Version(PROTO_VERSION)]).await;
+        let d = DeviceId(*SecretKey::from_bytes(&[23; 32]).public().as_bytes());
+        eventually("conecta uno nuevo", || a.inner.device_online(&d) && a.inner.knows_claims(&d)).await;
+        let antiguo = Peer { device: DeviceId([4; 32]), person: [4; 32] };
+        a.inner.ask_met(&[[7; 32]], &antiguo, &mpsc::unbounded_channel().0);
+        let pregunta = rt::timeout(Duration::from_secs(5), async {
+            while let Some(msg) = rx.recv().await {
+                if matches!(&msg, Msg::ProfileRequest(ids) if ids.contains(&[7; 32])) {
+                    return true;
+                }
+            }
+            false
+        });
+        assert_eq!(pregunta.await.ok(), Some(true));
+        a.shutdown().await;
+    }
+
+    /// Como `llama`, pero además entrega lo que contesta.
+    async fn llama_y_oye(to: &Node, seed: u8, msgs: &[Msg]) -> (Endpoint, Connection, mpsc::UnboundedReceiver<Msg>) {
+        use crate::proto::{read_msg, write_msg};
+        let sk = SecretKey::from_bytes(&[seed; 32]);
+        let me = DeviceId(*sk.public().as_bytes());
+        let ep = Endpoint::builder(presets::Minimal)
+            .secret_key(sk)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let conn = ep.connect(to.inner.endpoint.addr(), ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let mut ch = handshake(&mut send, &mut recv, true, &me, &to.inner.device).await.unwrap();
+        for msg in msgs {
+            write_msg(&mut send, &mut ch.seal, msg).await.unwrap();
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        rt::spawn(async move {
+            let _keep = send;
+            while let Ok(Some(msg)) = read_msg(&mut recv, &mut ch.open).await {
+                let _ = tx.send(msg);
+            }
+        });
+        (ep, conn, rx)
+    }
+
+    /// El portátil robado de Beto pidió una clave que Ana aún no tenía. Lo dan
+    /// de baja, vuelve a conectar sin decir de quién es, y cuando a Ana le
+    /// llega la clave, se la manda.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn una_clave_pedida_antes_de_la_baja_no_llega_despues() {
+        use crate::event::epoch_id;
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = start(&dir, "Ana").await;
+        let (sk, pq) = (SecretKey::from_bytes(&[21; 32]), PqSigner::from_seed(&[21; 32]));
+        let (sk2, pq2) = (SecretKey::from_bytes(&[23; 32]), PqSigner::from_seed(&[23; 32]));
+        let beto = *sk.public().as_bytes();
+        let d = DeviceId(*sk2.public().as_bytes());
+        let root = Root::from_seed(&[8; 64]);
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        a.inner.publish(log, Payload::MemberAdd { member: beto }).unwrap();
+        let iam = Msg::Iam {
+            person: beto,
+            root: SignedClaim::root(Signer { sk: &sk, pq: &pq }, &root),
+            device: SignedClaim::device(&beto, root.signer(), Signer { sk: &sk2, pq: &pq2 }, 1),
+        };
+        let key: crate::crypto::Key = [77; 32];
+        let epoch = epoch_id(&key);
+        let pide = Msg::KeyRequest { log, epochs: vec![epoch] };
+        let (_e1, c1, _rx1) = llama_y_oye(&a, 23, &[iam.clone(), Msg::Version(PROTO_VERSION), pide]).await;
+        eventually("apunta la petición", || a.inner.key_waiting.lock().unwrap().contains_key(&(log, epoch))).await;
+
+        let baja = SignedClaim::revoke(&beto, root.signer(), d, None, 9);
+        let from = Peer { device: DeviceId([1; 32]), person: beto };
+        a.inner.learn_claims(&from, vec![baja], &mpsc::unbounded_channel().0).unwrap();
+        assert!(rt::timeout(Duration::from_secs(5), c1.closed()).await.is_ok());
+        eventually("fuera", || !a.inner.device_online(&d)).await;
+        // Como Beto ya no entra; como «la persona de esa clave», sí.
+        let (_e2, _c2, mut rx) = llama_y_oye(&a, 23, &[Msg::Version(PROTO_VERSION)]).await;
+        eventually("vuelve como un desconocido", || a.inner.device_online(&d)).await;
+        assert!(!a.inner.store().is_member(&log, &d.0).unwrap());
+
+        a.inner.learn_keys(log, vec![key]).unwrap();
+        let llega = rt::timeout(Duration::from_secs(5), async {
+            while let Some(msg) = rx.recv().await {
+                if matches!(&msg, Msg::Keys { log: l, keys } if *l == log && keys.contains(&key)) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_ne!(llega.ok(), Some(true), "el equipo de baja recibe la clave");
+        a.shutdown().await;
+    }
+
+    /// El código demuestra que el primer equipo está de baja. Un tercer equipo
+    /// de Beto que estuvo apagado y no lo sabe conecta antes: no basta para
+    /// volver a fiarse del robado. Sin prueba, o con una falsa, sí.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_equipo_desactualizado_no_levanta_la_desconfianza() {
+        desactualizado(true).await;
+        desactualizado(false).await;
+    }
+
+    async fn desactualizado(firma_buena: bool) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = start(&dir, "Ana").await;
+        let (sk, pq) = (SecretKey::from_bytes(&[21; 32]), PqSigner::from_seed(&[21; 32]));
+        let (sk3, pq3) = (SecretKey::from_bytes(&[25; 32]), PqSigner::from_seed(&[25; 32]));
+        let beto = *sk.public().as_bytes();
+        let root = Root::from_seed(&[8; 64]);
+        let is_root = SignedClaim::root(Signer { sk: &sk, pq: &pq }, &root);
+        let Some(Claim::Root { card, .. }) = is_root.claim() else { panic!() };
+        // La de otro equipo no vale.
+        let baja = SignedClaim::revoke(&beto, root.signer(), DeviceId(beto), None, 9);
+        let mut prueba = crate::account::Gone::of(&baja).unwrap();
+        prueba.ts += u64::from(!firma_buena);
+        let who = Who {
+            person: beto,
+            pq: pq_pin(pq.public()),
+            first: None,
+            card: Some(Card { root: root.pin(), sig: card }),
+            via: vec![EndpointAddr::new(SecretKey::from_bytes(&[23; 32]).public())],
+            gone: Some(prueba),
+        };
+        let FriendCode(leido) = FriendCode::decode(&FriendCode(who.clone()).encode()).unwrap();
+        assert_eq!(leido, who);
+        a.add_contact(&FriendCode(who).encode()).unwrap();
+        let robado = DeviceId(beto);
+        let entra = |a: &Node| a.inner.store().speaks_for(&robado, &beto).unwrap();
+        assert!(!entra(&a));
+        let iam = Msg::Iam {
+            person: beto,
+            root: is_root,
+            device: SignedClaim::device(&beto, root.signer(), Signer { sk: &sk3, pq: &pq3 }, 1),
+        };
+        let resumen = Msg::Summary { full: true, logs: vec![] };
+        let (_e, _c) = llama(&a, 25, &[iam, Msg::Version(PROTO_VERSION), resumen]).await;
+        if !firma_buena {
+            eventually("nada demuestra que esté de baja", || entra(&a)).await;
+            a.shutdown().await;
+            return;
+        }
+        let d3 = DeviceId(*sk3.public().as_bytes());
+        eventually("conecta el tercero", || a.inner.device_online(&d3)).await;
+        rt::sleep(Duration::from_secs(1)).await;
+        assert!(!entra(&a));
+        // Cuando llega la baja, ya no hace falta desconfiar por el código.
+        let tercero = Peer { device: d3, person: beto };
+        let (out, _rx) = mpsc::unbounded_channel();
+        a.inner.learn_claims(&tercero, vec![baja], &out).unwrap();
+        a.inner.handle(&tercero, Msg::Summary { full: true, logs: vec![] }, &out).unwrap();
+        assert!(!a.inner.store().wary(&beto).unwrap());
+        assert!(!entra(&a));
+        a.shutdown().await;
+    }
+
+    /// Pedir perfiles de gente que no existe no se apunta ni cuesta nada.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pedir_perfiles_inventados_no_llena_la_memoria() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = start(&dir, "Ana").await;
+        let (_e, _c) = llama(&a, 23, &[Msg::Version(PROTO_VERSION)]).await;
+        let d = DeviceId(*SecretKey::from_bytes(&[23; 32]).public().as_bytes());
+        eventually("conecta un desconocido", || a.inner.device_online(&d) && a.inner.knows_claims(&d)).await;
+        let peer = Peer { device: d, person: d.0 };
+        let (out, _rx) = mpsc::unbounded_channel();
+        for _ in 0..200 {
+            let ids = (0..256).map(|_| rand::random()).collect();
+            a.inner.handle(&peer, Msg::ProfileRequest(ids), &out).unwrap();
+        }
+        assert_eq!(a.inner.told.lock().unwrap().len(), 0);
+        a.inner.handle(&peer, Msg::ProfileRequest(vec![a.inner.me]), &out).unwrap();
+        assert_eq!(a.inner.told.lock().unwrap().len(), 1);
+        a.shutdown().await;
+    }
+
+    /// Lo mismo que `un_miembro_no_tapa_la_baja_de_otro`, con nodos reales: Ana
+    /// entra en el servidor, se entera de la baja y al ladrón no le da nada.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn un_miembro_no_tapa_la_baja_con_nodos() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let b = start(&dirs[0], "Beto").await;
+        let keys = |n: u8| (SecretKey::from_bytes(&[n; 32]), PqSigner::from_seed(&[n; 32]));
+        fn de(k: &(SecretKey, PqSigner)) -> Signer<'_> {
+            Signer { sk: &k.0, pq: &k.1 }
+        }
+        let id = |k: &(SecretKey, PqSigner)| *k.0.public().as_bytes();
+        let (carla, malo, robado) = (keys(21), keys(22), keys(23));
+        let (rc, rm) = (Root::from_seed(&[8; 64]), Root::from_seed(&[9; 64]));
+        let server = b.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        for m in [&carla, &malo] {
+            b.inner.publish(log, Payload::MemberAdd { member: id(m) }).unwrap();
+        }
+        let a_medida = |person: Id32, r: &Root, device: DeviceId, alta: bool, ts: &mut u64| loop {
+            *ts += 1;
+            let root = *r.signer().sk.public().as_bytes();
+            let claim = Claim::Revoke { person, root, device, cut: None, ts: *ts };
+            let huella = blake3::hash(&postcard::to_stdvec(&claim).unwrap());
+            if (huella.as_bytes()[0] >= 16) == alta {
+                break SignedClaim::create(&claim, &[r.signer()]);
+            }
+        };
+        let cuenta = |quien: Id32, claims: Vec<SignedClaim>| {
+            let from = Peer { device: DeviceId(quien), person: quien };
+            for lote in claims.chunks(CLAIMS_BATCH) {
+                b.inner.learn_claims(&from, lote.to_vec(), &mpsc::unbounded_channel().0).unwrap();
+            }
+        };
+        let d = DeviceId(id(&robado));
+        let is_root = SignedClaim::root(de(&carla), &rc);
+        let cert = SignedClaim::device(&id(&carla), rc.signer(), de(&robado), 1);
+        let baja = a_medida(id(&carla), &rc, d, true, &mut 0);
+        cuenta(id(&carla), vec![is_root.clone(), cert.clone(), baja]);
+        let mut ts = 0;
+        let mut basura = vec![SignedClaim::root(de(&malo), &rm)];
+        for i in 0..4095u32 {
+            let mut x = [0xEE; 32];
+            x[..4].copy_from_slice(&i.to_le_bytes());
+            basura.push(a_medida(id(&malo), &rm, DeviceId(x), false, &mut ts));
+        }
+        cuenta(id(&malo), basura);
+        assert!(b.inner.store().is_revoked(&id(&carla), &d).unwrap());
+
+        let a = start(&dirs[1], "Ana").await;
+        // Con tanto que comprobar, la entrada puede pasarse de su plazo.
+        let entrada = a.join_server(&b.create_invite(&server, None, None).await.unwrap()).await;
+        assert!(entrada.is_ok());
+        for _ in 0..240 {
+            if a.inner.store().is_member(&log, &a.inner.me).unwrap() { break; }
+            rt::sleep(Duration::from_millis(500)).await;
+        }
+        eventually("se entera de la baja", || a.inner.store().is_revoked(&id(&carla), &d).unwrap()).await;
+        assert!(a.inner.store().is_member(&log, &id(&carla)).unwrap());
+
+        let iam = Msg::Iam { person: id(&carla), root: is_root, device: cert };
+        let (_e, _c, mut rx) = llama_y_oye(&a, 23, &[iam, Msg::Version(PROTO_VERSION)]).await;
+        // Se le cuelga, o se le trata como a un desconocido; nunca como a Carla.
+        let channel = a.channels(&server).unwrap()[0].id.clone();
+        a.send_message(&server, Some(&channel), "secreto posterior", None).unwrap();
+        let oye = rt::timeout(Duration::from_secs(5), async {
+            while let Some(msg) = rx.recv().await {
+                if matches!(msg, Msg::Keys { .. } | Msg::Push(_) | Msg::Events(_)) {
+                    return true;
+                }
+            }
+            false
+        });
+        assert_ne!(oye.await.ok(), Some(true), "el equipo de baja recibe algo");
+        assert!(!a.inner.is_online(&id(&carla)));
+        for n in [a, b] {
+            n.shutdown().await;
+        }
+    }
+
+    // ── Cuarta revisión ──
+
+    /// Ana entra en el servidor de Beto con su cupo ya gastado. Al
+    /// conocer a Carla vuelve a preguntar, y la baja le llega.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn al_entrar_con_el_cupo_gastado_llega_la_baja() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let b = start(&dirs[0], "Beto").await;
+        let a = start(&dirs[1], "Ana").await;
+        let keys = |n: u8| (SecretKey::from_bytes(&[n; 32]), PqSigner::from_seed(&[n; 32]));
+        let (carla, robado) = (keys(21), keys(23));
+        let id = *carla.0.public().as_bytes();
+        let d = DeviceId(*robado.0.public().as_bytes());
+        let root = Root::from_seed(&[8; 64]);
+        let server = b.create_server("Amikos").unwrap();
+        b.inner.publish(parse_id(&server).unwrap(), Payload::MemberAdd { member: id }).unwrap();
+        let claims = vec![
+            SignedClaim::root(Signer { sk: &carla.0, pq: &carla.1 }, &root),
+            SignedClaim::device(&id, root.signer(), Signer { sk: &robado.0, pq: &robado.1 }, 1),
+            SignedClaim::revoke(&id, root.signer(), d, None, 9),
+        ];
+        let from = Peer { device: DeviceId(id), person: id };
+        b.inner.learn_claims(&from, claims, &mpsc::unbounded_channel().0).unwrap();
+        a.inner.store().gasta_cupo(&[6; 32], &b.inner.me);
+        a.join_server(&b.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        eventually("llega la baja", || a.inner.store().is_revoked(&id, &d).unwrap()).await;
+        for n in [a, b] {
+            n.shutdown().await;
+        }
+    }
+
+    /// Quien se entera por un tercero de la baja del primer equipo recibe de él
+    /// también el perfil que firma el que la da, sin volver a conectar. Da
+    /// igual si al tercero le llega antes la baja o el perfil.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn con_la_baja_se_reenvia_el_perfil() {
+        reenvia(false).await;
+        reenvia(true).await;
+    }
+
+    async fn reenvia(perfil_antes: bool) {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let b = start(&dirs[0], "Beto").await;
+        let a = start(&dirs[1], "Ana").await;
+        let keys = |n: u8| (SecretKey::from_bytes(&[n; 32]), PqSigner::from_seed(&[n; 32]));
+        let (primero, segundo) = (keys(21), keys(23));
+        let id = *primero.0.public().as_bytes();
+        let d = DeviceId(*segundo.0.public().as_bytes());
+        let root = Root::from_seed(&[8; 64]);
+        let server = b.create_server("Amikos").unwrap();
+        b.inner.publish(parse_id(&server).unwrap(), Payload::MemberAdd { member: id }).unwrap();
+        let carla = Peer { device: d, person: id };
+        let (out, _rx) = mpsc::unbounded_channel();
+        let viejo = SignedProfile::create(&primero.0, &primero.1, "Carla".into(), None, 0, String::new(), 5);
+        b.inner.handle(&carla, Msg::Profiles(vec![viejo]), &out).unwrap();
+        b.inner.learn_claims(&carla, vec![
+            SignedClaim::root(Signer { sk: &primero.0, pq: &primero.1 }, &root),
+            SignedClaim::device(&id, root.signer(), Signer { sk: &segundo.0, pq: &segundo.1 }, 1),
+        ], &out).unwrap();
+        a.join_server(&b.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        let nombre = |n: &Node| n.inner.store().own_profile(&id).unwrap().name;
+        eventually("Ana la conoce", || nombre(&a) == "Carla").await;
+        // Que acabe de preguntar por ella, como hace al entrar.
+        eventually("ya es miembro", || a.inner.store().is_member(&parse_id(&server).unwrap(), &id).unwrap()).await;
+        rt::sleep(Duration::from_secs(3)).await;
+        // El segundo quita el primero y firma el perfil; solo está con Beto.
+        let baja = SignedClaim::revoke(&id, root.signer(), DeviceId(id), None, 9);
+        let body = ProfileBody {
+            person: id,
+            device: d,
+            pin: pq_pin(segundo.1.public()),
+            ts: now_ms(),
+            name: "Carla nueva".into(),
+            avatar: None,
+            status: 0,
+            status_text: String::new(),
+        };
+        let nuevo = crate::event::DeviceProfile::create(&segundo.0, &segundo.1, &body);
+        let perfil = Msg::DeviceProfiles(vec![nuevo]);
+        if perfil_antes {
+            b.inner.handle(&carla, perfil, &out).unwrap();
+            b.inner.learn_claims(&carla, vec![baja], &out).unwrap();
+        } else {
+            b.inner.learn_claims(&carla, vec![baja], &out).unwrap();
+            b.inner.handle(&carla, perfil, &out).unwrap();
+        }
+        assert_eq!(nombre(&b), "Carla nueva");
+        eventually("a Ana le llega la baja", || a.inner.store().is_revoked(&id, &DeviceId(id)).unwrap()).await;
+        eventually("y el nombre", || nombre(&a) == "Carla nueva").await;
+        assert!(a.inner.device_online(&b.inner.device));
+        for n in [a, b] {
+            n.shutdown().await;
+        }
+    }
 }

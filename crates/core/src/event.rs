@@ -10,6 +10,89 @@ use crate::{
 };
 
 pub type Id32 = [u8; 32];
+
+/// Clave pública de un equipo: con la que firma y la que tiene en la red. Es
+/// un tipo aparte, y no un `Id32`, para que confundir a la persona con uno de
+/// sus equipos no compile. La del primero de cada persona es la que le da
+/// nombre: `DeviceId::first_of`. Ocupa lo mismo que un `Id32` en la red y en
+/// disco. No se puede guardar en la base sin escribir `.0`, para que se vea
+/// qué columnas llevan un equipo.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DeviceId(pub [u8; 32]);
+
+impl DeviceId {
+    /// El equipo con el que nació la identidad de esa persona, que usa su
+    /// misma clave.
+    pub fn first_of(person: &Id32) -> DeviceId {
+        DeviceId(*person)
+    }
+}
+
+impl std::fmt::Debug for DeviceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "equipo {}", data_encoding::HEXLOWER.encode(&self.0[..6]))
+    }
+}
+
+/// Quién escribe un evento: una persona desde uno de sus equipos. Para el
+/// primero es su clave, como siempre; para los demás sale de `By`. No es una
+/// dirección de red: a un autor no se le puede llamar.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AuthorId(pub [u8; 32]);
+
+impl AuthorId {
+    /// Lo que escribe una persona desde su primer equipo.
+    pub fn first_of(person: &Id32) -> AuthorId {
+        AuthorId(*person)
+    }
+}
+
+impl std::fmt::Debug for AuthorId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "autor {}", data_encoding::HEXLOWER.encode(&self.0[..6]))
+    }
+}
+
+/// Quién firma un evento que no sale del primer equipo de su persona. Va en
+/// la firma: de quién es no depende de lo que cada cual sepa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct By {
+    pub person: Id32,
+    pub device: DeviceId,
+    /// Huella de la clave post-cuántica del equipo.
+    pub pin: Id32,
+}
+
+impl By {
+    /// Un evento firmado por `person` desde `device`, o nada si es su primer
+    /// equipo, que firma sin decirlo.
+    pub fn new(person: &Id32, device: DeviceId, pq: &[u8]) -> Option<By> {
+        (device != DeviceId::first_of(person)).then(|| By {
+            person: *person,
+            device,
+            pin: pq_pin(pq),
+        })
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        [self.person, self.device.0, self.pin].concat()
+    }
+
+    pub fn author(&self) -> AuthorId {
+        AuthorId(crypto::derive("friendzz autor v1", &self.bytes()))
+    }
+
+    /// Lo que va detrás de los 64 bytes de la firma.
+    fn read(rest: &[u8]) -> Option<By> {
+        let rest: &[u8; 96] = rest.try_into().ok()?;
+        let part = |i: usize| -> Id32 { rest[i * 32..][..32].try_into().expect("32 bytes") };
+        let by = By { person: part(0), device: DeviceId(part(1)), pin: part(2) };
+        (by.person != by.device.0).then_some(by)
+    }
+}
+
 pub type ChannelId = [u8; 16];
 /// Identificador de una época de cifrado: se deriva de su clave.
 pub type EpochId = [u8; 16];
@@ -27,6 +110,8 @@ pub const MAX_CALENDAR_TITLE_CHARS: usize = 120;
 pub const MAX_CALENDAR_NOTE_CHARS: usize = 2000;
 /// A cuántas personas se puede reservar un evento del calendario.
 pub const MAX_CALENDAR_AUDIENCE: usize = 256;
+/// Autores que puede citar cada lista de un `MemberRoles`.
+pub const MAX_ROLE_AUTHORS: usize = 256;
 /// Colores entre los que se elige el de un evento.
 pub const CALENDAR_COLORS: u8 = 8;
 /// Artefacto «wiki»: artículos que escriben los miembros y validan entre todos.
@@ -58,10 +143,14 @@ pub const MAX_POLL_OPTION_CHARS: usize = 100;
 pub const MAX_NAME_CHARS: usize = 64;
 
 const EVENT_DOMAIN: &[u8] = b"friendzz-event-v1";
+/// Los que no firma el primer equipo de la persona.
+const EVENT_BY_DOMAIN: &[u8] = b"friendzz-event-v2";
 const PROFILE_DOMAIN: &[u8] = b"friendzz-profile-v1";
 const PROFILE_AVATAR_DOMAIN: &[u8] = b"friendzz-profile-v2";
 const PROFILE_STATUS_DOMAIN: &[u8] = b"friendzz-profile-v3";
 const PROFILE_PQ_DOMAIN: &[u8] = b"friendzz-profile-v4";
+/// El que firma un equipo de una persona que tiene varios.
+const DEVICE_PROFILE_DOMAIN: &[u8] = b"friendzz-device-profile-v1";
 
 /// Contenido de un evento. Las variantes nuevas se añaden siempre al final,
 /// justo antes de `Unknown`, y las que ya existen no cambian nunca: así una
@@ -270,7 +359,7 @@ pub enum Payload {
     /// El servidor se aloja en el equipo de `host`, o en ninguno. Lo decide
     /// el dueño, y hoy solo puede ser el suyo: ese equipo lo guarda entero y
     /// deja entrar a los invitados de cualquier miembro.
-    ServerHost { host: Option<Id32> },
+    ServerHost { host: Option<DeviceId> },
     /// Lo más que puede ocupar cada archivo que se envíe al servidor desde
     /// ahora. Lo decide el dueño.
     ServerFileLimit { bytes: u64 },
@@ -357,6 +446,19 @@ pub enum Payload {
         lead: String,
         trail: String,
     },
+    /// Como `MemberRole`, para quien tiene más de un equipo, o un dueño que
+    /// los tiene. Detrás va siempre un `MemberRole` igual, para las versiones
+    /// anteriores; quien entiende este no lo mira.
+    MemberRoles {
+        member: Id32,
+        admin: bool,
+        /// Hasta qué evento conoce quien firma de cada autor de `member`.
+        /// Vale para los posteriores, y para todos los de un autor que falte.
+        seen: Vec<(AuthorId, u64)>,
+        /// El último evento que conoce de cada autor que haya sido dueño: de
+        /// dos decisiones, es posterior la que cuenta con la otra.
+        base: Vec<(AuthorId, u64)>,
+    },
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.
@@ -427,15 +529,15 @@ pub fn epoch_id(key: &Key) -> EpochId {
 }
 
 /// Datos que atan un contenido cifrado a su sitio exacto en el registro.
-fn seal_aad(log: &Id32, author: &Id32, seq: u64) -> Vec<u8> {
+fn seal_aad(log: &Id32, author: &AuthorId, seq: u64) -> Vec<u8> {
     let mut aad = Vec::with_capacity(72);
     aad.extend_from_slice(log);
-    aad.extend_from_slice(author);
+    aad.extend_from_slice(&author.0);
     aad.extend_from_slice(&seq.to_le_bytes());
     aad
 }
 
-pub fn seal_payload(key: &Key, log: &Id32, author: &Id32, seq: u64, payload: &Payload) -> Payload {
+pub fn seal_payload(key: &Key, log: &Id32, author: &AuthorId, seq: u64, payload: &Payload) -> Payload {
     let plain = postcard::to_stdvec(payload).expect("serializar contenido");
     Payload::Sealed {
         epoch: epoch_id(key),
@@ -443,7 +545,7 @@ pub fn seal_payload(key: &Key, log: &Id32, author: &Id32, seq: u64, payload: &Pa
     }
 }
 
-/// Datos que atan un contenido reservado a su registro y a su autor. No
+/// Datos que atan un contenido reservado a su registro y a la persona. No
 /// llevan el número del evento, que al cifrarlo aún no se sabe.
 fn private_aad(log: &Id32, author: &Id32) -> Vec<u8> {
     let mut aad = Vec::with_capacity(84);
@@ -477,7 +579,7 @@ pub fn open_private(key: &Key, log: &Id32, author: &Id32, data: &[u8]) -> Option
 pub fn open_payload(
     key: &Key,
     log: &Id32,
-    author: &Id32,
+    author: &AuthorId,
     seq: u64,
     data: &[u8],
 ) -> Option<Payload> {
@@ -491,7 +593,8 @@ pub fn open_payload(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventBody {
     pub log: Id32,
-    pub author: Id32,
+    /// Quién lo escribe y desde qué equipo.
+    pub author: AuthorId,
     /// Numeración por autor dentro del registro, empezando en 1 y sin huecos.
     pub seq: u64,
     /// Milisegundos Unix según el reloj del autor.
@@ -503,7 +606,7 @@ pub struct EventBody {
 #[derive(Deserialize)]
 struct EventHeader {
     log: Id32,
-    author: Id32,
+    author: AuthorId,
     seq: u64,
     ts: u64,
 }
@@ -529,7 +632,8 @@ pub fn decode_body(bytes: &[u8]) -> Option<EventBody> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedEvent {
     pub body: Vec<u8>,
-    /// Firma Ed25519.
+    /// Firma Ed25519. Si no es del primer equipo de la persona, detrás va
+    /// `By`.
     pub sig: Vec<u8>,
     /// Firma ML-DSA-65 del mismo contenido.
     pub pq_sig: Vec<u8>,
@@ -540,31 +644,52 @@ pub struct SignedEvent {
 pub struct Event {
     pub id: Id32,
     pub body: EventBody,
+    /// Quién lo firma, si no es el primer equipo de su persona.
+    pub by: Option<By>,
     pub raw: SignedEvent,
 }
 
+/// Lo que se firma de un evento.
+fn signed_bytes(by: Option<&By>, body: &[u8]) -> Vec<u8> {
+    match by {
+        None => with_domain(EVENT_DOMAIN, body),
+        Some(by) => [EVENT_BY_DOMAIN, &by.bytes(), body].concat(),
+    }
+}
+
 impl Event {
-    pub fn create(sk: &SecretKey, pq: &PqSigner, body: EventBody) -> Event {
+    pub fn create(sk: &SecretKey, pq: &PqSigner, by: Option<By>, body: EventBody) -> Event {
         let bytes = postcard::to_stdvec(&body).expect("serializar evento");
-        let signed = with_domain(EVENT_DOMAIN, &bytes);
         Event {
             id: *blake3::hash(&bytes).as_bytes(),
             body,
-            raw: SignedEvent {
-                sig: sk.sign(&signed).to_bytes().to_vec(),
-                pq_sig: pq.sign(&signed),
-                body: bytes,
-            },
+            by,
+            raw: Self::sign_raw(sk, pq, by, bytes),
         }
     }
 
-    /// Firma unos bytes cualesquiera como si fueran un evento, para simular
-    /// en las pruebas lo que enviaría una versión más nueva.
-    #[cfg(test)]
-    pub fn sign_raw(sk: &SecretKey, pq: &PqSigner, body: Vec<u8>) -> SignedEvent {
-        let signed = with_domain(EVENT_DOMAIN, &body);
+    /// La persona que lo escribe.
+    pub fn person(&self) -> Id32 {
+        self.by.map_or(self.body.author.0, |by| by.person)
+    }
+
+    /// El equipo que lo firma.
+    pub fn device(&self) -> DeviceId {
+        self.by.map_or(DeviceId(self.body.author.0), |by| by.device)
+    }
+
+    /// Un evento que ya comprobé y guardé.
+    pub fn stored(id: Id32, body: EventBody, raw: SignedEvent) -> Event {
+        Event { id, body, by: raw.sig.get(64..).and_then(By::read), raw }
+    }
+
+    /// Firma un evento ya serializado.
+    pub fn sign_raw(sk: &SecretKey, pq: &PqSigner, by: Option<By>, body: Vec<u8>) -> SignedEvent {
+        let signed = signed_bytes(by.as_ref(), &body);
+        let mut sig = sk.sign(&signed).to_bytes().to_vec();
+        sig.extend(by.iter().flat_map(By::bytes));
         SignedEvent {
-            sig: sk.sign(&signed).to_bytes().to_vec(),
+            sig,
             pq_sig: pq.sign(&signed),
             body,
         }
@@ -572,23 +697,32 @@ impl Event {
 
     /// Decodifica y comprueba la firma Ed25519. Devuelve `None` si algo no
     /// cuadra. La firma post-cuántica se comprueba aparte con `pq_ok`,
-    /// porque hace falta la clave que el autor publicó en su perfil.
+    /// porque hace falta la clave que el autor publicó en su perfil, o la de
+    /// su certificado si no es el primer equipo de la persona.
     pub fn verify(raw: SignedEvent) -> Option<Event> {
         let body = decode_body(&raw.body)?;
-        check_sig(&body.author, EVENT_DOMAIN, &raw.body, &raw.sig)?;
+        let (sig, rest) = raw.sig.split_at_checked(64)?;
+        let by = match rest {
+            [] => None,
+            rest => Some(By::read(rest).filter(|by| by.author() == body.author)?),
+        };
+        let key = by.map_or(body.author.0, |by| by.device.0);
+        check_sig(&key, &[], &signed_bytes(by.as_ref(), &raw.body), sig)?;
         Some(Event {
             id: *blake3::hash(&raw.body).as_bytes(),
             body,
+            by,
             raw,
         })
     }
 
     pub fn pq_ok(&self, pq_key: &[u8]) -> bool {
-        crypto::pq_verify(
-            pq_key,
-            &with_domain(EVENT_DOMAIN, &self.raw.body),
-            &self.raw.pq_sig,
-        )
+        self.by.is_none_or(|by| by.pin == pq_pin(pq_key))
+            && crypto::pq_verify(
+                pq_key,
+                &signed_bytes(self.by.as_ref(), &self.raw.body),
+                &self.raw.pq_sig,
+            )
     }
 }
 
@@ -703,6 +837,63 @@ impl SignedProfile {
         } else {
             (PROFILE_DOMAIN, bytes(postcard::to_stdvec(&(id, name, ts))))
         }
+    }
+}
+
+/// El perfil de una persona con más de un equipo, firmado por cualquiera de
+/// ellos. El contenido viaja tal como se firmó, para que una versión nueva
+/// pueda añadirle algo detrás y esta lo guarde y lo reenvíe intacto.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceProfile {
+    /// Un `ProfileBody`.
+    pub body: Vec<u8>,
+    /// Firma Ed25519 del equipo.
+    pub sig: Vec<u8>,
+    /// Su firma ML-DSA-65.
+    pub pq_sig: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileBody {
+    pub person: Id32,
+    pub device: DeviceId,
+    /// Huella de la clave post-cuántica del equipo.
+    pub pin: Id32,
+    pub ts: u64,
+    pub name: String,
+    pub avatar: Option<Id32>,
+    pub status: u8,
+    pub status_text: String,
+}
+
+/// Lo más que puede ocupar el contenido de un `DeviceProfile`, con lo que le
+/// añadan versiones futuras.
+pub const MAX_PROFILE_BYTES: usize = 4096;
+
+impl DeviceProfile {
+    pub fn create(sk: &SecretKey, pq: &PqSigner, body: &ProfileBody) -> Self {
+        let body = postcard::to_stdvec(body).expect("serializar perfil");
+        let signed = with_domain(DEVICE_PROFILE_DOMAIN, &body);
+        DeviceProfile {
+            sig: sk.sign(&signed).to_bytes().to_vec(),
+            pq_sig: pq.sign(&signed),
+            body,
+        }
+    }
+
+    /// Lo que dice, sin comprobar quién lo firmó.
+    pub fn body(&self) -> Option<ProfileBody> {
+        if self.body.len() > MAX_PROFILE_BYTES {
+            return None;
+        }
+        let body: ProfileBody = postcard::from_bytes(&self.body).ok()?;
+        (valid_name(&body.name) && valid_status(body.status, &body.status_text)).then_some(body)
+    }
+
+    /// Si lo firmó ese equipo. `pq_key` es la clave con la que se le conoce.
+    pub fn signed_by(&self, device: &DeviceId, pq_key: &[u8]) -> bool {
+        check_sig(&device.0, DEVICE_PROFILE_DOMAIN, &self.body, &self.sig).is_some()
+            && crypto::pq_verify(pq_key, &with_domain(DEVICE_PROFILE_DOMAIN, &self.body), &self.pq_sig)
     }
 }
 

@@ -914,7 +914,11 @@ async fn codigo_con_otra_clave_post_cuantica() {
     let mut bytes = B64
         .decode(code.strip_prefix("fzu_").unwrap().as_bytes())
         .unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
+    // Detrás de la huella van la versión, la tarjeta (no hay) y las demás
+    // direcciones (ninguna).
+    let end = bytes.len() - 3;
+    assert_eq!(bytes[end..], [1, 0, 0]);
+    bytes[end - 1] ^= 1;
     let forged = format!("fzu_{}", B64.encode(&bytes));
 
     b.add_contact(&forged).unwrap();
@@ -3323,4 +3327,93 @@ async fn un_borrador_no_sale_de_su_equipo() {
     }
     a.shutdown().await;
     b.shutdown().await;
+}
+
+/// Las palabras de la cuenta: se enseñan, se confirman y se olvidan, sin
+/// dejar rastro en los registros ni en el disco.
+#[tokio::test(flavor = "multi_thread")]
+async fn las_palabras_de_la_cuenta() {
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let logs = Sink::default();
+    let writer = logs.clone();
+    // Todo lo que registre cualquier hilo, al nivel más detallado.
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .try_init();
+
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let a = start(&da, "Ana").await;
+    let b = start(&db, "Beto").await;
+    let ana = a.me().unwrap().id;
+    let code = a.friend_code().await;
+    b.add_contact(&code).unwrap();
+    let chat = b.contacts().unwrap()[0].chat.clone();
+    b.send_message(&chat, None, "hola", None).unwrap();
+    eventually("llega", || async {
+        a.contacts().unwrap().len() == 1 && texts(&a, &chat, None) == ["hola"]
+    })
+    .await;
+
+    // Una cuenta que ya existía: son las mismas hasta que las confirme,
+    // también tras cerrar y volver a abrir.
+    assert_eq!(a.phrase_state().unwrap(), "none");
+    assert!(!a.phrase_confirm(&[]).unwrap());
+    let other = a.phrase_show("fr", true).unwrap();
+    let words = a.phrase_show("es-MX", true).unwrap();
+    assert_eq!(words.len(), 12);
+    assert_ne!(words, other);
+    assert_eq!(a.phrase_show("es", true).unwrap(), words);
+    assert_eq!(a.phrase_state().unwrap(), "pending");
+    assert_eq!(a.friend_code().await, code);
+    a.shutdown().await;
+    drop(a);
+    let a = start(&da, "x").await;
+    assert_eq!(a.phrase_show("es", true).unwrap(), words);
+
+    let ask = |ns: [usize; 3]| ns.map(|n| (n, words[n].clone()));
+    let mut wrong = ask([1, 6, 11]);
+    wrong[0].1 = "nada".into();
+    assert!(!a.phrase_confirm(&wrong).unwrap());
+    assert!(!a.phrase_check(&words.join(" ")).unwrap());
+    assert!(a.phrase_confirm(&ask([1, 6, 11])).unwrap());
+
+    // Ya no se pueden volver a ver, pero sí comprobar.
+    assert_eq!(a.phrase_state().unwrap(), "done");
+    assert_eq!(a.phrase_lang().unwrap().as_deref(), Some("es"));
+    assert!(matches!(a.phrase_show("es", true), Err(Error::Forbidden)));
+    assert!(!a.phrase_confirm(&ask([1, 6, 11])).unwrap());
+    assert!(a.phrase_check(&words.join("  ").to_uppercase()).unwrap());
+    assert!(!a.phrase_check(&other.join(" ")).unwrap());
+    // La cuenta sigue siendo la misma, y a Beto le llega la principal.
+    assert_eq!(a.me().unwrap().id, ana);
+    let root = a.root_of(&ana).unwrap();
+    assert!(root.is_some());
+    a.add_contact(&b.friend_code().await).unwrap();
+    eventually("Beto la conoce", || async { b.root_of(&ana).unwrap() == root }).await;
+
+    // Una cuenta nueva no las guarda: al volver a abrir no hay nada.
+    b.phrase_show("de", false).unwrap();
+    assert_eq!(b.phrase_state().unwrap(), "none");
+    a.shutdown().await;
+    b.shutdown().await;
+
+    let logs = String::from_utf8_lossy(&logs.0.lock().unwrap()).to_lowercase();
+    assert!(logs.len() > 1000, "tiene que haber registros que mirar");
+    let seen = |list: &[String]| {
+        logs.lines()
+            .any(|l| list.iter().filter(|w| l.contains(w.as_str())).count() >= 3)
+    };
+    assert!(!seen(&words) && !seen(&other));
 }
