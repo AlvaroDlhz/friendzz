@@ -187,8 +187,15 @@ export interface Invite {
 export interface Channel {
   id: string;
   name: string;
-  kind: 'text' | 'voice';
+  kind: ChannelKind;
 }
+/** Qué es un canal: se escribe en él, o es una llamada. */
+export type ChannelKind = 'text' | 'voice' | 'video';
+/** En los de voz y en los de vídeo se entra; en los demás se escribe. */
+export const isCall = (kind: ChannelKind) => kind !== 'text';
+/** El icono que distingue a cada tipo de canal. */
+export const channelIcon = (kind: ChannelKind) =>
+  ({ text: 'hash', voice: 'volume', video: 'video' })[kind];
 /** Dónde estoy yo y quién hay en cada canal de voz. */
 /** Una pantalla del equipo que se puede compartir. */
 export interface ScreenInfo {
@@ -298,9 +305,12 @@ export interface ThreadInfo {
   involved: boolean;
 }
 /** Una tarea de la lista de un canal. */
+export type WikiKind = 'article' | 'skill';
 /** Un artículo de la wiki de un canal. */
 export interface WikiArticle {
   id: string;
+  /** Una skill son instrucciones en Markdown, que se guardan tal cual. */
+  kind: WikiKind;
   title: string;
   /** El texto entero; vacío en las listas, que llevan `excerpt`. */
   body: string;

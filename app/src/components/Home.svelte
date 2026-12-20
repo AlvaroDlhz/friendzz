@@ -2,7 +2,7 @@
   // Inicio: lo que hay por leer, quién está conectado o hablando y las
   // conversaciones recientes. Es lo primero que se ve al abrir la app.
   import { t, tn } from '../lib/i18n.svelte';
-  import { call, type Channel, type InboxEntry, type Member, type Player, type Preview } from '../lib/api';
+  import { call, channelIcon, type Channel, type InboxEntry, type Member, type Player, type Preview } from '../lib/api';
   import { formatDay, formatTime, playingFor, playingLabel, sameDay } from '../lib/format';
   import { app, message as errorText } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
@@ -129,6 +129,9 @@
   function channelName(server: string, channel: string): string {
     return details[server]?.channels.find((c) => c.id === channel)?.name ?? t('Canal de voz');
   }
+  function channelKind(server: string, channel: string) {
+    return details[server]?.channels.find((c) => c.id === channel)?.kind ?? 'voice';
+  }
   function personName(server: string, id: string): string {
     if (id === app.me?.id) return app.me.name;
     return (
@@ -139,7 +142,7 @@
   }
   function join(server: string, channel: string) {
     app
-      .joinVoiceIn(server, channel, channelName(server, channel))
+      .joinVoiceIn(server, channel, channelName(server, channel), channelKind(server, channel))
       .catch((e) => app.notify(errorText(e), 'error'));
   }
 
@@ -275,8 +278,15 @@
   </span>
 {/snippet}
 
+<!-- Sigue la línea que cruza las otras dos columnas. -->
+{#snippet topbar()}
+  <div class="topbar"><Icon name="home" size={20} /> {t('Inicio')}</div>
+{/snippet}
+
 {#if app.contacts.length === 0 && app.servers.length === 0 && recent.length === 0}
   <main class="home">
+    {@render topbar()}
+    <div class="scroll">
     <div class="page welcome">
       <div class="hello">
         <h1>{t('Hola, {name}', { name: app.me?.name ?? '' })}</h1>
@@ -288,9 +298,12 @@
       </div>
       <FirstSteps />
     </div>
+    </div>
   </main>
 {:else}
   <main class="home">
+    {@render topbar()}
+    <div class="scroll">
     <div class="page">
       <header>
         <div class="hello">
@@ -389,7 +402,9 @@
                 app.voice.current?.server === room.server && app.voice.current.channel === room.channel}
               {@const game = roomGame(room)}
               <li class="room">
-                <span class="mark"><Icon name="volume" size={20} /></span>
+                <span class="mark">
+                  <Icon name={channelIcon(channelKind(room.server, room.channel))} size={20} />
+                </span>
                 <span class="text">
                   <span class="title">
                     <span class="channel">{channelName(room.server, room.channel)}</span>
@@ -534,6 +549,7 @@
         </section>
       {/if}
     </div>
+    </div>
   </main>
 {/if}
 
@@ -552,6 +568,27 @@
     flex: 1;
     min-width: 0;
     height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .topbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    height: var(--top-h);
+    padding: 0 var(--s-4);
+    border-bottom: 1px solid var(--line);
+    color: var(--n-8);
+    font-size: var(--t-md);
+    font-weight: var(--w-strong);
+  }
+  .topbar :global(svg) {
+    color: var(--n-6);
+  }
+  .scroll {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
   }
   .page {

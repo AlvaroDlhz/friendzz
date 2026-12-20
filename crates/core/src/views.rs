@@ -205,8 +205,29 @@ pub struct InviteView {
 pub struct ChannelView {
     pub id: String,
     pub name: String,
-    /// `text` o `voice`.
+    /// `text`, `voice` o `video`.
     pub kind: &'static str,
+}
+
+/// De qué tipo se crea un canal. El de vídeo es uno de voz pensado para
+/// entrar con cámara.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelKind {
+    Text,
+    Voice,
+    Video,
+}
+
+impl ChannelKind {
+    /// Sin tipo es de texto; `None` si no se conoce.
+    pub fn parse(kind: Option<&str>) -> Option<ChannelKind> {
+        match kind {
+            None | Some("text") => Some(ChannelKind::Text),
+            Some("voice") => Some(ChannelKind::Voice),
+            Some("video") => Some(ChannelKind::Video),
+            Some(_) => None,
+        }
+    }
 }
 
 /// Estado de la voz: dónde estoy yo y quién hay en cada canal.
@@ -536,6 +557,8 @@ pub struct TaskView {
 #[serde(rename_all = "camelCase")]
 pub struct WikiArticleView {
     pub id: String,
+    /// `article` o `skill`.
+    pub kind: &'static str,
     pub title: String,
     /// El texto entero; vacío en las listas, que llevan `excerpt`.
     pub body: String,

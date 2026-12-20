@@ -10,6 +10,7 @@ import {
   call,
   onEvent,
   type Channel,
+  type ChannelKind,
   type Contact,
   type InboxEntry,
   type Me,
@@ -26,6 +27,7 @@ import {
   type Task,
   type CalendarEvent,
   type WikiArticle,
+  type WikiKind,
 } from './api';
 import type { MentionArg } from './mentions';
 
@@ -35,7 +37,7 @@ export type View =
   | { kind: 'server'; server: string; channel: string | null };
 
 /** Qué se ve en un chat: la conversación o uno de sus artefactos. */
-export type Tab = 'chat' | 'board' | 'tasks' | 'calendar' | 'wiki' | 'media';
+export type Tab = 'chat' | 'board' | 'tasks' | 'calendar' | 'wiki' | 'converter' | 'media';
 export type MediaKind = 'image' | 'video' | 'file' | 'link';
 export interface MediaCounts {
   images: number;
@@ -105,7 +107,7 @@ class AppState {
   /** Nivel del micrófono (0 a 1) durante la prueba. */
   micLevel = $state(0);
   /** Nombres del canal de voz en el que estoy y de su servidor. */
-  voiceLabel = $state<{ channel: string; server: string } | null>(null);
+  voiceLabel = $state<{ channel: string; server: string; kind: ChannelKind } | null>(null);
   /** Las pantallas del equipo, mientras se elige cuál compartir. */
   screens = $state<ScreenInfo[]>([]);
   members = $state<Member[]>([]);
@@ -536,6 +538,17 @@ class AppState {
     if (this.artifacts.includes('wiki')) this.setTab('wiki');
   }
 
+  /** Abre el conversor de archivos, activándolo antes si no lo estaba. */
+  async openConverter() {
+    const args = this.#chatArgs();
+    if (!args) return;
+    if (!this.artifacts.includes('converter')) {
+      await call('addConverter', args);
+      await this.#loadArtifacts();
+    }
+    if (this.artifacts.includes('converter')) this.setTab('converter');
+  }
+
   async loadWiki() {
     const key = this.chatKey;
     const args = this.#chatArgs();
@@ -584,10 +597,10 @@ class AppState {
   }
 
   /** Publica un artículo y lo deja abierto. */
-  async addWikiArticle(title: string, text: string) {
+  async addWikiArticle(title: string, text: string, kind: WikiKind = 'article') {
     const args = this.#chatArgs();
     if (!args) return;
-    const id = await call<string>('wikiAdd', { ...args, title, text });
+    const id = await call<string>('wikiAdd', { ...args, title, text, kind });
     await this.loadWiki();
     await this.openWikiArticle(id);
   }
@@ -956,15 +969,16 @@ class AppState {
   /** Entra en un canal de voz del servidor abierto. */
   async joinVoice(channel: Channel) {
     if (this.view.kind !== 'server') return;
-    await this.joinVoiceIn(this.view.server, channel.id, channel.name);
+    await this.joinVoiceIn(this.view.server, channel.id, channel.name, channel.kind);
   }
 
   /** Entra en un canal de voz de cualquiera de mis servidores. */
-  async joinVoiceIn(server: string, channel: string, name: string) {
+  async joinVoiceIn(server: string, channel: string, name: string, kind: ChannelKind = 'voice') {
     const current = this.voice.current;
     if (current?.server === server && current.channel === channel) return;
     await call('voiceJoin', { server, channel });
     this.voiceLabel = {
+      kind,
       channel: name,
       server: this.servers.find((s) => s.id === server)?.name ?? '',
     };

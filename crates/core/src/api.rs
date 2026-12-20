@@ -10,6 +10,7 @@ use crate::{
     error::{Error, Result},
     event::{Mention, unhex},
     node::{Attachment, Node},
+    views::ChannelKind,
 };
 
 /// Respuesta HTTP con un adjunto o un tramo suyo.
@@ -273,7 +274,7 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
         "createChannel" => json!(node.create_channel(
             &need(a.server)?,
             &need(a.name)?,
-            a.kind.as_deref() == Some("voice"),
+            ChannelKind::parse(a.kind.as_deref()).ok_or(Error::Invalid("tipo de canal no válido"))?,
         )?),
         "channels" => json!(node.channels(&need(a.server)?)?),
         "members" => json!(node.members(&need(a.server)?)?),
@@ -440,6 +441,7 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             a.limit.unwrap_or(50),
         )?),
         "artifacts" => json!(node.artifacts(&need(a.chat)?, a.channel.as_deref())?),
+        "addConverter" => json!(node.add_converter(&need(a.chat)?, a.channel.as_deref())?),
         "addBoard" => json!(node.add_board(&need(a.chat)?, a.channel.as_deref())?),
         "addCalendar" => json!(node.add_calendar(&need(a.chat)?, a.channel.as_deref())?),
         "calendar" => json!(node.calendar(&need(a.chat)?, a.channel.as_deref())?),
@@ -468,6 +470,11 @@ pub async fn call(node: &Node, cmd: &str, args: Value) -> Result<Value> {
             a.channel.as_deref(),
             &need(a.title)?,
             &need(a.text)?,
+            match a.kind.as_deref() {
+                None | Some("article") => false,
+                Some("skill") => true,
+                Some(_) => return Err(Error::Invalid("tipo de artículo no válido")),
+            },
         )?),
         "wikiEdit" => json!(node.wiki_edit(
             &need(a.chat)?,

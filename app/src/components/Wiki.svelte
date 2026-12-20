@@ -3,25 +3,46 @@
   // validar» hasta que la mayoría los da por buenos, o los marca como
   // falsos. De cada artículo cuelga una conversación, y arriba hay un
   // buscador que mira títulos y textos.
-  import { openLink, type WikiArticle } from '../lib/api';
-  import { formatDay } from '../lib/format';
+  import { openLink, type WikiArticle, type WikiKind } from '../lib/api';
+  import { copy, formatDay } from '../lib/format';
   import { t, tn } from '../lib/i18n.svelte';
+  import { READY } from '../lib/ready';
+  import {
+    fileName,
+    loadDraft,
+    readSkill,
+    saveDraft,
+    size,
+    summary,
+    template,
+  } from '../lib/skill';
   import { spell } from '../lib/spell.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
   import '../lib/wiki.css';
   import { blocks, FONTS, titleKey, type Block, type List, type Para, type Span } from '../lib/wiki';
   import Avatar from './Avatar.svelte';
+  import ComposerMenu from './ComposerMenu.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
+  import SkillEditor from './SkillEditor.svelte';
   import WikiEditor from './WikiEditor.svelte';
 
   type Status = WikiArticle['status'];
   const MAX_BODY = 20000;
+  const MAX_TITLE = 120;
   const STATUS: Record<Status, { label: () => string; icon: string }> = {
     validated: { label: () => t('Validado'), icon: 'verified' },
     unverified: { label: () => t('Sin validar'), icon: 'unknown' },
     false: { label: () => t('Marcado como falso'), icon: 'alert' },
   };
+  // De una skill no se dice si es verdad, sino si sirve. Los votos son los mismos.
+  const SKILL_STATUS: typeof STATUS = {
+    validated: { label: () => t('Recomendada'), icon: 'verified' },
+    unverified: { label: () => t('Sin probar'), icon: 'unknown' },
+    false: { label: () => t('No recomendada'), icon: 'alert' },
+  };
+  const statusOf = (item: WikiArticle) =>
+    (item.kind === 'skill' ? SKILL_STATUS : STATUS)[item.status];
 
   const silenced = $derived(app.server?.silenced ?? false);
   const article = $derived(app.wikiOpen);
@@ -32,7 +53,14 @@
   /** Lo que devolvió el buscador; `null` si no se está buscando. */
   let results = $state<WikiArticle[] | null>(null);
   const searching = $derived(query.trim() !== '');
-  const base = $derived(searching ? (results ?? []) : app.wiki);
+  const found = $derived(searching ? (results ?? []) : app.wiki);
+  /** Artículos, skills o todo. Solo se elige si hay alguna skill. */
+  let only = $state<WikiKind | 'all'>('all');
+  const anySkill = $derived(app.wiki.some((w) => w.kind === 'skill'));
+  const kindShown = $derived(anySkill ? only : 'all');
+  const base = $derived(
+    kindShown === 'all' ? found : found.filter((w) => (w.kind === 'skill') === (kindShown === 'skill')),
+  );
   const shown = $derived(filter === 'all' ? base : base.filter((w) => w.status === filter));
   const counts = $derived({
     validated: base.filter((w) => w.status === 'validated').length,
@@ -63,8 +91,24 @@
     app.openWikiArticle(id).catch((e) => app.notify(errorText(e), 'error'));
   }
 
+  // ── Lo que se está escribiendo ────────────────────────────────────────
+  /** El artículo que se está escribiendo (`'new'`) o cambiando. */
+  let editing = $state<WikiArticle | 'new' | null>(null);
+  let editKind = $state<WikiKind>('article');
+  let body = $state('');
+  /** La skill que se escribe, leída de su propio texto: de ahí sale el título. */
+  const written = $derived(readSkill(editKind === 'skill' ? body : ''));
+
   // ── Leer ──────────────────────────────────────────────────────────────
-  const content = $derived(article ? blocks(article.body) : []);
+  const skill = $derived(article?.kind === 'skill' ? readSkill(article.body) : null);
+  const content = $derived(
+    // Con una skill a medias, lo que se pinta es su vista previa.
+    editing && editKind === 'skill'
+      ? blocks(written.body)
+      : article
+        ? blocks(skill ? skill.body : article.body)
+        : [],
+  );
   /** Los artículos de esta wiki por título, para los enlaces entre ellos. */
   const byTitle = $derived(new Map(app.wiki.map((w) => [titleKey(w.title), w.id])));
   const lead = $derived(article ? article.up - article.down : 0);
@@ -85,6 +129,8 @@
   }
 
   function follow(title: string) {
+    // En una vista previa, un enlace no puede llevarse lo que se escribe.
+    if (editing) return;
     const id = byTitle.get(titleKey(title));
     if (id) open(id);
     else if (!silenced) startNew(title);
@@ -95,18 +141,87 @@
   }
 
   // ── Escribir ──────────────────────────────────────────────────────────
-  /** El artículo que se está escribiendo (`'new'`) o cambiando. */
-  let editing = $state<WikiArticle | 'new' | null>(null);
   let title = $state('');
-  let body = $state('');
   let busy = $state(false);
   let error = $state('');
   let deleting = $state<WikiArticle | null>(null);
+  /** Cuántos caracteres sobran. Una skill se guarda sin recortar nada. */
+  const extra = $derived((editKind === 'skill' ? size(body) : body.trim().length) - MAX_BODY);
+  const longName = $derived(size(written.name) > MAX_TITLE);
   const ready = $derived(
-    title.trim() !== '' && body.trim() !== '' && body.trim().length <= MAX_BODY,
+    body.trim() !== '' &&
+      extra <= 0 &&
+      (editKind === 'skill' ? written.name !== '' && !longName : title.trim() !== ''),
   );
 
+  // ── Borradores de skills ──────────────────────────────────────────────
+  /** El canal donde se empezó: es donde se guarda el borrador. */
+  let draftChat = '';
+  let restored = $state(false);
+  /** Una skill nueva que se quedó a medias en este canal. */
+  let pending = $state(false);
+  $effect(() => {
+    pending = !editing && !!app.chatKey && loadDraft(app.chatKey, 'new') !== null;
+  });
+  const draftId = () => (editing === 'new' || !editing ? 'new' : editing.id);
+
+  function writeSkill(text: string) {
+    body = text;
+    saveDraft(draftChat, draftId(), text);
+  }
+
+  function startSkill(target: WikiArticle | 'new') {
+    draftChat = app.chatKey ?? '';
+    const draft = loadDraft(draftChat, target === 'new' ? 'new' : target.id);
+    body = draft ?? (target === 'new' ? template() : target.body);
+    restored = draft !== null;
+    error = '';
+    editKind = 'skill';
+    editing = target;
+  }
+
+  /** Tira el borrador recuperado y vuelve a lo publicado, o a la plantilla. */
+  function startOver() {
+    saveDraft(draftChat, draftId(), null);
+    body = editing === 'new' || !editing ? template() : editing.body;
+    restored = false;
+  }
+
+  const excerptOf = (item: WikiArticle) =>
+    item.kind === 'skill' ? summary(item.excerpt) : item.excerpt.trim();
+
+  let adding = $state<HTMLElement | null>(null);
+  const NEW = $derived([
+    {
+      id: 'article',
+      icon: 'wiki',
+      label: t('Nuevo artículo'),
+      hint: t('Para contar algo a los demás, con formato'),
+    },
+    {
+      id: 'skill',
+      icon: 'code',
+      label: t('Nueva skill'),
+      hint: t('Instrucciones en Markdown para reutilizar en tus proyectos'),
+    },
+  ]);
+
+  async function copySkill(item: WikiArticle) {
+    if (await copy(item.body)) app.notify(t('Skill copiada'));
+    else app.notify(t('No se pudo copiar'), 'error');
+  }
+
+  function download(item: WikiArticle) {
+    const url = URL.createObjectURL(new Blob([item.body], { type: 'text/markdown;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName(item.title);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
   function startNew(withTitle = '') {
+    editKind = 'article';
     title = withTitle;
     body = '';
     error = '';
@@ -114,6 +229,8 @@
   }
 
   function startEdit(target: WikiArticle) {
+    if (target.kind === 'skill') return startSkill(target);
+    editKind = 'article';
     title = target.title;
     body = target.body;
     error = '';
@@ -125,8 +242,12 @@
     busy = true;
     error = '';
     try {
-      if (editing === 'new') await app.addWikiArticle(title.trim(), body.trim());
-      else await app.editWikiArticle(editing.id, title.trim(), body.trim());
+      const isSkill = editKind === 'skill';
+      const name = isSkill ? written.name : title.trim();
+      const text = isSkill ? body : body.trim();
+      if (editing === 'new') await app.addWikiArticle(name, text, editKind);
+      else await app.editWikiArticle(editing.id, name, text);
+      if (isSkill) saveDraft(draftChat, draftId(), null);
       editing = null;
     } catch (err) {
       error = errorText(err);
@@ -221,10 +342,10 @@
   }
 </script>
 
-{#snippet badge(status: Status)}
-  <span class="badge {status}">
-    <Icon name={STATUS[status].icon} size={14} />
-    {STATUS[status].label()}
+{#snippet badge(item: WikiArticle)}
+  <span class="badge {item.status}">
+    <Icon name={statusOf(item).icon} size={14} />
+    {statusOf(item).label()}
   </span>
 {/snippet}
 
@@ -233,8 +354,8 @@
 {#snippet state(item: WikiArticle)}
   {@const ahead = item.up - item.down}
   <span class="row-state {item.status}">
-    <Icon name={STATUS[item.status].icon} size={14} />
-    {STATUS[item.status].label()}
+    <Icon name={statusOf(item).icon} size={14} />
+    {statusOf(item).label()}
     {#if item.status === 'unverified' && ahead > 0}
       <span>· {t('{n} de {total}', { n: ahead, total: item.need })}</span>
     {/if}
@@ -353,30 +474,88 @@
   {#if editing}
     <!-- Escribir o cambiar un artículo -->
     <div class="editor">
-      <div class="bar top">
-        <button type="button" class="back" onclick={() => (editing = null)}>
+      {#snippet start()}
+        <button
+          type="button"
+          class="back"
+          onclick={() => (editing = null)}
+          title={editKind === 'skill' ? t('Salir. El borrador se queda guardado en esta pestaña') : t('Cancelar')}
+          aria-label={editKind === 'skill' ? t('Salir') : t('Cancelar')}
+        >
           <Icon name="chevronLeft" size={16} />
-          {t('Cancelar')}
+          <span class="back-text">{editKind === 'skill' ? t('Salir') : t('Cancelar')}</span>
         </button>
-        <span class="grow"></span>
-        <button class="btn primary" type="button" disabled={!ready || busy} onclick={save}>
-          {editing === 'new' ? t('Publicar artículo') : t('Guardar cambios')}
+      {/snippet}
+      {#snippet end()}
+        {@const label =
+          editing !== 'new'
+            ? t('Guardar cambios')
+            : editKind === 'skill'
+              ? t('Publicar skill')
+              : t('Publicar artículo')}
+        <button
+          class="btn primary publish"
+          type="button"
+          disabled={!ready || busy}
+          onclick={save}
+          title={label}
+          aria-label={label}
+        >
+          <!-- La corta, solo cuando la fila no da para más. -->
+          <span class="long">{label}</span>
+          <span class="short">{editing === 'new' ? t('Publicar') : t('Guardar')}</span>
         </button>
-      </div>
-      {#if error || body.trim().length > MAX_BODY}
-        <p class="strip error" role="alert">
-          {error ||
-            t('El artículo es demasiado largo: sobran {n} caracteres.', {
-              n: body.trim().length - MAX_BODY,
-            })}
-        </p>
-      {:else if editing !== 'new' && (editing.up > 0 || editing.down > 0)}
-        <p class="strip notice">
-          <Icon name="alert" size={16} />
-          {t('Al guardar, el artículo vuelve a estar sin validar: los votos eran para el texto anterior.')}
-        </p>
-      {/if}
+      {/snippet}
+      {#snippet notice()}
+        {#if editKind === 'skill' && restored}
+          <p class="strip notice">
+            <Icon name="notes" size={16} />
+            {t('Has vuelto a tu borrador.')}
+            <button type="button" class="over" onclick={startOver}>
+              {editing === 'new' ? t('Empezar de cero') : t('Volver a lo publicado')}
+            </button>
+          </p>
+        {/if}
+        {#if error || extra > 0}
+          <p class="strip error" role="alert">
+            {error ||
+              (editKind === 'skill'
+                ? t('La skill es demasiado larga: sobran {n} caracteres.', { n: extra })
+                : t('El artículo es demasiado largo: sobran {n} caracteres.', { n: extra }))}
+          </p>
+        {:else if editKind === 'skill' && longName}
+          <p class="strip error" role="alert">
+            {t('El nombre es demasiado largo: caben {n} caracteres.', { n: MAX_TITLE })}
+          </p>
+        {:else if editKind === 'skill' && written.name === ''}
+          <p class="strip notice">
+            <Icon name="pencil" size={16} />
+            {t('Para publicarla, ponle nombre en la cabecera, detrás de «name:».')}
+          </p>
+        {:else if editing && editing !== 'new' && (editing.up > 0 || editing.down > 0)}
+          <p class="strip notice">
+            <Icon name="alert" size={16} />
+            {editKind === 'skill'
+              ? t('Al guardar, la skill vuelve a estar sin probar: los votos eran para el texto anterior.')
+              : t('Al guardar, el artículo vuelve a estar sin validar: los votos eran para el texto anterior.')}
+          </p>
+        {/if}
+      {/snippet}
+      {#if editKind === 'skill'}
+        {#key restored}
+          <SkillEditor value={body} onchange={writeSkill} limit={MAX_BODY} {start} {end} {notice}>
+            {#snippet preview()}
+              <h1 class="skill-name" class:none={!written.name}>{written.name || t('Sin nombre')}</h1>
+              {#if written.description}<p class="skill-about">{written.description}</p>{/if}
+              {@render rendered(content)}
+            {/snippet}
+          </SkillEditor>
+        {/key}
+      {:else}
       <WikiEditor
+        {start}
+        {end}
+        {notice}
         value={body}
         onchange={(text) => (body = text)}
         titles={app.wiki.filter((w) => w !== editing).map((w) => w.title)}
@@ -391,12 +570,13 @@
             spellcheck={spell.on}
             bind:value={title}
             onkeydown={titleKeys}
-            maxlength="120"
+            maxlength={MAX_TITLE}
             autocomplete="off"
             autofocus={editing === 'new'}
           />
         {/snippet}
       </WikiEditor>
+      {/if}
     </div>
   {:else}
   <div class="inner" class:wide={!article}>
@@ -405,7 +585,7 @@
       <div class="bar">
         <button class="back" onclick={() => app.closeWikiArticle()}>
           <Icon name="chevronLeft" size={16} />
-          {t('Todos los artículos')}
+          {anySkill ? t('Toda la wiki') : t('Todos los artículos')}
         </button>
         <span class="grow"></span>
         <button
@@ -443,6 +623,7 @@
 
       <article>
         <h1>{article.title}</h1>
+        {#if skill?.description}<p class="skill-about">{skill.description}</p>{/if}
         <p class="meta">
           <span>
             {article.mine ? t('Escrito por ti') : t('De {name}', { name: article.authorName })}
@@ -456,9 +637,19 @@
 
         <div class="verdict {article.status}">
           <div class="verdict-text">
-            {@render badge(article.status)}
+            {@render badge(article)}
             <p>
-              {#if article.status === 'validated'}
+              {#if skill && article.status === 'validated'}
+                {t('La mayoría la recomienda.')}
+              {:else if skill && article.status === 'false'}
+                {t('A la mayoría no le sirvió. Revísala antes de usarla.')}
+              {:else if skill}
+                {tn(
+                  article.need - lead,
+                  'Todavía la ha probado poca gente. Falta {n} recomendación más.',
+                  'Todavía la ha probado poca gente. Faltan {n} recomendaciones más.',
+                )}
+              {:else if article.status === 'validated'}
                 {t('La mayoría lo da por bueno.')}
               {:else if article.status === 'false'}
                 {t('La mayoría cree que no es correcto. Léelo con cuidado.')}
@@ -471,14 +662,22 @@
               {/if}
             </p>
             <p class="tally">
-              <span>{tn(article.up, '{n} persona lo valida', '{n} personas lo validan')}</span>
               <span>
-                {tn(article.down, '{n} lo marca como falso', '{n} lo marcan como falso')}
+                {skill
+                  ? tn(article.up, '{n} persona la recomienda', '{n} personas la recomiendan')
+                  : tn(article.up, '{n} persona lo valida', '{n} personas lo validan')}
+              </span>
+              <span>
+                {skill
+                  ? tn(article.down, 'a {n} no le sirvió', 'a {n} no les sirvió')
+                  : tn(article.down, '{n} lo marca como falso', '{n} lo marcan como falso')}
               </span>
             </p>
           </div>
           {#if article.mine}
-            <p class="hint own">{t('Es tuyo: lo validan los demás.')}</p>
+            <p class="hint own">{skill
+              ? t('Es tuya: la recomiendan los demás.')
+              : t('Es tuyo: lo validan los demás.')}</p>
           {:else}
             <div class="votes">
               <button
@@ -488,7 +687,13 @@
                 onclick={() => vote('up')}
               >
                 <Icon name="check" size={16} />
-                {article.myVote === 1 ? t('Lo validas') : t('Validar')}
+                {skill
+                  ? article.myVote === 1
+                    ? t('La recomiendas')
+                    : t('Recomendar')
+                  : article.myVote === 1
+                    ? t('Lo validas')
+                    : t('Validar')}
               </button>
               <button
                 class="vote down"
@@ -497,11 +702,30 @@
                 onclick={() => vote('down')}
               >
                 <Icon name="alert" size={16} />
-                {article.myVote === -1 ? t('Lo marcas como falso') : t('Marcar como falso')}
+                {skill
+                  ? article.myVote === -1
+                    ? t('No te sirvió')
+                    : t('No me sirvió')
+                  : article.myVote === -1
+                    ? t('Lo marcas como falso')
+                    : t('Marcar como falso')}
               </button>
             </div>
           {/if}
         </div>
+
+        {#if skill}
+          <div class="use">
+            <button class="btn primary" onclick={() => copySkill(article)}>
+              <Icon name="copy" size={16} />
+              {t('Copiar skill')}
+            </button>
+            <button class="btn quiet" onclick={() => download(article)}>
+              <Icon name="download" size={16} />
+              {t('Descargar .md')}
+            </button>
+          </div>
+        {/if}
 
         {@render rendered(content)}
       </article>
@@ -519,12 +743,53 @@
           />
         </label>
         {#if !silenced}
-          <button class="btn primary" onclick={() => startNew()}>
-            <Icon name="plus" size={16} />
-            {t('Nuevo artículo')}
-          </button>
+          {#if READY.skills}
+            <button
+              class="btn primary add"
+              onclick={(e) => (adding = adding ? null : e.currentTarget)}
+              title={t('Crear en la wiki')}
+              aria-label={t('Crear en la wiki')}
+              aria-haspopup="menu"
+              aria-expanded={adding !== null}
+            >
+              <Icon name="plus" size={18} />
+            </button>
+          {:else}
+            <button class="btn primary" onclick={() => startNew()}>
+              <Icon name="plus" size={16} />
+              {t('Nuevo artículo')}
+            </button>
+          {/if}
         {/if}
       </div>
+      {#if adding}
+        <ComposerMenu
+          title={t('Crear')}
+          options={NEW}
+          anchor={adding}
+          end
+          onpick={(option) => (option.id === 'skill' ? startSkill('new') : startNew())}
+          onclose={() => (adding = null)}
+        />
+      {/if}
+
+      {#if pending && !silenced && READY.skills}
+        <div class="resume">
+          <Icon name="code" size={16} />
+          <p>{t('Dejaste una skill a medias.')}</p>
+          <button class="btn quiet" onclick={() => startSkill('new')}>{t('Seguir escribiendo')}</button>
+        </div>
+      {/if}
+
+      {#if anySkill || base.length > 0}
+      <div class="filters">
+      {#if anySkill}
+        <div class="filter" role="group" aria-label={t('Qué ver en la wiki')}>
+          {#each [['all', t('Todo')], ['article', t('Artículos')], ['skill', t('Skills')]] as const as [id, label] (id)}
+            <button aria-pressed={only === id} onclick={() => (only = id)}>{label}</button>
+          {/each}
+        </div>
+      {/if}
 
       {#if base.length > 0}
         <div class="filter wrap" role="group" aria-label={t('Qué artículos ver')}>
@@ -532,17 +797,20 @@
             {t('Todos')} <span>{base.length}</span>
           </button>
           <button aria-pressed={filter === 'validated'} onclick={() => (filter = 'validated')}>
-            {t('Validados')} <span>{counts.validated}</span>
+            {kindShown === 'skill' ? t('Recomendadas') : t('Validados')} <span>{counts.validated}</span>
           </button>
           <button aria-pressed={filter === 'unverified'} onclick={() => (filter = 'unverified')}>
-            {t('Sin validar')} <span>{counts.unverified}</span>
+            {kindShown === 'skill' ? t('Sin probar') : t('Sin validar')} <span>{counts.unverified}</span>
           </button>
           {#if counts.false > 0 || filter === 'false'}
             <button aria-pressed={filter === 'false'} onclick={() => (filter = 'false')}>
-              {t('Falsos')} <span>{counts.false}</span>
+              {kindShown === 'skill' ? t('No recomendadas') : t('Falsos')} <span>{counts.false}</span>
             </button>
           {/if}
         </div>
+      {/if}
+
+      </div>
       {/if}
 
       {#if shown.length === 0}
@@ -552,9 +820,11 @@
             <p class="hint">{t('Buscando…')}</p>
           {:else if searching}
             <strong>{t('Nada coincide con «{query}»', { query: query.trim() })}</strong>
-            <p class="hint">{t('Prueba con otras palabras, o escribe tú ese artículo.')}</p>
+            <p class="hint">{anySkill
+                ? t('Prueba con otras palabras.')
+                : t('Prueba con otras palabras, o escribe tú ese artículo.')}</p>
           {:else if app.wiki.length > 0}
-            <strong>{t('No hay artículos así')}</strong>
+            <strong>{anySkill ? t('No hay nada así') : t('No hay artículos así')}</strong>
             <p class="hint">{t('Elige otro filtro para ver los demás.')}</p>
           {:else}
             <strong>{t('Aún no hay artículos')}</strong>
@@ -568,9 +838,14 @@
           {#each shown as item (item.id)}
             <li>
               <button class="row" onclick={() => open(item.id)}>
-                {@render state(item)}
+                <span class="row-top">
+                  {@render state(item)}
+                  {#if item.kind === 'skill'}
+                    <span class="mark"><Icon name="code" size={14} />{t('Skill')}</span>
+                  {/if}
+                </span>
                 <span class="row-title">{item.title}</span>
-                {#if item.excerpt.trim()}<span class="excerpt">{item.excerpt}</span>{/if}
+                {#if excerptOf(item)}<span class="excerpt">{excerptOf(item)}</span>{/if}
                 <span class="row-foot">
                   <Avatar id={item.author} name={item.authorName} size={20} />
                   <span class="row-author">{item.mine ? t('Tú') : item.authorName}</span>
@@ -597,7 +872,9 @@
 </section>
 
 {#if deleting}
-  <Modal title={t('¿Quitar este artículo?')} onclose={() => (deleting = null)}>
+  <Modal
+    title={deleting.kind === 'skill' ? t('¿Quitar esta skill?') : t('¿Quitar este artículo?')}
+    onclose={() => (deleting = null)}>
     <div class="confirm">
       <p>
         {t('Se quitará «{title}» para todos, con su conversación. No se puede deshacer.', {
@@ -606,7 +883,9 @@
       </p>
       <div class="actions">
         <button class="btn quiet" onclick={() => (deleting = null)}>{t('Cancelar')}</button>
-        <button class="btn danger" onclick={remove} disabled={busy}>{t('Quitar artículo')}</button>
+        <button class="btn danger" onclick={remove} disabled={busy}>
+          {deleting.kind === 'skill' ? t('Quitar skill') : t('Quitar artículo')}
+        </button>
       </div>
     </div>
   </Modal>
@@ -693,6 +972,12 @@
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     align-self: flex-start;
+  }
+  /* Los dos filtros comparten fila mientras quepan. */
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2) var(--s-3);
   }
   .filter.wrap {
     flex-wrap: wrap;
@@ -1071,15 +1356,84 @@
     display: flex;
     flex-direction: column;
   }
-  .bar.top {
-    flex: none;
-    padding: var(--s-2) var(--s-4);
-    border-bottom: 1px solid var(--line);
-  }
-  .bar.top .btn {
-    height: 32px;
+  .btn.publish {
+    height: 28px;
     padding: 0 var(--s-3);
     font-size: var(--t-sm);
+  }
+  .publish .short,
+  :global(:is([data-tight='4'], [data-tight='5'])) .publish .long {
+    display: none;
+  }
+  :global(:is([data-tight='4'], [data-tight='5'])) .publish .short {
+    display: inline;
+  }
+  .strip .over {
+    margin-left: var(--s-1);
+    color: var(--n-8);
+    font-weight: var(--w-strong);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .skill-name {
+    margin: 0 0 var(--s-2);
+    color: var(--n-8);
+    font-size: var(--t-xl);
+    font-weight: var(--w-strong);
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+  .skill-name.none {
+    color: var(--n-5);
+  }
+  .skill-about {
+    margin: 0 0 var(--s-4);
+    color: var(--n-6);
+    overflow-wrap: anywhere;
+  }
+  .use {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+    margin: var(--s-4) 0;
+  }
+  .add {
+    width: var(--control);
+    padding: 0;
+    justify-content: center;
+  }
+  .resume {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    padding: var(--s-2) var(--s-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--panel);
+    color: var(--n-7);
+    font-size: var(--t-sm);
+  }
+  .resume p {
+    flex: 1;
+    margin: 0;
+  }
+  .row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-2);
+  }
+  .mark {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-1);
+    padding: 1px var(--s-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    color: var(--n-7);
+    font-size: var(--t-xs);
+    font-weight: var(--w-medium);
   }
   .strip {
     flex: none;

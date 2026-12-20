@@ -72,6 +72,15 @@
   --sidebar-w: 280px;
   /* A media pantalla se estrecha para dejar sitio al chat. */
   --rail-w: clamp(200px, 20vw, 288px);
+  /* Franja de arriba de todas las columnas: con la misma altura, su línea
+     cruza la ventana de lado a lado. */
+  --top-h: 52px;
+  /* Fotos y vídeos del chat: un ancho único y un alto máximo. Entre los dos
+     cabe justa una foto vertical de 3:4; solo las más altas se estrechan. */
+  --media-w: 280px;
+  --media-h: min(374px, 50vh);
+  /* Lo mínimo para que quepan la hora y una reacción. */
+  --media-min: 80px;
 
   /* Tipografía */
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;

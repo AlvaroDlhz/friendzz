@@ -4,8 +4,8 @@
   // Ajustes de un servidor, por secciones. Lo general y eliminarlo son
   // cosa de su dueño; canales, miembros e invitaciones, también de los
   // administradores; lo de «Para ti» es de cada miembro.
-  import { untrack } from 'svelte';
-  import { call, type Ban, type Channel, type Invite, type Member, type Server } from '../lib/api';
+  import { tick, untrack } from 'svelte';
+  import { call, channelIcon, type Ban, type Channel, type Invite, type Member, type Server } from '../lib/api';
   import { fold } from '../lib/emoji';
   import { DEFAULT_FILE_LIMIT, FILE_LIMITS, formatSize } from '../lib/files.svelte';
   import { copy } from '../lib/format';
@@ -13,6 +13,7 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
+  import NewChannel from './NewChannel.svelte';
   import PhotoPicker from './PhotoPicker.svelte';
   import Rich from './Rich.svelte';
 
@@ -106,8 +107,9 @@
   let renaming = $state<{ id: string; name: string } | null>(null);
   /** Canal que se ha pedido eliminar, a falta de confirmarlo. */
   let deleting = $state<string | null>(null);
-  let newName = $state('');
-  let newKind = $state<'text' | 'voice'>('text');
+  /** El asistente de crear un canal, encima de esta ventana. */
+  let creating = $state(false);
+  let channelList = $state<HTMLElement>();
 
   const textChannels = $derived(app.channels.filter((c) => c.kind === 'text').length);
 
@@ -136,15 +138,6 @@
       () => call('deleteChannel', { server: server.id, channel: channel.id }),
       t('Canal «{name}» eliminado', { name: channel.name }),
     ).then(() => (deleting = null));
-  }
-
-  function create(e: SubmitEvent) {
-    e.preventDefault();
-    const fresh = newName.trim();
-    if (!fresh) return;
-    void run(() => call('createChannel', { server: server.id, name: fresh, kind: newKind })).then(
-      (ok) => ok && (newName = ''),
-    );
   }
 
   // ── Miembros ──────────────────────────────────────────────────────────
@@ -543,7 +536,7 @@
           </p>
         {/if}
       {:else if section === 'channels'}
-        <ul class="channels">
+        <ul class="channels" bind:this={channelList}>
           {#each app.channels as channel, i (channel.id)}
             {@const last = channel.kind === 'text' && textChannels <= 1}
             <li>
@@ -587,7 +580,7 @@
                 </button>
               {:else}
                 <span class="glyph">
-                  <Icon name={channel.kind === 'voice' ? 'volume' : 'hash'} size={16} />
+                  <Icon name={channelIcon(channel.kind)} size={16} />
                 </span>
                 <span class="channel-name">{channel.name}</span>
                 <button
@@ -636,21 +629,10 @@
             </li>
           {/each}
         </ul>
-        <form class="inline new" onsubmit={create}>
-          <input
-            class="input"
-            bind:value={newName}
-            maxlength="64"
-            autocomplete="off"
-            placeholder={t('Canal nuevo')}
-            aria-label={t('Nombre del canal nuevo')}
-          />
-          <select class="input kind" bind:value={newKind} aria-label={t('Tipo de canal')}>
-            <option value="text">{t('Texto')}</option>
-            <option value="voice">{t('Voz')}</option>
-          </select>
-          <button class="btn quiet" type="submit" disabled={busy || !newName.trim()}>{t('Crear')}</button>
-        </form>
+        <button class="btn quiet add" onclick={() => (creating = true)}>
+          <Icon name="plus" size={16} />
+          {t('Crear canal')}
+        </button>
         <p class="hint">{t('El orden y los nombres cambian para todos los miembros.')}</p>
       {:else if section === 'members'}
         <label class="search">
@@ -1089,6 +1071,18 @@
     </div>
   </div>
 </Modal>
+
+{#if creating}
+  <NewChannel
+    {server}
+    onclose={() => (creating = false)}
+    oncreated={async () => {
+      // Se añade al final de la lista, que puede no caber entera.
+      await tick();
+      channelList?.lastElementChild?.scrollIntoView({ block: 'nearest' });
+    }}
+  />
+{/if}
 
 <style>
   .layout {
@@ -1532,9 +1526,11 @@
     min-width: 0;
     height: var(--control);
   }
-  .inline .kind {
-    flex: none;
-    width: 96px;
+  .add {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
   }
   .inline > .btn {
     flex: none;

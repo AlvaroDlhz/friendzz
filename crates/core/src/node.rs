@@ -23,7 +23,7 @@ use crate::{
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
-        ARTIFACT_BOARD, ARTIFACT_CALENDAR, ARTIFACT_TASKS, ARTIFACT_WIKI, MAX_WIKI_BODY_CHARS, valid_wiki, seal_private, valid_calendar, valid_task, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
+        ARTIFACT_BOARD, ARTIFACT_CALENDAR, ARTIFACT_CONVERTER, ARTIFACT_TASKS, ARTIFACT_WIKI, MAX_WIKI_BODY_CHARS, split_skill, valid_wiki, seal_private, valid_calendar, valid_task, BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS, MAX_BOARD_LIVE_BYTES, MAX_CHANNELS, Payload, SignedEvent, SignedProfile, blob_hash,
         dm_log_id, epoch_id, hex, image_mime, now_ms, parse_status, pq_pin, status_name, unhex,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
@@ -45,7 +45,7 @@ use crate::{
     store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, Ingest, OwnProfile, Store},
     video::{self, Camera, Feed, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
-        ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, WikiArticleView, GameView, GamesView, CamerasView, ScreenView, BanView, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
+        ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, WikiArticleView, GameView, GamesView, CamerasView, ScreenView, BanView, ChannelKind, ChannelView, ContactView, GifView, InboxView, InviteView, LinkItem, Me,
         MediaCounts,
         MemberView, MessageView, NodeEvent, PersonView, PlayerView, Security, ServerView, StickerPackView, VoiceCurrent,
         VoiceParticipant,
@@ -1229,7 +1229,7 @@ impl Node {
         self.inner.store().server_files_bytes(&parse_id(server)?)
     }
 
-    pub fn create_channel(&self, server: &str, name: &str, voice: bool) -> Result<String> {
+    pub fn create_channel(&self, server: &str, name: &str, kind: ChannelKind) -> Result<String> {
         let log = parse_id(server)?;
         let name = name.trim().to_string();
         if !valid_name(&name) {
@@ -1239,12 +1239,14 @@ impl Node {
         }
         self.require_manager(&log)?;
         let channel: ChannelId = rand::random();
-        let payload = if voice {
-            Payload::VoiceChannelCreate { channel, name }
-        } else {
-            Payload::ChannelCreate { channel, name }
+        let payload = match kind {
+            ChannelKind::Text => Payload::ChannelCreate { channel, name },
+            ChannelKind::Voice | ChannelKind::Video => Payload::VoiceChannelCreate { channel, name },
         };
         self.inner.publish(log, payload)?;
+        if kind == ChannelKind::Video {
+            self.inner.publish(log, Payload::ChannelVideo { channel })?;
+        }
         Ok(hex(&channel))
     }
 
@@ -1670,21 +1672,34 @@ impl Node {
 
     /// Activa el tablero en un chat. En un servidor, solo su dueño.
     pub fn add_board(&self, chat: &str, channel: Option<&str>) -> Result<()> {
+        let denied = Error::Invalid("solo quien creó el servidor puede activar el tablero");
+        self.add_artifact(chat, channel, ARTIFACT_BOARD, denied)
+    }
+
+    /// Activa el conversor de archivos en un chat. En un servidor, solo su
+    /// dueño.
+    pub fn add_converter(&self, chat: &str, channel: Option<&str>) -> Result<()> {
+        let denied = Error::Invalid("solo quien creó el servidor puede activar el conversor");
+        self.add_artifact(chat, channel, ARTIFACT_CONVERTER, denied)
+    }
+
+    /// Activa un artefacto que vale en cualquier chat. Si ya lo estaba, nada.
+    fn add_artifact(
+        &self,
+        chat: &str,
+        channel: Option<&str>,
+        kind: &str,
+        denied: Error,
+    ) -> Result<()> {
         let log = parse_id(chat)?;
         let channel = self.text_channel(&log, channel)?;
         {
             let store = self.inner.store();
             let info = store.log_info(&log)?.ok_or(Error::NotFound)?;
             if info.is_server && info.owner != Some(self.inner.me) {
-                return Err(Error::Invalid(
-                    "solo quien creó el servidor puede activar el tablero",
-                ));
+                return Err(denied);
             }
-            if store
-                .artifacts(&log, &channel)?
-                .iter()
-                .any(|k| k == ARTIFACT_BOARD)
-            {
+            if store.artifacts(&log, &channel)?.iter().any(|k| k == kind) {
                 return Ok(());
             }
         }
@@ -1692,7 +1707,7 @@ impl Node {
             log,
             Payload::ArtifactAdd {
                 channel,
-                kind: ARTIFACT_BOARD.to_string(),
+                kind: kind.to_string(),
             },
         )
     }
@@ -1915,10 +1930,12 @@ impl Node {
             .ok_or(Error::NotFound)
     }
 
-    /// Título y texto de un artículo, ya limpios, o por qué no valen.
-    fn wiki_text(title: &str, body: &str) -> Result<(String, String)> {
-        let (title, body) = (title.trim().to_string(), body.trim().to_string());
-        if body.chars().count() > MAX_WIKI_BODY_CHARS {
+    /// Título y texto de un artículo, ya limpios, o por qué no valen. El
+    /// límite de una skill cuenta también los espacios de los extremos.
+    fn wiki_text(title: &str, text: &str, skill: bool) -> Result<(String, String)> {
+        let (title, body) = (title.trim().to_string(), text.trim().to_string());
+        let counted = if skill { text } else { &body };
+        if counted.chars().count() > MAX_WIKI_BODY_CHARS {
             return Err(Error::Invalid("el artículo es demasiado largo"));
         }
         if !valid_wiki(&title, &body) {
@@ -1929,16 +1946,18 @@ impl Node {
         Ok((title, body))
     }
 
-    /// Publica un artículo en la wiki de un canal. Devuelve su identificador.
+    /// Publica un artículo en la wiki de un canal o, con `skill`, un
+    /// documento `.md` que se guarda exacto. Devuelve su identificador.
     pub fn wiki_add(
         &self,
         chat: &str,
         channel: Option<&str>,
         title: &str,
-        body: &str,
+        text: &str,
+        skill: bool,
     ) -> Result<String> {
         let log = parse_id(chat)?;
-        let (title, body) = Self::wiki_text(title, body)?;
+        let (title, body) = Self::wiki_text(title, text, skill)?;
         let channel = self.text_channel(&log, channel)?;
         if !self
             .inner
@@ -1957,13 +1976,28 @@ impl Node {
                 body,
             },
         )?;
+        if skill {
+            self.mark_skill(log, id, text)?;
+        }
         Ok(hex(&id))
     }
 
+    /// Dice que un artículo mío es una skill y qué espacios rodean su texto.
+    fn mark_skill(&self, log: Id32, target: Id32, text: &str) -> Result<()> {
+        let (lead, _, trail) = split_skill(text);
+        self.inner.publish(
+            log,
+            Payload::WikiSkill {
+                target,
+                lead: lead.to_string(),
+                trail: trail.to_string(),
+            },
+        )
+    }
+
     /// Cambia un artículo mío. Lo que ya se había votado deja de contar.
-    pub fn wiki_edit(&self, chat: &str, id: &str, title: &str, body: &str) -> Result<()> {
+    pub fn wiki_edit(&self, chat: &str, id: &str, title: &str, text: &str) -> Result<()> {
         let (log, target) = (parse_id(chat)?, parse_id(id)?);
-        let (title, body) = Self::wiki_text(title, body)?;
         let article = self
             .inner
             .store()
@@ -1972,17 +2006,23 @@ impl Node {
         if article.author != self.inner.me {
             return Err(Error::Invalid("solo quien escribió el artículo puede cambiarlo"));
         }
-        if article.title == title && article.body == body {
-            return Ok(());
+        let (title, body) = Self::wiki_text(title, text, article.skill)?;
+        let (lead, before, trail) = split_skill(&article.body);
+        if article.title != title || before != body {
+            self.inner.publish(
+                log,
+                Payload::WikiEdit {
+                    target,
+                    title,
+                    body,
+                },
+            )?;
         }
-        self.inner.publish(
-            log,
-            Payload::WikiEdit {
-                target,
-                title,
-                body,
-            },
-        )
+        let (new_lead, _, new_trail) = split_skill(text);
+        if article.skill && (lead, trail) != (new_lead, new_trail) {
+            self.mark_skill(log, target, text)?;
+        }
+        Ok(())
     }
 
     /// Valida un artículo ("up"), lo marca como falso ("down") o retira lo
@@ -4401,7 +4441,9 @@ impl Inner {
                 chat,
                 channel: hex(channel),
             }),
-            Payload::WikiEdit { target, .. } | Payload::WikiVote { target, .. } => {
+            Payload::WikiEdit { target, .. }
+            | Payload::WikiVote { target, .. }
+            | Payload::WikiSkill { target, .. } => {
                 if let Some(article) = store.wiki_info(log, target)? {
                     self.emit(NodeEvent::Wiki {
                         chat,

@@ -20,7 +20,7 @@ use crate::{
         hex, open_payload, pq_sign_event, seal_payload, server_log_id, status_name, valid_artifact,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
         valid_poll_vote, valid_text, MAX_CHANNELS, handle_from_name, handle_suffix, valid_handle,
-        valid_mentions, valid_task, valid_wiki, wiki_votes_needed, now_ms, open_private, valid_calendar,
+        valid_mentions, valid_task, valid_skill_edges, valid_wiki, wiki_votes_needed, now_ms, open_private, valid_calendar,
     },
     files::{
         DEFAULT_FILE_LIMIT, FILE_LIMITS, FileRef, FileStore, PackRef, thumb_mime, valid_sticker,
@@ -125,6 +125,8 @@ CREATE TABLE IF NOT EXISTS channels(
     name TEXT NOT NULL,
     created INTEGER NOT NULL,
     kind INTEGER NOT NULL DEFAULT 0,
+    -- Un canal de voz pensado para entrar con cámara.
+    video INTEGER NOT NULL DEFAULT 0,
     -- Puesto en la lista, si el dueño los ha ordenado.
     pos INTEGER,
     -- Los eliminados se recuerdan para no aceptar nada más en ellos.
@@ -344,7 +346,11 @@ CREATE TABLE IF NOT EXISTS wiki(
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     ts INTEGER NOT NULL,
-    edited INTEGER NOT NULL
+    edited INTEGER NOT NULL,
+    -- Una skill guarda aparte los espacios que rodean su texto.
+    skill INTEGER NOT NULL DEFAULT 0,
+    lead TEXT NOT NULL DEFAULT '',
+    trail TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS wiki_place ON wiki(log, channel);
 -- Lo último que opinó cada uno de un artículo (1 lo valida, -1 lo marca
@@ -538,7 +544,9 @@ pub struct WikiInfo {
     pub channel: ChannelId,
     pub author: Id32,
     pub title: String,
+    /// El texto entero; el de una skill, con los espacios de los extremos.
     pub body: String,
+    pub skill: bool,
     /// La hora del texto actual: a esa redacción se refieren los votos.
     pub edited: u64,
 }
@@ -790,6 +798,28 @@ impl Store {
         )?;
         if !has_kinds {
             db.execute_batch("ALTER TABLE channels ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        // Bases creadas antes de los canales de vídeo.
+        let has_video: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('channels') WHERE name = 'video'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_video {
+            db.execute_batch("ALTER TABLE channels ADD COLUMN video INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        // Bases creadas antes de las skills de la wiki.
+        let has_skills: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('wiki') WHERE name = 'skill'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_skills {
+            db.execute_batch(
+                "ALTER TABLE wiki ADD COLUMN skill INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE wiki ADD COLUMN lead TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE wiki ADD COLUMN trail TEXT NOT NULL DEFAULT '';",
+            )?;
         }
         // Bases creadas antes de la vista de multimedia: el tipo de cada
         // adjunto se saca una vez de lo ya guardado.
@@ -2961,7 +2991,7 @@ impl Store {
         let mut q = self
             .db
             .prepare(
-                "SELECT id, name, kind FROM channels WHERE log = ?1 AND deleted = 0
+                "SELECT id, name, kind, video FROM channels WHERE log = ?1 AND deleted = 0
                  ORDER BY pos IS NULL, pos, created, id",
             )?;
         let rows = q.query_map(params![log], |r| {
@@ -2969,16 +2999,17 @@ impl Store {
             Ok(ChannelView {
                 id: hex(&id),
                 name: r.get(1)?,
-                kind: if r.get::<_, i64>(2)? == CHANNEL_VOICE {
-                    "voice"
-                } else {
-                    "text"
+                kind: match (r.get::<_, i64>(2)?, r.get::<_, bool>(3)?) {
+                    (CHANNEL_VOICE, true) => "video",
+                    (CHANNEL_VOICE, false) => "voice",
+                    _ => "text",
                 },
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Si es un canal de llamada: de voz o de vídeo.
     pub fn is_voice_channel(&self, log: &Id32, channel: &ChannelId) -> Result<bool> {
         Ok(self
             .db
@@ -3626,6 +3657,7 @@ impl Store {
         Ok(Some(WikiArticleView {
             thread: self.thread_view(log, &info.channel, id, me)?,
             id: hex(id),
+            kind: if info.skill { "skill" } else { "article" },
             excerpt: String::new(),
             author_name: self.peer_name(&info.author)?,
             mine: &info.author == me,
@@ -3648,7 +3680,8 @@ impl Store {
         Ok(self
             .db
             .query_row(
-                "SELECT channel, author, title, body, edited FROM wiki WHERE log = ?1 AND id = ?2",
+                "SELECT channel, author, title, lead || body || trail, edited, skill
+                 FROM wiki WHERE log = ?1 AND id = ?2",
                 params![log, id],
                 |r| {
                     Ok(WikiInfo {
@@ -3657,6 +3690,7 @@ impl Store {
                         title: r.get(2)?,
                         body: r.get(3)?,
                         edited: r.get::<_, i64>(4)? as u64,
+                        skill: r.get(5)?,
                     })
                 },
             )
@@ -4581,6 +4615,7 @@ fn apply_event(
             b.payload,
             Payload::ChannelCreate { .. }
                 | Payload::VoiceChannelCreate { .. }
+                | Payload::ChannelVideo { .. }
                 | Payload::ChannelRename { .. }
                 | Payload::ChannelOrder { .. }
                 | Payload::ChannelDelete { .. }
@@ -4654,6 +4689,15 @@ fn apply_event(
                     effective = tx.execute(
                         "UPDATE channels SET name = ?1 WHERE log = ?2 AND id = ?3 AND deleted = 0",
                         params![name, b.log, channel],
+                    )? > 0;
+                }
+            }
+            Payload::ChannelVideo { channel } => {
+                if manager {
+                    effective = tx.execute(
+                        "UPDATE channels SET video = 1
+                         WHERE log = ?1 AND id = ?2 AND kind = ?3 AND video = 0 AND deleted = 0",
+                        params![b.log, channel, CHANNEL_VOICE],
                     )? > 0;
                 }
             }
@@ -5677,6 +5721,30 @@ fn apply_content(
             )?;
             return Ok(done(n));
         }
+        Payload::WikiSkill {
+            target,
+            lead,
+            trail,
+        } => {
+            if !valid_skill_edges(lead, trail) {
+                return Ok(Outcome::Ignored);
+            }
+            let writer: Option<Id32> = tx
+                .query_row(
+                    "SELECT author FROM wiki WHERE id = ?1 AND log = ?2",
+                    params![target, log],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            return match writer {
+                None => Ok(Outcome::NoTarget),
+                Some(writer) if &writer != author => Ok(Outcome::Ignored),
+                Some(_) => Ok(done(tx.execute(
+                    "UPDATE wiki SET skill = 1, lead = ?1, trail = ?2 WHERE id = ?3",
+                    params![lead, trail, target],
+                )?)),
+            };
+        }
         Payload::WikiDelete { target } => {
             let writer: Option<Id32> = tx
                 .query_row(
@@ -6590,5 +6658,188 @@ mod tests {
                 .unwrap()
                 .pq_ok(a.pq.public())
         );
+    }
+
+    #[test]
+    fn el_canal_de_video_es_de_voz_para_una_version_anterior() {
+        let (mut a, mut b) = (peer(), peer());
+        let nonce = [5u8; 16];
+        let log = server_log_id(&a.id, &nonce);
+        let (video, voz) = ([1u8; 16], [2u8; 16]);
+        b.store.add_pending_join(&log, &[0u8; 16], &a.id).unwrap();
+        let payloads = [
+            Payload::ServerCreate {
+                name: "Amikos".into(),
+                nonce,
+            },
+            Payload::MemberAdd { member: b.id },
+            Payload::VoiceChannelCreate {
+                channel: video,
+                name: "Cámaras".into(),
+            },
+            Payload::ChannelVideo { channel: video },
+            Payload::VoiceChannelCreate {
+                channel: voz,
+                name: "Voz".into(),
+            },
+            Payload::ChannelRename {
+                channel: video,
+                name: "Caras".into(),
+            },
+            Payload::ChannelOrder {
+                channels: vec![voz, video],
+            },
+        ];
+        for (i, payload) in payloads.into_iter().enumerate() {
+            let (event, applied) = a
+                .store
+                .append(&a.sk, &a.pq, log, payload, 10 + i as u64)
+                .unwrap();
+            assert!(applied.effective);
+            // Beto tiene una versión que no conoce los canales de vídeo.
+            let mut event = Event::verify(event.raw).unwrap();
+            let newer = matches!(event.body.payload, Payload::ChannelVideo { .. });
+            if newer {
+                event.body.payload = Payload::Unknown;
+            }
+            let Ingest::Applied(applied) = b.store.ingest(&event, &b.id, 50).unwrap() else {
+                panic!("debía guardarse");
+            };
+            assert_eq!(applied.unknown, newer);
+        }
+        let list = |store: &Store| -> Vec<(String, &str)> {
+            let channels = store.channels(&log).unwrap();
+            channels.into_iter().map(|c| (c.name, c.kind)).collect()
+        };
+        let now = [("Voz".to_string(), "voice"), ("Caras".to_string(), "video")];
+        assert_eq!(list(&a.store), now);
+        // Para Beto es uno de voz, con su nombre y su sitio, y puede entrar.
+        let before = [("Voz".to_string(), "voice"), ("Caras".to_string(), "voice")];
+        assert_eq!(list(&b.store), before);
+        assert!(b.store.is_voice_channel(&log, &video).unwrap());
+
+        // Al actualizar, la base recibe la columna y el canal pasa a vídeo.
+        b.store
+            .db
+            .execute_batch("ALTER TABLE channels DROP COLUMN video;")
+            .unwrap();
+        let Peer { store, dir, id, .. } = b;
+        drop(store);
+        let mut store = Store::open(&dir.path().join("t.db"), None).unwrap();
+        assert_eq!(list(&store), before);
+        store.retry_unknown(&id, 60).unwrap();
+        assert_eq!(list(&store), now);
+        assert!(!store.has_unknown().unwrap());
+
+        // Un canal de texto no se convierte, ni nadie sin permiso lo hace.
+        let texto = [3u8; 16];
+        let create = Payload::ChannelCreate {
+            channel: texto,
+            name: "general".into(),
+        };
+        a.store.append(&a.sk, &a.pq, log, create, 70).unwrap();
+        let (_, applied) = a
+            .store
+            .append(&a.sk, &a.pq, log, Payload::ChannelVideo { channel: texto }, 71)
+            .unwrap();
+        assert!(!applied.effective);
+        assert_eq!(a.store.channels(&log).unwrap()[2].kind, "text");
+    }
+
+    #[test]
+    fn una_skill_es_un_articulo_para_una_version_anterior() {
+        let (mut a, mut b) = (peer(), peer());
+        let nonce = [6u8; 16];
+        let log = server_log_id(&a.id, &nonce);
+        let channel = [1u8; 16];
+        b.store.add_pending_join(&log, &[0u8; 16], &a.id).unwrap();
+        // Lo que escribe Ana le llega a Beto, que no conoce las skills: lo
+        // que hay dentro de lo cifrado no lo sabe leer.
+        let send = |a: &mut Peer, b: &mut Peer, payload: Payload, ts: u64| -> Id32 {
+            let newer = matches!(payload, Payload::WikiSkill { .. });
+            let (event, applied) = a.store.append(&a.sk, &a.pq, log, payload, ts).unwrap();
+            assert!(applied.effective);
+            if let Some(key) = applied.new_epoch {
+                b.store.add_epoch(&log, &key, ts).unwrap();
+            }
+            let mut event = Event::verify(event.raw).unwrap();
+            if newer {
+                event.body.payload = Payload::Unknown;
+            }
+            let Ingest::Applied(applied) = b.store.ingest(&event, &b.id, 90).unwrap() else {
+                panic!("debía guardarse");
+            };
+            assert_eq!(applied.unknown, newer);
+            event.id
+        };
+        let name = "Amikos".to_string();
+        send(&mut a, &mut b, Payload::ServerCreate { name, nonce }, 10);
+        let member = b.id;
+        send(&mut a, &mut b, Payload::MemberAdd { member }, 11);
+        let name = "general".to_string();
+        send(&mut a, &mut b, Payload::ChannelCreate { channel, name }, 12);
+        let add = |title: &str, body: &str| Payload::WikiAdd {
+            channel,
+            title: title.into(),
+            body: body.into(),
+        };
+        let skill = |target: Id32, lead: &str, trail: &str| Payload::WikiSkill {
+            target,
+            lead: lead.into(),
+            trail: trail.into(),
+        };
+        let article = send(&mut a, &mut b, add("Normas", "Sé amable."), 13);
+        let target = send(&mut a, &mut b, add("Revisar", "uno"), 14);
+        send(&mut a, &mut b, skill(target, "\n", "  \n"), 15);
+        let edit = Payload::WikiEdit {
+            target,
+            title: "Revisar".into(),
+            body: "dos".into(),
+        };
+        send(&mut a, &mut b, edit, 16);
+        send(&mut a, &mut b, skill(target, "", "\n"), 17);
+
+        let seen = |store: &Store, id: &Id32| {
+            let view = store.wiki_article(&log, id, &[0u8; 32]).unwrap().unwrap();
+            (view.kind, view.body)
+        };
+        assert_eq!(seen(&a.store, &target), ("skill", "dos\n".into()));
+        assert_eq!(seen(&b.store, &target), ("article", "dos".into()));
+
+        // Al actualizar, la base recibe las columnas y la skill lo es.
+        b.store
+            .db
+            .execute_batch(
+                "ALTER TABLE wiki DROP COLUMN skill;
+                 ALTER TABLE wiki DROP COLUMN lead;
+                 ALTER TABLE wiki DROP COLUMN trail;",
+            )
+            .unwrap();
+        let Peer { store, dir, id, .. } = b;
+        drop(store);
+        let mut store = Store::open(&dir.path().join("t.db"), None).unwrap();
+        assert_eq!(seen(&store, &target), ("article", "dos".into()));
+        store.retry_unknown(&id, 95).unwrap();
+        assert!(!store.has_unknown().unwrap());
+        assert_eq!(seen(&store, &target), ("skill", "dos\n".into()));
+        // Lo que ya era un artículo lo sigue siendo.
+        assert_eq!(seen(&store, &article), ("article", "Sé amable.".into()));
+        // Alrededor del texto no caben más que espacios.
+        let (_, applied) = a
+            .store
+            .append(&a.sk, &a.pq, log, skill(target, "cuela", ""), 18)
+            .unwrap();
+        assert!(!applied.effective);
+        // Nadie convierte en skill lo de otro.
+        let sneaky = apply_content(
+            &a.store.db.transaction().unwrap(),
+            &log,
+            &id,
+            &[9u8; 32],
+            &skill(article, "", ""),
+            true,
+            19,
+        );
+        assert!(matches!(sneaky, Ok(Outcome::Ignored)));
     }
 }

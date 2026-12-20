@@ -6,7 +6,7 @@
   import Icon from './Icon.svelte';
   import Members from './Members.svelte';
   import { message as errorText } from '../lib/state.svelte';
-  import type { Channel } from '../lib/api';
+  import { channelIcon, isCall, type Channel } from '../lib/api';
 
   /** Qué enseña la barra dentro de un servidor. */
   let tab = $state<'channels' | 'members'>('channels');
@@ -20,6 +20,14 @@
 
   function join(channel: Channel) {
     app.joinVoice(channel).catch((e) => app.notify(errorText(e), 'error'));
+  }
+
+  let starting = $state(false);
+  async function startCamera() {
+    starting = true;
+    // Si no hay cámara o se deniega el permiso, la llamada sigue sin vídeo.
+    await act(app.setVideo(true));
+    starting = false;
   }
 
   const act = (action: Promise<void>) => action.catch((e) => app.notify(errorText(e), 'error'));
@@ -75,7 +83,8 @@
         </li>
       {/if}
       {#each app.channels as channel (channel.id)}
-        {#if channel.kind === 'voice'}
+        {#if isCall(channel.kind)}
+          {@const video = channel.kind === 'video'}
           {@const people = inside(view.server, channel.id)}
           {@const here = call?.server === view.server && call.channel === channel.id}
           <li>
@@ -83,9 +92,15 @@
               class="row"
               class:joined={here}
               onclick={() => join(channel)}
-              title={here ? t('Estás en este canal de voz') : t('Entrar al canal de voz')}
+              title={here
+                ? video
+                  ? t('Estás en este canal de vídeo')
+                  : t('Estás en este canal de voz')
+                : video
+                  ? t('Entrar al canal de vídeo, con la cámara apagada')
+                  : t('Entrar al canal de voz')}
             >
-              <Icon name="volume" size={16} />
+              <Icon name={channelIcon(channel.kind)} size={16} />
               <span class="name">{channel.name}</span>
               {#if people.length > 0}<span class="people">{people.length}</span>{/if}
             </button>
@@ -208,6 +223,13 @@
               : `${app.voiceLabel?.channel ?? t('Canal de voz')} · ${app.voiceLabel?.server ?? ''}`}
           </span>
         </div>
+        {#if app.voiceLabel?.kind === 'video' && !call.video}
+          <!-- Nunca se enciende sola: en un canal de vídeo, el botón grande. -->
+          <button class="btn primary camera" disabled={starting} onclick={startCamera}>
+            <Icon name="video" size={16} />
+            {t('Encender la cámara')}
+          </button>
+        {/if}
         <div class="call-actions">
           <button
             class:off={call.muted || call.deafened}
@@ -296,7 +318,7 @@
     display: flex;
     align-items: center;
     gap: var(--s-1);
-    height: 52px;
+    height: var(--top-h);
     padding: 0 var(--s-2) 0 var(--s-4);
     border-bottom: 1px solid var(--line);
   }
@@ -486,9 +508,15 @@
   .call-state.warn {
     color: var(--warning);
   }
+  .camera {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--s-2);
+  }
   .call-actions {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     gap: var(--s-1);
   }
   .call-actions button {

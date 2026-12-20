@@ -8,6 +8,7 @@
   import { answerSaveCheck, saveCheck } from '../lib/files.svelte';
   import CodeBox from './CodeBox.svelte';
   import Modal from './Modal.svelte';
+  import NewChannel from './NewChannel.svelte';
   import ServerSettings from './ServerSettings.svelte';
   import Settings from './Settings.svelte';
 
@@ -16,7 +17,6 @@
   let busy = $state(false);
   let code = $state<string | null>(null);
   let serverTab = $state<'join' | 'create'>('create');
-  let channelKind = $state<'text' | 'voice'>('text');
 
   // Cada vez que se abre un diálogo se parte de cero.
   $effect(() => {
@@ -25,7 +25,6 @@
     error = '';
     busy = false;
     code = null;
-    channelKind = 'text';
     if (dialog === 'contact') {
       call<string>('friendCode').then(
         (c) => (code = c),
@@ -137,18 +136,6 @@
       await app.refresh();
       close();
       await app.openServer(id);
-    });
-
-  const createChannel = () =>
-    run(async () => {
-      if (!app.server) return;
-      const kind = channelKind;
-      // Los canales de texto se escriben como etiquetas; los de voz, libres.
-      const name = kind === 'text' ? value.trim().toLowerCase().replace(/\s+/g, '-') : value.trim();
-      const id = await call<string>('createChannel', { server: app.server.id, name, kind });
-      await app.refresh();
-      close();
-      if (kind === 'text') await app.openChannel(id);
     });
 
   function submit(action: () => void) {
@@ -302,59 +289,14 @@
       {t('Gestionar invitaciones')}
     </button>
   </Modal>
-{:else if app.dialog === 'channel'}
-  <Modal title={t('Crear canal')} onclose={close}>
-    <form onsubmit={submit(createChannel)}>
-      <div class="field">
-        <span class="label" id="kind-label">{t('Tipo de canal')}</span>
-        <div class="kinds" role="radiogroup" aria-labelledby="kind-label">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={channelKind === 'text'}
-            class:on={channelKind === 'text'}
-            onclick={() => (channelKind = 'text')}
-          >
-            <Icon name="hash" size={20} />
-            <span class="kind-text">
-              <strong>{t('Texto')}</strong>
-              <span>{t('Mensajes, imágenes y archivos')}</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={channelKind === 'voice'}
-            class:on={channelKind === 'voice'}
-            onclick={() => (channelKind = 'voice')}
-          >
-            <Icon name="volume" size={20} />
-            <span class="kind-text">
-              <strong>{t('Voz')}</strong>
-              <span>{t('Hablar en directo, hasta 8 personas')}</span>
-            </span>
-          </button>
-        </div>
-      </div>
-      <div class="field">
-        <label for="channel-name">{t('Nombre del canal')}</label>
-        <!-- svelte-ignore a11y_autofocus -->
-        <input
-          id="channel-name"
-          class="input"
-          bind:value
-          maxlength="64"
-          placeholder={channelKind === 'voice' ? t('Sala de estar') : t('planes')}
-          autocomplete="off"
-          autofocus
-        />
-        {#if error}<p class="error">{error}</p>{/if}
-      </div>
-      <button class="btn primary" type="submit" disabled={!value.trim() || busy}>
-        {t('Crear canal')}
-      </button>
-    </form>
-  </Modal>
+{:else if app.dialog === 'channel' && app.server}
+  <NewChannel
+    server={app.server}
+    onclose={close}
+    oncreated={(id, kind) => {
+      if (kind === 'text') void app.openChannel(id);
+    }}
+  />
 {:else if app.dialog === 'screen'}
   <Modal title={t('Compartir pantalla')} onclose={close}>
     <p class="hint">{t('Elige qué pantalla verán los demás en la llamada.')}</p>
@@ -501,45 +443,6 @@
     margin: var(--s-2) 0;
     border: 0;
     border-top: 1px solid var(--line);
-  }
-  .kinds {
-    display: grid;
-    gap: var(--s-2);
-  }
-  .kinds button {
-    display: flex;
-    align-items: center;
-    gap: var(--s-3);
-    padding: var(--s-2) var(--s-3);
-    border-radius: var(--r-sm);
-    background: var(--n-0);
-    box-shadow: inset 0 0 0 1px var(--line);
-    color: var(--n-6);
-    text-align: left;
-    transition:
-      background var(--fast),
-      color var(--fast);
-  }
-  .kinds button:hover {
-    background: var(--n-3);
-  }
-  .kinds button.on {
-    background: var(--n-3);
-    box-shadow: inset 0 0 0 1px var(--line-focus);
-    color: var(--n-8);
-  }
-  .kind-text {
-    display: flex;
-    flex-direction: column;
-    line-height: 1.35;
-  }
-  .kind-text strong {
-    color: var(--n-8);
-    font-weight: var(--w-strong);
-  }
-  .kind-text span {
-    color: var(--n-6);
-    font-size: var(--t-xs);
   }
   .people {
     display: flex;

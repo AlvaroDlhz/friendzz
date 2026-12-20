@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { READY } from '../lib/ready';
   import { spell } from '../lib/spell.svelte';
   import { dateFormat, t, tn } from '../lib/i18n.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { call, inTauri, openLink, type FileInfo, type Message } from '../lib/api';
   import { parts, plain, scan, suggest, typing, type Mentionable } from '../lib/mentions';
+  import { entries, shape } from '../lib/album';
   import * as files from '../lib/files.svelte';
   import { app, message as errorText, SEARCH_PAGE, type Tab } from '../lib/state.svelte';
   import {
@@ -17,6 +19,7 @@
     statusLabel,
     playingLabel,
   } from '../lib/format';
+  import Album from './Album.svelte';
   import Attachment from './Attachment.svelte';
   import Sticker from './Sticker.svelte';
   import Poll from './Poll.svelte';
@@ -109,6 +112,7 @@
     tasks: { label: () => t('Tareas'), icon: 'tasks' },
     calendar: { label: () => t('Calendario'), icon: 'calendar' },
     wiki: { label: () => t('Wiki'), icon: 'wiki' },
+    converter: { label: () => t('Conversor'), icon: 'convert' },
   };
   /** Tareas mías sin hacer en este canal. */
   const myTasks = $derived(app.tasks.filter((k) => k.mine && !k.done).length);
@@ -161,12 +165,26 @@
           },
         ]
       : []),
+    // El conversor también vale en un mensaje directo, para cualquiera.
+    ...(READY.converter && (!app.server || app.server.isOwner || app.artifacts.includes('converter'))
+      ? [
+          {
+            id: 'converter',
+            icon: 'convert',
+            label: t('Conversor'),
+            hint: app.artifacts.includes('converter')
+              ? t('Abrir el conversor de archivos')
+              : t('Pasa imágenes, PDF y Word a otros formatos, sin subirlos'),
+          },
+        ]
+      : []),
   ]);
 
   function openArtifact(kind: string) {
     if (kind === 'calendar') app.openCalendar().catch((e) => app.notify(errorText(e), 'error'));
     if (kind === 'board') app.openBoard().catch((e) => app.notify(errorText(e), 'error'));
     if (kind === 'wiki') app.openWiki().catch((e) => app.notify(errorText(e), 'error'));
+    if (kind === 'converter') app.openConverter().catch((e) => app.notify(errorText(e), 'error'));
     if (kind === 'tasks') app.openTasks().catch((e) => app.notify(errorText(e), 'error'));
   }
 
@@ -1081,6 +1099,19 @@
     {#key app.chatKey}
       <Calendar />
     {/key}
+  {:else if app.tab === 'converter'}
+    <!-- Se carga al abrirlo: quien no lo usa no lo descarga. -->
+    {#await import('./Converter.svelte')}
+      <div class="late"><span class="spinner"></span></div>
+    {:then { default: Converter }}
+      {#key app.chatKey}
+        <Converter limit={fileLimit} />
+      {/key}
+    {:catch}
+      <div class="late">
+        <p>{t('No se pudo abrir el conversor. Comprueba la conexión y recarga la página.')}</p>
+      </div>
+    {/await}
   {/if}
   {#if !thread && app.tab === 'media'}
     {#key app.chatKey}
@@ -1135,13 +1166,53 @@
             {loadingOlder ? t('Cargando…') : t('Cargar mensajes anteriores')}
           </button>
         {/if}
-        {#each list as msg, i (msg.id)}
-          {@const prev = list[i - 1]}
+        {#each entries(list) as { msgs, prev } (msgs[0]!.id)}
+          {@const msg = msgs[0]!}
           {@const newDay = !prev || !sameDay(prev.ts, msg.ts)}
           {@const head = newDay || prev.author !== msg.author || msg.ts - prev.ts > GROUP_MS}
           {#if newDay}
             <div class="day"><span>{formatDay(msg.ts)}</span></div>
           {/if}
+          {#if msgs.length > 1}
+          <article
+            class="msg"
+            class:head
+            class:mine={msg.mine}
+          >
+            {#if !msg.mine}
+              <span class="gutter">
+                {#if head}<Avatar id={msg.author} name={msg.authorName} size={32} />{/if}
+              </span>
+            {/if}
+            <div class="stack">
+              {#if head && !msg.mine && app.view.kind === 'server'}
+                <span class="author" style:color={avatarColor(msg.author)}>{msg.authorName}</span>
+              {/if}
+              <div class="bubble photo">
+                <Album
+                  {msgs}
+                  inThread={thread}
+                  {flashed}
+                  {fresh}
+                  active={menu?.msg.id ?? null}
+                  onview={(f) => (viewing = f)}
+                  onmenu={openMenu}
+                  onmenuat={openMenuAt}
+                  onreply={startReply}
+                  onreact={react}
+                  onthread={openThread}
+                />
+                <div class="line">
+                  <span class="meta"><time>{formatTime(msgs.at(-1)!.ts)}</time></span>
+                </div>
+              </div>
+            </div>
+            <!-- El sitio del botón de conversación, para no perder la alineación. -->
+            <span class="spare"></span>
+          </article>
+          {:else}
+          {@const photo =
+            !msg.sticker && msg.file && msg.file.kind !== 'file' ? shape(msg.file) : null}
           <article
             id="msg-{msg.id}"
             class="msg"
@@ -1162,7 +1233,14 @@
               {#if head && !msg.mine && app.view.kind === 'server'}
                 <span class="author" style:color={avatarColor(msg.author)}>{msg.authorName}</span>
               {/if}
-              <div class="bubble" class:bare={!!msg.sticker}>
+              <div
+                class="bubble"
+                class:bare={!!msg.sticker}
+                class:photo
+                class:split={photo?.narrow && (!!msg.text || !!msg.replyTo || msg.links.length > 0)}
+                style:--r={photo?.ratio}
+                style:--own={photo?.own ? `${photo.own}px` : undefined}
+              >
                 {#if msg.replyTo}
                   {@const quote = msg.replyTo}
                   <button
@@ -1190,7 +1268,7 @@
                     <Sticker id={msg.file.id} ready={msg.file.ready} />
                   </button>
                 {:else if msg.file}
-                  <Attachment file={msg.file} onview={(f) => (viewing = f)} />
+                  <Attachment file={msg.file} quiet={photo?.narrow} onview={(f) => (viewing = f)} />
                 {/if}
                 {#if msg.poll}<Poll {msg} poll={msg.poll} />{/if}
                 <div class="line">
@@ -1277,6 +1355,7 @@
               </button>
             {/if}
           </article>
+          {/if}
         {/each}
       </div>
     {/if}
@@ -1592,6 +1671,14 @@
 {/if}
 
 <style>
+  .late {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    padding: var(--s-5);
+    color: var(--n-6);
+    text-align: center;
+  }
   .chat {
     position: relative;
     flex: 1;
@@ -1605,7 +1692,7 @@
     display: flex;
     align-items: center;
     gap: var(--s-3);
-    height: 52px;
+    height: var(--top-h);
     padding: 0 var(--s-4);
     border-bottom: 1px solid var(--line);
   }
@@ -2052,6 +2139,72 @@
   .mine .bubble.bare {
     align-items: flex-end;
   }
+  /* Fotos y vídeos: pegados al borde del globo, que los recorta con su propia
+     curva. Todo lo demás conserva su margen. */
+  .bubble.photo {
+    position: relative;
+    /* El ancho común. Una imagen muy alta o muy pequeña estrecha el globo, que
+       va siempre ceñido a ella: ni franjas ni recortes. */
+    width: max(
+      var(--media-min),
+      min(var(--media-w), var(--media-h) * var(--r, 99), var(--own, var(--media-w)))
+    );
+    gap: var(--s-2);
+    padding: 0 0 var(--s-2);
+    border: 0;
+    overflow: hidden;
+  }
+  .bubble.photo > :global(:not(.media, .album)) {
+    max-width: calc(100% - 2 * var(--s-3));
+    margin-inline: var(--s-3);
+  }
+  .bubble.photo > .quote {
+    margin-top: var(--s-2);
+  }
+  /* En una muy estrecha no se leería el texto ni la cita: cada cosa lleva su
+     propio globo, debajo o encima de la imagen. */
+  .bubble.photo.split {
+    width: auto;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+  }
+  .mine .bubble.photo.split {
+    align-items: flex-end;
+  }
+  .bubble.photo.split > :global(.media) {
+    width: max(
+      var(--media-min),
+      min(var(--media-w), var(--media-h) * var(--r), var(--own, var(--media-w)))
+    );
+    border-radius: var(--r-lg);
+  }
+  .bubble.photo.split > :global(:not(.media)) {
+    max-width: min(100%, var(--media-w));
+    margin: 0;
+  }
+  .bubble.photo.split > .line {
+    padding: var(--s-2) var(--s-3);
+    border-radius: var(--r-lg);
+    background: var(--bubble-other);
+  }
+  .mine .bubble.photo.split > .line {
+    background: var(--bubble-mine);
+  }
+  .bubble.photo.split::after {
+    display: none;
+  }
+  /* La línea de los globos ajenos va por encima de la foto, sin separarla. */
+  .msg:not(.mine) .bubble.photo::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 1px solid var(--line);
+    border-radius: inherit;
+    pointer-events: none;
+  }
   .bare .quote {
     background: var(--n-2);
   }
@@ -2249,6 +2402,11 @@
       background var(--fast),
       color var(--fast);
   }
+  .spare {
+    flex: none;
+    width: 28px;
+  }
+  .msg:not(.mine) .spare,
   .msg:not(.mine) .thread-btn {
     order: -1;
   }

@@ -31,6 +31,9 @@ pub const MAX_CALENDAR_AUDIENCE: usize = 256;
 pub const CALENDAR_COLORS: u8 = 8;
 /// Artefacto «wiki»: artículos que escriben los miembros y validan entre todos.
 pub const ARTIFACT_WIKI: &str = "wiki";
+/// Artefacto «conversor» de archivos. Convierte la interfaz de cada persona:
+/// aquí solo se sabe que la pestaña está activada.
+pub const ARTIFACT_CONVERTER: &str = "converter";
 pub const MAX_WIKI_TITLE_CHARS: usize = 120;
 pub const MAX_WIKI_BODY_CHARS: usize = 20_000;
 /// Con cuántas validaciones de ventaja basta siempre, por grande que sea el
@@ -340,6 +343,20 @@ pub enum Payload {
     /// Quita un artículo y su conversación: quien lo escribió, el dueño del
     /// servidor o un administrador.
     WikiDelete { target: Id32 },
+    /// Hace de vídeo un canal de voz: el mismo canal, pensado para entrar
+    /// con cámara. Va justo detrás de su `VoiceChannelCreate`, así una
+    /// versión anterior lo ve como uno de voz y puede entrar igual. El
+    /// dueño y los administradores.
+    ChannelVideo { channel: ChannelId },
+    /// Hace skill un artículo propio de la wiki: un documento `.md` que se
+    /// guarda exacto. Va detrás de su `WikiAdd`, que una versión anterior ve
+    /// como un artículo más. Como esa solo admite textos sin espacios en los
+    /// extremos, los de la skill van aquí, y se repite si cambian al editar.
+    WikiSkill {
+        target: Id32,
+        lead: String,
+        trail: String,
+    },
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.
@@ -381,6 +398,7 @@ impl Payload {
                 | Payload::WikiEdit { .. }
                 | Payload::WikiVote { .. }
                 | Payload::WikiDelete { .. }
+                | Payload::WikiSkill { .. }
         )
     }
 
@@ -889,6 +907,25 @@ pub fn valid_wiki(title: &str, body: &str) -> bool {
         && !body.is_empty()
         && body.trim() == body
         && body.chars().count() <= MAX_WIKI_BODY_CHARS
+}
+
+/// Separa el texto de una skill en los espacios del principio, lo de en
+/// medio y los espacios del final. Los tres juntos son el texto exacto.
+pub fn split_skill(text: &str) -> (&str, &str, &str) {
+    let rest = text.trim_start();
+    let body = rest.trim_end();
+    (
+        &text[..text.len() - rest.len()],
+        body,
+        &rest[body.len()..],
+    )
+}
+
+/// Lo que rodea al texto de una skill: solo espacios y saltos.
+pub fn valid_skill_edges(lead: &str, trail: &str) -> bool {
+    lead.trim().is_empty()
+        && trail.trim().is_empty()
+        && lead.chars().count() + trail.chars().count() <= MAX_WIKI_BODY_CHARS
 }
 
 /// Cuántos votos de ventaja hacen falta para validar un artículo (o para

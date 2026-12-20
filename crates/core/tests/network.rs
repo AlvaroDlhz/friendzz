@@ -10,7 +10,7 @@ use std::{
 use friendzz_core::voice::{
     AudioDevices, AudioHost, AudioIo, Capture, Paced, Playback, SAMPLE_RATE, SilentHost,
 };
-use friendzz_core::{Attachment, Mention, Config, DbKey, Error, KeyStore, Network, Node};
+use friendzz_core::{Attachment, ChannelKind, Mention, Config, DbKey, Error, KeyStore, Network, Node};
 use tempfile::TempDir;
 
 async fn start(dir: &TempDir, name: &str) -> Node {
@@ -200,10 +200,10 @@ async fn servidor_con_tres_miembros() {
 
     // Solo la dueña crea canales, y el canal nuevo llega a todos.
     assert!(matches!(
-        b.create_channel(&server, "trampa", false),
+        b.create_channel(&server, "trampa", ChannelKind::Text),
         Err(Error::Forbidden)
     ));
-    let juegos = a.create_channel(&server, "juegos", false).unwrap();
+    let juegos = a.create_channel(&server, "juegos", ChannelKind::Text).unwrap();
     eventually("el canal nuevo llega a todos", || async {
         [&b, &c].iter().all(|n| {
             n.channels(&server)
@@ -286,7 +286,7 @@ async fn miembros_administradores_e_invitaciones() {
 
     // Beto, administrador: gestiona canales; Caro no, y nadie más nombra.
     assert!(matches!(
-        b.create_channel(&server, "juegos", false),
+        b.create_channel(&server, "juegos", ChannelKind::Text),
         Err(Error::Forbidden)
     ));
     assert!(b.set_admin(&server, &c_id, true).is_err());
@@ -295,9 +295,9 @@ async fn miembros_administradores_e_invitaciones() {
         b.servers().unwrap()[0].is_admin
     })
     .await;
-    let juegos = b.create_channel(&server, "juegos", false).unwrap();
+    let juegos = b.create_channel(&server, "juegos", ChannelKind::Text).unwrap();
     b.rename_channel(&server, &juegos, "partidas").unwrap();
-    assert!(c.create_channel(&server, "otro", false).is_err());
+    assert!(c.create_channel(&server, "otro", ChannelKind::Text).is_err());
     assert!(b.expel_member(&server, &c_id).is_err());
     eventually("todos ven el canal de Beto y su cargo", || async {
         [&a, &b, &c].iter().all(|n| {
@@ -333,7 +333,7 @@ async fn miembros_administradores_e_invitaciones() {
         !b.servers().unwrap()[0].is_admin
     })
     .await;
-    assert!(b.create_channel(&server, "más", false).is_err());
+    assert!(b.create_channel(&server, "más", ChannelKind::Text).is_err());
     assert!(b.create_invite(&server, None, None).await.is_err());
 
     // Expulsar: Caro deja de verlo, los demás dejan de verla a ella y lo
@@ -418,8 +418,8 @@ async fn ajustes_del_servidor() {
 
     // Descripción, canales nuevos, otro nombre y otro orden: solo la dueña.
     a.set_server_description(&server, " Los de siempre ").unwrap();
-    let juegos = a.create_channel(&server, "juegos", false).unwrap();
-    let sala = a.create_channel(&server, "sala", true).unwrap();
+    let juegos = a.create_channel(&server, "juegos", ChannelKind::Text).unwrap();
+    let sala = a.create_channel(&server, "sala", ChannelKind::Voice).unwrap();
     a.rename_channel(&server, &juegos, "partidas").unwrap();
     a.order_channels(&server, &[sala.clone(), juegos.clone(), general.clone()])
         .unwrap();
@@ -1313,6 +1313,79 @@ fn last_heard(heard: &Mutex<Vec<f32>>) -> (f32, f32) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn canal_de_video() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let server = a.create_server("Amikos").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let create = |kind: &'static str| {
+        let args = serde_json::json!({ "server": server, "name": "Cámaras", "kind": kind });
+        let a = &a;
+        async move { friendzz_core::api::call(a, "createChannel", args).await }
+    };
+    let video = create("video").await.unwrap().as_str().unwrap().to_string();
+    assert!(create("holograma").await.is_err());
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    let kinds = |n: &Node| -> Vec<(String, &'static str)> {
+        let channels = n.channels(&server).unwrap_or_default();
+        channels.into_iter().map(|c| (c.name, c.kind)).collect()
+    };
+    let expected = [("general".into(), "text"), ("Cámaras".into(), "video")];
+    eventually("Beto ve el canal de vídeo", || async { kinds(&b) == expected }).await;
+    assert_eq!(kinds(&a), expected);
+    assert!(matches!(
+        b.create_channel(&server, "mío", ChannelKind::Video),
+        Err(Error::Forbidden)
+    ));
+    // Como en uno de voz, no se escribe.
+    assert!(a.send_message(&server, Some(&video), "hola", None).is_err());
+
+    // Se entra igual que en uno de voz, y la cámara no se enciende sola.
+    a.voice_join(&server, &video).unwrap();
+    b.voice_join(&server, &video).unwrap();
+    eventually("los dos se ven dentro", || async {
+        [&a, &b].iter().all(|n| {
+            let inside = n.voice().participants;
+            inside.len() == 2 && inside.iter().all(|p| p.channel == video)
+        })
+    })
+    .await;
+    for n in [&a, &b] {
+        let current = n.voice().current.unwrap();
+        assert!(!current.video && !current.screen);
+    }
+    b.voice_leave().unwrap();
+    eventually("Ana ve salir a Beto", || async {
+        a.voice().participants.len() == 1
+    })
+    .await;
+    b.voice_join(&server, &video).unwrap();
+
+    // Renombrar y ordenar conservan el tipo.
+    a.rename_channel(&server, &video, "Caras").unwrap();
+    a.order_channels(&server, &[video.clone(), general.clone()])
+        .unwrap();
+    let expected = [("Caras".into(), "video"), ("general".into(), "text")];
+    eventually("llegan el nombre y el orden", || async {
+        kinds(&a) == expected && kinds(&b) == expected
+    })
+    .await;
+
+    // No cuenta como canal de texto: el último de texto no se puede borrar,
+    // y el de vídeo sí. Al borrarlo, la llamada se acaba.
+    assert!(a.delete_channel(&server, &general).is_err());
+    a.delete_channel(&server, &video).unwrap();
+    eventually("se acaba la llamada para los dos", || async {
+        kinds(&b) == [("general".into(), "text")]
+            && a.voice().current.is_none()
+            && b.voice().current.is_none()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn canal_de_voz() {
     let dirs = [
         TempDir::new().unwrap(),
@@ -1333,7 +1406,7 @@ async fn canal_de_voz() {
     let (a_id, b_id) = (a.me().unwrap().id, b.me().unwrap().id);
 
     let server = a.create_server("Amikos").unwrap();
-    let sala = a.create_channel(&server, "Sala", true).unwrap();
+    let sala = a.create_channel(&server, "Sala", ChannelKind::Voice).unwrap();
     let invite = a.create_invite(&server, None, None).await.unwrap();
     b.join_server(&invite).await.unwrap();
     c.join_server(&invite).await.unwrap();
@@ -1639,7 +1712,7 @@ async fn moderacion_y_eliminar_el_servidor() {
     })
     .await;
     assert!(c.send_message(&server, Some(&general), "no debería", None).is_err());
-    let voice = a.create_channel(&server, "sala", true).unwrap();
+    let voice = a.create_channel(&server, "sala", ChannelKind::Voice).unwrap();
     eventually("Caro ve la sala", || async {
         c.channels(&server).unwrap().len() == 2
     })
@@ -2110,7 +2183,7 @@ async fn conversaciones_dentro_de_un_mensaje() {
         a.send_message_with(&server, ch, "no", None, Some(&inside.id), &[])
             .is_err()
     );
-    let other = a.create_channel(&server, "otro", false).unwrap();
+    let other = a.create_channel(&server, "otro", ChannelKind::Text).unwrap();
     assert!(
         a.send_message_with(&server, Some(&other), "no", None, Some(&root.id), &[])
             .is_err()
@@ -2240,6 +2313,126 @@ async fn el_dueno_reparte_tareas() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn el_conversor_se_activa_en_chats_y_servidores() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let server = a.create_server("Taller").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let sala = a.create_channel(&server, "sala", ChannelKind::Voice).unwrap();
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    eventually("Beto entra", || async {
+        b.channels(&server).is_ok_and(|c| c.len() == 2)
+    })
+    .await;
+    // En un servidor lo activa su dueña, y solo en canales de texto.
+    assert!(b.add_converter(&server, Some(&general)).is_err());
+    assert!(a.add_converter(&server, Some(&sala)).is_err());
+    let args = serde_json::json!({ "chat": server, "channel": general });
+    friendzz_core::api::call(&a, "addConverter", args).await.unwrap();
+    // Repetirlo no cambia nada, y convive con el tablero.
+    a.add_converter(&server, Some(&general)).unwrap();
+    a.add_board(&server, Some(&general)).unwrap();
+    eventually("Beto ve el conversor y el tablero", || async {
+        [&a, &b]
+            .iter()
+            .all(|n| n.artifacts(&server, Some(&general)).unwrap() == ["board", "converter"])
+    })
+    .await;
+
+    // En una conversación directa, cualquiera de los dos.
+    b.add_contact(&a.friend_code().await).unwrap();
+    let chat = b.contacts().unwrap()[0].chat.clone();
+    b.add_converter(&chat, None).unwrap();
+    eventually("Ana lo ve en el chat", || async {
+        a.artifacts(&chat, None).is_ok_and(|k| k == ["converter"])
+    })
+    .await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn las_skills_de_la_wiki_se_guardan_exactas() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let server = a.create_server("Taller").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    a.add_wiki(&server, Some(&general)).unwrap();
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    let add = |kind: Option<&'static str>, text: String| {
+        let args = serde_json::json!({
+            "chat": server, "channel": general, "title": " Revisar ", "text": text, "kind": kind,
+        });
+        let a = &a;
+        async move { friendzz_core::api::call(a, "wikiAdd", args).await }
+    };
+    let id = |v: serde_json::Value| v.as_str().unwrap().to_string();
+
+    // Cabecera, tabuladores, saltos de Windows, código y espacios finales.
+    let text = "\n---\nname: revisar\ndescription: Repasa el código\n---\n\n\tsangría  \r\n\n```sh\n  ls   \n\n\n```\n\n  \n";
+    let skill = id(add(Some("skill"), text.into()).await.unwrap());
+    let article = id(add(None, "  Un artículo.\n".into()).await.unwrap());
+    let seen = |n: &Node, id: &str| {
+        n.wiki_article(&server, id)
+            .map(|w| (w.kind, w.title, w.body))
+            .ok()
+    };
+    let exact = |text: &str| Some(("skill", "Revisar".to_string(), text.to_string()));
+    eventually("llega exacta", || async { seen(&b, &skill) == exact(text) }).await;
+    assert_eq!(seen(&a, &skill), exact(text));
+    eventually("el artículo se recorta", || async {
+        seen(&b, &article) == Some(("article", "Revisar".into(), "Un artículo.".into()))
+    })
+    .await;
+    // La lista y la búsqueda dicen qué es cada cosa.
+    let mut kinds: Vec<_> = b
+        .wiki(&server, Some(&general), "")
+        .unwrap()
+        .into_iter()
+        .map(|w| w.kind)
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, ["article", "skill"]);
+    let found = b.wiki(&server, Some(&general), "sangria").unwrap();
+    assert_eq!((found.len(), found[0].kind), (1, "skill"));
+
+    // Se vota y se edita como un artículo, y sigue siendo una skill.
+    b.wiki_vote(&server, &skill, "up").unwrap();
+    eventually("llega el voto", || async {
+        a.wiki_article(&server, &skill).unwrap().up == 1
+    })
+    .await;
+    assert!(b.wiki_edit(&server, &skill, "Mía", "Mía").is_err());
+    // Cambiar solo los espacios del final también se guarda.
+    let shorter = text.trim_end();
+    a.wiki_edit(&server, &skill, "Revisar", shorter).unwrap();
+    eventually("llega sin los espacios", || async {
+        seen(&b, &skill) == exact(shorter)
+    })
+    .await;
+    a.wiki_edit(&server, &skill, "Revisar", " # Otra\n").unwrap();
+    eventually("llega el texto nuevo", || async {
+        seen(&b, &skill) == exact(" # Otra\n")
+    })
+    .await;
+
+    // El límite cuenta los espacios de los extremos.
+    assert!(add(Some("skill"), format!("{}\n", "a".repeat(19_999))).await.is_ok());
+    assert!(add(Some("skill"), format!("{}\n", "a".repeat(20_000))).await.is_err());
+    assert!(add(Some("skill"), " \n ".into()).await.is_err());
+    assert!(add(Some("receta"), "x".into()).await.is_err());
+
+    a.wiki_delete(&server, &skill).unwrap();
+    eventually("se borra para los dos", || async { seen(&b, &skill).is_none() }).await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn la_wiki_valida_articulos_entre_todos() {
     let dirs = [
         TempDir::new().unwrap(),
@@ -2266,7 +2459,7 @@ async fn la_wiki_valida_articulos_entre_todos() {
 
     // La activa el dueño; escribe cualquiera.
     assert!(b.add_wiki(&server, Some(&general)).is_err());
-    assert!(b.wiki_add(&server, Some(&general), "Colarme", "Sin wiki").is_err());
+    assert!(b.wiki_add(&server, Some(&general), "Colarme", "Sin wiki", false).is_err());
     a.add_wiki(&server, Some(&general)).unwrap();
     eventually("todos ven la wiki", || async {
         [&b, &c].iter().all(|n| {
@@ -2276,7 +2469,7 @@ async fn la_wiki_valida_articulos_entre_todos() {
         })
     })
     .await;
-    assert!(b.wiki_add(&server, Some(&general), "", "Sin título").is_err());
+    assert!(b.wiki_add(&server, Some(&general), "", "Sin título", false).is_err());
     let slot = Mutex::new(String::new());
     eventually("Beto publica", || async {
         match b.wiki_add(
@@ -2284,6 +2477,7 @@ async fn la_wiki_valida_articulos_entre_todos() {
             Some(&general),
             "Paella valenciana",
             "## Ingredientes\n\nArroz, pollo, conejo y **azafrán** de verdad.",
+            false,
         ) {
             Ok(id) => {
                 *slot.lock().unwrap() = id;
@@ -2294,7 +2488,7 @@ async fn la_wiki_valida_articulos_entre_todos() {
     })
     .await;
     let paella = slot.into_inner().unwrap();
-    a.wiki_add(&server, Some(&general), "Árbol de recetas", "Índice de todo lo demás.")
+    a.wiki_add(&server, Some(&general), "Árbol de recetas", "Índice de todo lo demás.", false)
         .unwrap();
     eventually("llegan sin validar", || async {
         [&a, &b, &c].iter().all(|n| {

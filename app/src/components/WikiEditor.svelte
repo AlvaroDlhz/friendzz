@@ -6,6 +6,7 @@
   import type { Mark } from 'prosemirror-model';
   import type { Command } from 'prosemirror-state';
   import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { fit } from '../lib/fit';
   import { i18n, t, tn } from '../lib/i18n.svelte';
   import { spell } from '../lib/spell.svelte';
   import { FONTS, LINE_HEIGHTS, SIZES, titleKey, words } from '../lib/wiki';
@@ -31,6 +32,9 @@
     titles,
     limit,
     heading,
+    start,
+    end,
+    notice,
   }: {
     /** El texto con el que empieza. Lo que cambie después no se mira. */
     value: string;
@@ -41,6 +45,11 @@
     limit: number;
     /** El título del artículo, que va en lo alto de la hoja. */
     heading: Snippet;
+    /** A los lados de las pestañas, en la misma fila: salir y publicar. */
+    start: Snippet;
+    end: Snippet;
+    /** Un aviso bajo la cinta, si lo hay. */
+    notice?: Snippet;
   } = $props();
 
   // ── La vista: lo que se recuerda de una vez para otra ─────────────────
@@ -488,9 +497,10 @@
 {/snippet}
 
 <div class="word" class:focus class:marks class:painting={painter !== null}>
-  {#if shape && !focus}
-    <div class="ribbon">
-      <div class="tabs">
+  <div class="ribbon">
+    <div class="tabs" use:fit={5}>
+      {@render start()}
+      {#if shape && !focus}
         <div role="tablist" aria-label={t('Cinta de herramientas')}>
           {#each TABS as item (item.id)}
             <button
@@ -505,7 +515,14 @@
             </button>
           {/each}
         </div>
-        <button type="button" class="ask" onmousedown={hold} onclick={openPalette}>
+        <button
+          type="button"
+          class="ask"
+          onmousedown={hold}
+          onclick={openPalette}
+          title="{t('Buscar órdenes')} (Ctrl+{shift}+P)"
+          aria-label={t('Buscar órdenes')}
+        >
           <Icon name="search" size={14} />
           <span>{t('Buscar órdenes')}</span>
           <kbd>Ctrl+{shift}+P</kbd>
@@ -514,8 +531,11 @@
           {@render tool('undo')}
           {@render tool('redo')}
         </div>
-      </div>
+      {/if}
+      <div class="end">{@render end()}</div>
+    </div>
 
+    {#if shape && !focus}
       <div class="groups" role="tabpanel">
         {#if tab === 'home'}
           {#snippet clipboard()}
@@ -701,8 +721,9 @@
           {@render group(t('Zoom'), zooming)}
         {/if}
       </div>
-    </div>
-  {/if}
+    {/if}
+  </div>
+  {@render notice?.()}
 
   <div class="body">
     {#if shape && nav && !focus}
@@ -1144,20 +1165,47 @@
     background: var(--panel);
     border-bottom: 1px solid var(--line);
   }
+  .focus .ribbon {
+    border-bottom: 0;
+  }
   .tabs {
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    padding: 0 var(--s-2);
+    height: 36px;
+    padding: 0 var(--s-1) 0 var(--s-3);
     border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  /* Nada se encoge por su cuenta: lo decide `fit`, por este orden. */
+  .tabs > :global(*) {
+    flex: none;
+  }
+  .tabs:global(:not([data-tight='0'])) kbd,
+  .tabs:global(:not([data-tight='0'], [data-tight='1'])) .ask span,
+  .tabs:global(:is([data-tight='3'], [data-tight='4'], [data-tight='5']) .back-text) {
+    display: none;
+  }
+  .tabs:global([data-tight='5']) [role='tab'] {
+    padding: 0 6px;
+  }
+  .tabs:global([data-tight='5']) [role='tab'][aria-selected='true']::after {
+    left: 6px;
+    right: 6px;
   }
   .tabs [role='tablist'] {
     display: flex;
-    min-width: 0;
+  }
+  .end {
+    display: flex;
+    margin-left: auto;
+  }
+  .ask ~ .end {
+    margin-left: 0;
   }
   .tabs [role='tab'] {
     position: relative;
-    height: 32px;
+    height: 36px;
     padding: 0 var(--s-3);
     color: var(--n-6);
     font-size: var(--t-sm);
@@ -1187,8 +1235,9 @@
   }
   .ask {
     margin-left: auto;
-    min-width: 0;
-    height: 24px;
+    min-width: 28px;
+    height: 28px;
+    justify-content: center;
     display: flex;
     align-items: center;
     gap: var(--s-2);

@@ -29,17 +29,17 @@
 </script>
 
 <nav class="rail" aria-label={t('Servidores')}>
-  <button class="row" class:active={app.view.kind !== 'server'} onclick={() => app.openHome()}>
-    <span class="item">
-      <Icon name="home" size={22} />
-      {#if app.dmUnread > 0 && app.view.kind === 'server'}
-        <span class="badge">{app.dmUnread > 99 ? '99+' : app.dmUnread}</span>
-      {/if}
-    </span>
-    <span class="name">{t('Inicio')}</span>
-  </button>
-
-  <span class="rule"></span>
+  <div class="top">
+    <button class="row" class:active={app.view.kind !== 'server'} onclick={() => app.openHome()}>
+      <span class="item plain">
+        <Icon name="home" size={20} />
+        {#if app.dmUnread > 0 && app.view.kind === 'server'}
+          <span class="badge">{app.dmUnread > 99 ? '99+' : app.dmUnread}</span>
+        {/if}
+      </span>
+      <span class="name">{t('Inicio')}</span>
+    </button>
+  </div>
 
   {#if app.servers.length > 0}
     <label class="search">
@@ -112,9 +112,27 @@
     display: flex;
     flex-direction: column;
     gap: var(--s-2);
-    padding: var(--s-2) var(--s-2) 0;
+    padding: 0 var(--s-2);
     background: var(--panel);
     border-right: 1px solid var(--line);
+  }
+  /* Alineada con las cabeceras del chat y de la barra lateral; la línea llega
+     a los dos bordes de la columna. */
+  .top {
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: var(--top-h);
+    margin: 0 calc(-1 * var(--s-2));
+    padding: 0 var(--s-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .top .row {
+    height: var(--control);
+    padding-block: 0;
+  }
+  .top .item {
+    height: 28px;
   }
   .bottom {
     flex: none;
@@ -182,12 +200,6 @@
     padding: var(--s-3) var(--s-2);
     color: var(--n-6);
     font-size: var(--t-sm);
-  }
-  .rule {
-    flex: none;
-    height: 1px;
-    margin: 0 var(--s-2);
-    background: var(--line);
   }
   .row {
     flex: none;
@@ -268,7 +280,8 @@
     color: var(--n-8);
   }
   .item.plain,
-  .row:hover .item.plain {
+  .row:hover .item.plain,
+  .row.active .item.plain {
     background: transparent;
     border-color: transparent;
     color: inherit;

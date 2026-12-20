@@ -1,0 +1,4 @@
+# Ajustes de pnpm. pdfjs-dist trae un lienzo nativo para Node que en el
+# navegador no hace falta: son varios megas y un binario que no se usa.
+ignoredOptionalDependencies:
+  - '@napi-rs/canvas'

@@ -11,7 +11,8 @@
 
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
-  // Menú que se abre hacia arriba desde un botón de la barra de escritura.
+  // Menú que se abre hacia arriba desde un botón de la barra de escritura, o
+  // hacia abajo si encima no cabe.
   import { onMount, tick } from 'svelte';
   import { leaves } from '../lib/motion';
   import Icon from './Icon.svelte';
@@ -20,6 +21,7 @@
     title,
     options,
     anchor,
+    end = false,
     onpick,
     onclose,
   }: {
@@ -27,6 +29,8 @@
     options: ComposerOption[];
     /** Botón desde el que se abre. */
     anchor: HTMLElement;
+    /** Alineado por la derecha con el botón, si este está en ese borde. */
+    end?: boolean;
     onpick: (option: ComposerOption) => void;
     onclose: () => void;
   } = $props();
@@ -39,8 +43,9 @@
   onMount(() => {
     const from = anchor.getBoundingClientRect();
     const rect = menu!.getBoundingClientRect();
-    left = Math.max(8, Math.min(from.left, innerWidth - rect.width - 8));
-    bottom = innerHeight - from.top + 8;
+    left = Math.max(8, Math.min(end ? from.right - rect.width : from.left, innerWidth - rect.width - 8));
+    const above = from.top - 8 - rect.height;
+    bottom = above >= 8 ? innerHeight - from.top + 8 : innerHeight - from.bottom - 8 - rect.height;
     placed = true;
     // El foco solo se puede poner cuando el menú ya es visible.
     void tick().then(() => menu?.querySelector<HTMLElement>('button')?.focus());

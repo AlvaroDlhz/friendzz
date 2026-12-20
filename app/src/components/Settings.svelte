@@ -3,7 +3,7 @@
   import { LOCALES, i18n, t, tn, type Locale } from '../lib/i18n.svelte';
   // Ajustes del programa, por secciones: lo de uno mismo, los aparatos de
   // voz y vídeo, la privacidad, la seguridad y la versión.
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     call,
     openLink,
@@ -17,6 +17,7 @@
   import { app, message as errorText, type SettingsSection } from '../lib/state.svelte';
   import { updates } from '../lib/update.svelte';
   import Icon from './Icon.svelte';
+  import Licenses from './Licenses.svelte';
   import Modal from './Modal.svelte';
   import Profile from './Profile.svelte';
   import VideoProbe from './VideoProbe.svelte';
@@ -45,6 +46,12 @@
     { id: 'about', label: t('Acerca de') },
   ]);
   const section = $derived(app.settingsSection);
+  /** En «Acerca de», la lista de licencias. Al cambiar de sección se cierra. */
+  let licenses = $state(false);
+  let licensesButton = $state<HTMLButtonElement>();
+  $effect(() => {
+    if (section !== 'about') licenses = false;
+  });
 
   let busy = $state(false);
 
@@ -741,6 +748,13 @@
             {@render pending(securityError, loadSecurity)}
           {/if}
         </div>
+      {:else if licenses}
+        <Licenses
+          onback={() => {
+            licenses = false;
+            void tick().then(() => licensesButton?.focus());
+          }}
+        />
       {:else}
         <div class="field">
           <span class="label">{t('Versión')}</span>
@@ -793,6 +807,13 @@
           </p>
           <button class="btn quiet project" onclick={() => openLink(PROJECT)}>
             {t('Abrir la página del proyecto')}
+          </button>
+        </div>
+        <div class="field">
+          <span class="label">{t('Licencias de terceros')}</span>
+          <p class="hint">{t('Los proyectos de otros que friendzz lleva dentro, con sus licencias.')}</p>
+          <button class="btn quiet project" bind:this={licensesButton} onclick={() => (licenses = true)}>
+            {t('Ver las licencias')}
           </button>
         </div>
       {/if}

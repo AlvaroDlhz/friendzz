@@ -1,13 +1,26 @@
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
   // Archivo adjunto dentro de un mensaje: imagen, vídeo o tarjeta de archivo.
-  import type { FileInfo } from '../lib/api';
+  import { fileUrl, type FileInfo } from '../lib/api';
   import { download, formatSize, isProgram, save, splitName, transfers } from '../lib/files.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
+  import { shape } from '../lib/album';
   import FileGlyph from './FileGlyph.svelte';
   import Icon from './Icon.svelte';
 
-  let { file, onview }: { file: FileInfo; onview: (file: FileInfo) => void } = $props();
+  let {
+    file,
+    onview,
+    tiled = false,
+    quiet = tiled,
+  }: {
+    file: FileInfo;
+    onview: (file: FileInfo) => void;
+    /** Junto a otras fotos: ocupa el hueco que le den. */
+    tiled?: boolean;
+    /** Sin sitio para avisos debajo: van en el rótulo. */
+    quiet?: boolean;
+  } = $props();
 
   let saving = $state(false);
 
@@ -33,11 +46,30 @@
   const parts = $derived(splitName(file.name));
   const program = $derived(isProgram(file.name));
   const media = $derived(file.kind !== 'file');
-  const ratio = $derived(
-    file.width > 0 && file.height > 0
-      ? Math.min(2.4, Math.max(0.56, file.width / file.height))
-      : 4 / 3,
+  /** Con las medidas de verdad se reserva el alto antes de cargar nada. */
+  const form = $derived(shape(file));
+  /** La miniatura tiene menos puntos de los que ocupa en esta pantalla. */
+  let short = $state(false);
+  /**
+   * Solo entonces, y si el archivo ya está aquí, se enseña el original. Los
+   * GIF siguen quietos hasta abrirlos.
+   */
+  const sharp = $derived(
+    short &&
+      ready &&
+      file.kind === 'image' &&
+      file.mime !== 'image/gif' &&
+      file.size <= 10 * 1024 * 1024,
   );
+  /** El archivo cuyo original no se pudo enseñar: se queda la miniatura. */
+  let broken = $state<string | null>(null);
+  /** Con el original a la vista sobra la miniatura, que asomaría por debajo. */
+  let shown = $state<string | null>(null);
+
+  function measure(e: Event) {
+    const img = e.currentTarget as HTMLImageElement;
+    short = img.naturalWidth < img.clientWidth * devicePixelRatio;
+  }
 
   function start() {
     download(file).catch((e) => app.notify(errorText(e), 'error'));
@@ -89,15 +121,27 @@
 {#if media}
   <button
     class="media"
-    style:aspect-ratio={ratio}
-    style:width="{Math.round(Math.min(320, 260 * ratio))}px"
+    class:tiled
+    class:exact={form.exact}
+    style:--r={form.ratio}
     onclick={activate}
     disabled={downloading}
-    title={action}
-    aria-label={action}
+    title={quiet && status ? status : action}
+    aria-label={quiet && status ? `${action}. ${status}` : action}
   >
     {#if file.thumb && (file.trusted || ready)}
-      <img src={file.thumb} alt="" draggable="false" />
+      <img class:under={shown === file.id} src={file.thumb} alt="" draggable="false" onload={measure} />
+      {#if sharp && broken !== file.id}
+        <img
+          src={fileUrl(file.id)}
+          alt=""
+          draggable="false"
+          loading="lazy"
+          decoding="async"
+          onload={() => (shown = file.id)}
+          onerror={() => (broken = file.id)}
+        />
+      {/if}
     {:else}
       <span class="blank"><Icon name={file.kind} size={28} /></span>
     {/if}
@@ -119,7 +163,7 @@
       </span>
     {/if}
   </button>
-  {#if failed || (arriving && !file.thumb)}
+  {#if !quiet && (failed || (arriving && !file.thumb))}
     <span class="note">{status}</span>
   {/if}
 {:else}
@@ -150,24 +194,56 @@
 <style>
   .media {
     position: relative;
-    display: block;
-    max-width: 100%;
-    overflow: hidden;
-    border-radius: var(--r-md);
-    background: var(--n-0);
-  }
-  .media img {
+    flex: none;
     display: block;
     width: 100%;
+    /* El alto sale de la proporción real: el hueco es el de la imagen. */
+    aspect-ratio: var(--r);
+    overflow: hidden;
+    container-type: size;
+  }
+  .media.tiled {
+    aspect-ratio: auto;
     height: 100%;
-    object-fit: cover;
+  }
+  .media img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  /* El hueco ya tiene su proporción: así no asoma ni medio píxel. */
+  .exact img {
+    object-fit: fill;
+  }
+  .media .under {
+    visibility: hidden;
+  }
+  /* El globo recorta lo que sale de él: el marco del foco va por dentro y con
+     dos tonos, para verse sobre cualquier foto. */
+  .media:focus-visible {
+    outline: none;
+  }
+  .media:focus-visible::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 2px solid var(--n-8);
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 2px var(--n-0);
   }
   .blank {
     display: grid;
     place-items: center;
     width: 100%;
     height: 100%;
+    background: var(--n-0);
     color: var(--n-6);
+  }
+  /* Bajo el velo ya hay otro icono: los dos juntos se pisaban. */
+  .blank:has(+ .veil) {
+    visibility: hidden;
   }
   .veil {
     position: absolute;
@@ -193,6 +269,16 @@
     transition:
       background var(--fast),
       color var(--fast);
+  }
+  /* En una panorámica muy baja los rótulos van en fila. */
+  @container (max-height: 90px) {
+    .veil {
+      flex-direction: row;
+    }
+    .badge {
+      width: 28px;
+      height: 28px;
+    }
   }
   .media > .badge {
     position: absolute;
