@@ -1,190 +1,105 @@
 # friendzz
 
-Chat sin servidor central, cifrado y de código abierto, que funciona en el
-navegador: <https://friendzz-gamma.vercel.app>. Cada pestaña abierta es un
-nodo: guarda sus datos cifrados en el propio navegador (SQLite) y se
-sincroniza con los demás sobre [iroh](https://iroh.computer) (QUIC, cifrado de
-extremo a extremo entre nodos).
+**English** · [Español](README.es.md)
 
-Es solo para computadora, con Chrome o Edge: no hay versión para teléfonos ni
-tabletas, ni la habrá. Firefox y Safari están sin probar.
+friendzz is an open-source, end-to-end encrypted group chat with no central
+server: servers, channels, voice and video, right in your browser. Every open
+tab is a node that keeps its own encrypted data and syncs with the people you
+talk to, through a relay that can't read it.
 
-Estado actual: mensajes directos y servidores con canales de texto (con
-respuestas, edición, borrado, reacciones y archivos adjuntos: imágenes,
-vídeos y cualquier otro archivo) y canales de voz.
+**Try it: <https://friendzz-gamma.vercel.app>** — nothing to install, no email
+and no phone number.
 
-## Estructura
+![A channel with messages, a photo, reactions and a poll](docs/images/chat-en.webp)
 
-- `crates/core` — el nodo: identidad, eventos firmados, almacenamiento,
-  sincronización y red. No depende de la interfaz.
-- `crates/web` — el nodo compilado a WebAssembly para el navegador.
-- `app/src` — interfaz (Svelte 5 + TypeScript). En `app/src/lib/web`, lo que
-  la une con el nodo del navegador.
+> [!WARNING]
+> friendzz is young, and **nobody outside the project has audited its
+> security**. Please don't rely on it where a leak would put someone at risk.
+> Read [what it does not protect](#what-it-does-not-protect) first.
 
-### La antigua app de escritorio
+## What it does today
 
-friendzz tuvo una app para Windows y Linux, que ya no se mantiene. Su último
-código está en la etiqueta
-[`ultimo-escritorio`](https://github.com/AlvaroDlhz/friendzz/tree/ultimo-escritorio)
-(commit `b049cb9`). Las versiones que ya estén instaladas no recibirán más
-actualizaciones, tampoco de seguridad, y sus perfiles y mensajes no se pueden
-pasar al navegador.
+- **Direct messages and servers** with channels, replies, threads, editing,
+  reactions, mentions, polls, stickers and GIFs.
+- **Files** up to 100 MB each, with a viewer for photos and videos.
+- **Voice and video channels** for up to 8 people, with camera and screen
+  sharing.
+- **Shared tools in every channel:**
+  - a **board** to draw together,
+  - a **wiki** whose articles are validated by the members, and which also
+    keeps **skills** (instructions in Markdown for AI assistants),
+  - **tasks** and a **calendar**,
+  - a **converter** for images, PDF, Word (to PDF or text) and Markdown that works
+    inside your browser, without uploading the file anywhere.
+- **Moderation:** administrators, silences, expulsions and bans, and invites
+  that expire or can be revoked.
+- **Six languages:** Spanish, English, French, German, Italian and Portuguese.
 
-## Requisitos
+| Board | Wiki |
+| --- | --- |
+| ![A board with a hand-drawn route and a picture](docs/images/board-en.webp) | ![A wiki article validated by two people](docs/images/wiki-en.webp) |
 
-Rust, Node 24 y pnpm. Para compilar el nodo a WebAssembly, además, `clang`,
-`lld`, `llvm` y `wasm-bindgen-cli` (la misma versión que `wasm-bindgen` en
-`Cargo.lock`):
+## Where it works
+
+| Browser | Status |
+| --- | --- |
+| Chrome and Edge on a computer | Supported |
+| Firefox and Safari | Not tested yet. [Reports are welcome](CONTRIBUTING.md) |
+| Phones and tablets | Not supported, and not planned |
+
+Only one friendzz tab can be open at a time in each browser.
+
+## What it does not protect
+
+- **There is no backup.** Your profile and messages live only in your browser.
+  If you clear the site's data, they are gone, and nobody can recover them.
+- **One profile per browser.** You can't use the same profile on two computers.
+- **Whoever uses your browser can read everything.** The database is
+  encrypted, but its key is stored in that same browser.
+- **All channels of a server are open to all its members.** There are no
+  private channels.
+- **Someone who leaves or is removed keeps what they already received.**
+- **The relay sees your IP address** and who connects to whom, but not what
+  you say. Today it is the public relay of [iroh](https://iroh.computer), run
+  by its makers. Your contacts don't see your IP.
+- **Server and channel names and member lists** are not encrypted as strongly
+  as messages.
+- **You trust the website.** Like any web app, the page you load is the code
+  that runs.
+
+The full list, and how the encryption works, is in
+[How friendzz works](docs/how-it-works.md). To report a vulnerability, see
+[SECURITY.md](SECURITY.md): never use a public issue.
+
+## Run it on your computer
+
+You need Rust (stable), Node 24, pnpm 11, and a few tools to compile the node
+to WebAssembly. [CONTRIBUTING.md](CONTRIBUTING.md#setting-up) has the exact
+commands to install them.
 
 ```bash
-rustup target add wasm32-unknown-unknown
-```
-
-Las pruebas del nodo se compilan para tu equipo. En Linux necesitan las
-librerías de sonido:
-
-```bash
-sudo apt install -y libasound2-dev libpulse-dev
-```
-
-## Uso
-
-```bash
+git clone https://github.com/AlvaroDlhz/friendzz.git
+cd friendzz
 pnpm --dir app install
-app/scripts/build-wasm.sh --dev     # el nodo a WebAssembly
-pnpm --dir app dev                  # http://localhost:5173
+app/scripts/build-wasm.sh --dev   # the node, to WebAssembly
+pnpm --dir app dev                # http://localhost:5173
 ```
 
-Cada dirección guarda su propio perfil: para abrir una segunda identidad en el
-mismo equipo, entra también en `http://127.0.0.1:5173`. Solo puede haber una
-pestaña por dirección.
+The first build takes a while. To talk to yourself, open
+`http://127.0.0.1:5173` too: each address is a different person.
 
-## Publicar
+## Help out
 
-```bash
-app/scripts/deploy-web.sh           # versión de prueba en Vercel
-app/scripts/deploy-web.sh --prod    # la dirección principal
-```
+You don't need to know Rust, and you can write in English or Spanish.
 
-No hay nada que instalar ni actualizar: cada persona recibe la versión nueva
-al recargar la página.
+- Start with a [`good first issue`](https://github.com/AlvaroDlhz/friendzz/labels/good%20first%20issue).
+- Check a translation in your language.
+- Tell us how it works in Firefox or Safari.
+- Ask anything in [Discussions](https://github.com/AlvaroDlhz/friendzz/discussions).
 
-### Compatibilidad entre versiones
+[CONTRIBUTING.md](CONTRIBUTING.md) explains the rest. Everyone taking part
+agrees to the [code of conduct](CODE_OF_CONDUCT.md).
 
-Como no hay servidor, conviven versiones distintas (la de quien aún no ha
-recargado, por ejemplo). Para que una anterior siga funcionando con una nueva:
+## Licence
 
-- Los tipos de evento (`Payload`) y de mensaje de red (`Msg`) nuevos se
-  añaden siempre al final, y los que ya existen no se cambian nunca.
-- Lo que una versión no entiende lo guarda sin leer, avisa de que hay que
-  actualizar y lo aplica al arrancar la versión nueva.
-- Al añadir cualquiera de los dos, se sube `PROTO_VERSION`.
-
-## Pruebas
-
-```bash
-cargo test -p friendzz-core
-```
-
-Levantan varios nodos reales en la misma máquina, sin relay ni internet.
-
-### Probar la interfaz con un nodo fuera del navegador
-
-El ejemplo `devserver` expone un nodo por HTTP en `127.0.0.1` (solo para
-desarrollo, sin autenticación):
-
-```bash
-cargo run -p friendzz-core --example devserver -- /tmp/nodo-a 7701 local
-cargo run -p friendzz-core --example devserver -- /tmp/nodo-b 7702 local
-pnpm --dir app dev
-```
-
-Añade `mudo` al final para que el nodo no use el micrófono ni los altavoces
-del equipo (los canales de voz funcionan igual, en silencio).
-
-Después abre `http://localhost:5173/?api=7701` y `http://localhost:5173/?api=7702`.
-
-## Cómo funciona
-
-- **Identidad:** una clave Ed25519 creada en el primer arranque. No hay cuentas.
-- **Registros:** cada conversación directa y cada servidor es un registro de
-  eventos firmados. Cada autor numera los suyos sin huecos, así que dos nodos
-  se ponen al día comparando el último número que tienen de cada autor.
-- **Difusión:** los eventos nuevos se reenvían en vivo a los miembros
-  conectados; lo que alguien se pierde lo recibe al reconectar con cualquier
-  miembro que lo tenga.
-- **Servidores:** el identificador se deriva de la clave de quien lo crea.
-  Esa persona es la dueña y nombra administradores, que también gestionan los
-  canales. Puede invitar cualquier miembro, salvo que se cierren las
-  invitaciones. Cada cual puede revocar las suyas.
-- **Moderación:** la dueña y los administradores pueden silenciar a un miembro
-  y quitar mensajes ajenos (los de la dueña, solo ella). Expulsar y vetar es
-  cosa de la dueña: quien es expulsado puede volver con otra invitación; quien
-  está vetado, no.
-
-## Seguridad
-
-Solo se usan librerías existentes (RustCrypto, SQLCipher, iroh); el diseño que
-las combina **no ha sido auditado por terceros**.
-
-- **Conexiones:** sobre el TLS 1.3 de iroh, cada conexión acuerda una clave
-  híbrida X25519 + ML-KEM-768 y cifra todo con XChaCha20-Poly1305. Quien grabe
-  hoy el tráfico no podrá descifrarlo con un ordenador cuántico.
-- **Firmas:** eventos y perfiles van firmados con Ed25519 y ML-DSA-65. La
-  clave post-cuántica de cada contacto se fija la primera vez que se ve, y los
-  códigos de contacto e invitación llevan su huella.
-- **Mensajes:** el contenido (mensajes, ediciones, reacciones) se guarda y
-  reenvía cifrado con una clave del autor que rota cada 7 días o 1000 usos.
-  Las claves solo viajan por el canal cifrado, entre miembros.
-- **Archivos:** cada adjunto se cifra con una clave propia que viaja dentro
-  del mensaje. En disco y por la red solo existe cifrado; cualquier miembro
-  puede servirlo, pero solo quien lee el mensaje puede abrirlo. Al eliminar
-  el mensaje, los nodos que cooperan borran el archivo.
-- **Voz:** el audio (Opus, 48 kHz mono) va de cada participante a los demás
-  del canal, hasta 8, en datagramas QUIC cifrados otra vez con una clave
-  propia de cada conexión. No se guarda nada.
-- **En disco:** la base de datos se cifra con SQLCipher y se guarda en el
-  almacenamiento privado del sitio (OPFS). La clave está en el mismo
-  navegador: protege si alguien copia los datos, no si usa ese navegador.
-- **Tu IP:** una página no puede abrir conexiones directas, así que todo pasa
-  siempre por el relay. Los contactos no ven tu IP; el relay sí la ve, pero no
-  el contenido.
-
-## Limitaciones conocidas
-
-- Los nombres de servidores y canales y la lista de miembros no van cifrados
-  por mensaje (sí por el canal).
-- Las claves antiguas de los mensajes se conservan para que quien entra
-  después lea el historial: si te roban el equipo desbloqueado, se lee todo.
-- Al cifrar una base antigua, restos de los datos en claro pueden quedar en
-  bloques libres del disco.
-- Quien conoce tu código de contacto puede escribirte; no hay bloqueo.
-- Quien sale de un servidor, o es expulsado o vetado, deja de recibir lo nuevo,
-  pero conserva todo lo que ya había recibido.
-- Los datos viven en el navegador de cada persona y no hay copia: si se borran
-  los datos del sitio, se pierden el perfil y los mensajes.
-- Cada miembro se conecta con todos los demás, lo que no escala a servidores
-  grandes.
-- Solo puedes editar tus propios mensajes.
-- Eliminar un mensaje lo quita de la vista, pero el evento original sigue en
-  el registro de cada nodo.
-- Los adjuntos van de uno en uno, hasta 100 MB, y los vídeos solo se
-  reproducen cuando han terminado de descargarse.
-- Quien está en un canal de voz y a qué hora no va cifrado por mensaje (sí por
-  el canal). La voz y el vídeo pasan por el relay, así que llegan con algo más
-  de retraso, y el vídeo es modesto: cámara a 360p y pantalla a 720p.
-- Lo que una versión anterior descartó porque dependía de algo que no
-  entendía no siempre se recupera al actualizar.
-
-## Contribuir
-
-Las contribuciones son bienvenidas, en español o en inglés. Lee
-[CONTRIBUTING.md](CONTRIBUTING.md) antes de tu primer pull request, y
-[SECURITY.md](SECURITY.md) para avisar de un fallo de seguridad (nunca en un
-issue público). Quien participa acepta el
-[código de conducta](CODE_OF_CONDUCT.md).
-
-## Licencia
-
-MIT o Apache 2.0, a tu elección: [LICENSE-MIT](LICENSE-MIT) y
-[LICENSE-APACHE](LICENSE-APACHE).
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your option.

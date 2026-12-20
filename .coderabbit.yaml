@@ -1,0 +1,136 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Revisión automática de los pull requests con CodeRabbit. Es una ayuda: no
+# aprueba ni bloquea nada, y quien decide es una persona. Las opciones están en
+# https://docs.coderabbit.ai/reference/configuration
+
+# Las guías y los issues están en inglés, que es lo que tienen en común quienes
+# colaboran; a quien le escriba en español le puede contestar en español.
+language: en-US
+tone_instructions: >-
+  Be brief, concrete and kind to newcomers. Report only real problems, with a
+  suggested fix. No praise, jokes or emoji. Code comments and commits are in
+  Spanish on purpose: never ask to translate them.
+
+reviews:
+  profile: quiet
+
+  # Nunca aprueba: aprueba una persona.
+  auto_approvals:
+    enabled: false
+  # Dice cómo va, pero que falle él no deja un pull request en rojo. Para que
+  # siga siendo una ayuda, no hay que añadirlo a las comprobaciones
+  # obligatorias de `main`.
+  fail_commit_status: false
+  pre_merge_checks:
+    title:
+      mode: 'off'
+    description:
+      mode: 'off'
+    issue_assessment:
+      mode: 'off'
+
+  # Sin adornos: un resumen corto y los comentarios.
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  collapse_walkthrough: true
+  poem: false
+  in_progress_fortune: false
+  sequence_diagrams: false
+  changed_files_summary: false
+  estimate_code_review_effort: false
+  assess_linked_issues: false
+  related_issues: false
+  related_prs: false
+  # Las etiquetas y quién revisa los pone una persona.
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: false
+  auto_assign_reviewers: false
+
+  # Que no escriba código en los pull requests de los demás: así tampoco le
+  # hacen falta más permisos que leer y comentar.
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    ignore_usernames:
+      - 'dependabot[bot]'
+
+  # Lo generado y lo que viene de otros.
+  path_filters:
+    - '!Cargo.lock'
+    - '!**/pnpm-lock.yaml'
+    - '!app/src/lib/web/pkg/**'
+    - '!app/dist/**'
+    - '!app/licenses/**'
+    - '!app/public/fonts/**'
+    - '!app/src/lib/emoji/**'
+    - '!LICENSE-*'
+    - '!docs/images/**'
+
+  path_instructions:
+    - path: 'crates/core/**'
+      instructions: |
+        There is no central server, so old and new versions talk to each other.
+        - New variants of `Payload` and `Msg` go at the end (before the variant
+          for unknown ones, if there is one). Flag any reordering, removal or
+          change in the fields or types of an existing variant: it breaks
+          everyone who hasn't updated.
+        - A change that adds one must bump `PROTO_VERSION`.
+        - A change to the database must open profiles that already exist: it
+          needs a migration, never a wipe. People have no backup.
+        - Data that comes from other nodes is untrusted: look for missing size
+          limits, missing permission checks and panics (`unwrap`, indexing).
+        - No new cryptography and no home-made primitives: only existing,
+          reviewed libraries. Flag any change in how keys, nonces or signatures
+          are combined so that a person reviews it carefully.
+        - Nothing private in logs, errors or events: no message text, names,
+          codes, keys or file contents.
+        - It must compile for `wasm32-unknown-unknown`: no threads, blocking
+          calls or file system outside `cfg` blocks.
+    - path: 'crates/web/**'
+      instructions: |
+        Runs in a Web Worker inside the browser. Nothing private may reach the
+        console. Only one tab can hold the database at a time.
+    - path: 'app/src/**'
+      instructions: |
+        - Text people read is written in Spanish inside `t()` or `tn()`, with its
+          translation in every file of `app/src/lib/locales/`. Flag text outside
+          them.
+        - No telemetry, analytics or requests to other sites, and no remote
+          fonts, scripts or images. The security policy blocks them.
+        - Whatever other people write is untrusted: never `{@html}`, `innerHTML`
+          or links without checking their scheme.
+        - Nothing private in `console` or in `localStorage`: message text and
+          drafts only go in the node's encrypted database.
+        - Colours, spacing, font sizes and corners come from the variables in
+          `app/src/app.css`, never written by hand.
+        - Everything must work with the keyboard, with visible focus.
+        - Computers only: don't suggest anything for phones or touch screens.
+    - path: 'app/src/lib/locales/**'
+      instructions: |
+        The key is the Spanish phrase. Check that `{placeholders}` are the same
+        on both sides and that the meaning matches. Portuguese is Brazilian.
+    - path: 'app/vercel.json'
+      instructions: |
+        This is the site's security policy. Flag any change that loosens it: new
+        origins, `unsafe-inline` or `unsafe-eval` for scripts, wider
+        permissions, or a header that is removed.
+    - path: '.github/workflows/**'
+      instructions: |
+        Flag wider permissions, `pull_request_target`, secrets reachable from a
+        fork, and any change in the names of the jobs: `main` requires them.
+
+knowledge_base:
+  # Lo aprendido aquí no sale de este repositorio.
+  learnings:
+    scope: local

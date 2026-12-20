@@ -30,9 +30,10 @@ This is a volunteer, non-commercial project: there is no bug bounty.
 Everything in this repository: the node (`crates/`), the interface
 (`app/`) and its deployment configuration.
 
-The [README](README.md) lists **known limitations** (for example, server and
-channel names are not encrypted per message, and a member who is removed keeps
-everything they had already received). Those are documented design limits, not vulnerabilities, although
+[How friendzz works](docs/how-it-works.md#known-limitations) lists the **known
+limitations** (for example, server and channel names are not encrypted per
+message, and a member who is removed keeps everything they had already
+received). Those are documented design limits, not vulnerabilities, although
 ideas to fix them are welcome as regular issues.
 
 ## Supported versions

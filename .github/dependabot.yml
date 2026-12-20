@@ -7,16 +7,43 @@ updates:
     schedule:
       interval: weekly
     groups:
+      # Lo que cifra, guarda o conecta va aparte: hay que leer sus cambios y
+      # probarlo con perfiles y versiones anteriores antes de fusionarlo.
+      cifrado-datos-y-red:
+        patterns:
+          - 'iroh*'
+          - 'n0-*'
+          - 'rand'
+          - 'getrandom*'
+          - 'ml-*'
+          - 'x25519-dalek'
+          - 'chacha20poly1305'
+          - 'blake3'
+          - 'zeroize'
+          - 'postcard'
+          - 'rustls'
+          - 'rusqlite'
+          - 'sqlite-wasm-*'
       cargo:
-        patterns: ["*"]
+        patterns: ['*']
+    ignore:
+      # Tiene que ser la misma versión que instala el CI: se sube a mano.
+      - dependency-name: 'wasm-bindgen'
   - package-ecosystem: npm
     directory: /app
     schedule:
       interval: weekly
     groups:
       npm:
-        patterns: ["*"]
+        patterns: ['*']
+    ignore:
+      # svelte-check todavía no admite TypeScript 7.0.
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ['*']

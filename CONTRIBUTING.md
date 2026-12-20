@@ -20,8 +20,9 @@ fluent, but keep new comments in Spanish when you can (a translator is fine).
   someone else may take it over.
 - **Translate**: the interface is in Spanish, English, German, French,
   Italian and Portuguese (`app/src/lib/locales/`).
-- **Test on your computer**: Chrome and Edge on Windows, Linux or macOS.
-  Reports of what works are useful too.
+- **Test on your computer**: Chrome and Edge on Windows, Linux or macOS, and
+  also Firefox and Safari, which nobody has tested yet. Reports of what works
+  are useful too.
 
 **friendzz is a web app for computers only.** It is designed for Chrome and
 Edge on a computer and will never be adapted to phones or tablets, so we don't
@@ -48,33 +49,49 @@ Never report a vulnerability in a public issue. See [SECURITY.md](SECURITY.md).
 | `app/src` | The interface (Svelte 5 + TypeScript). |
 | `app/src/lib/web` | What joins the interface and the node: worker, service worker, audio, capture. |
 
-The [README](README.md) explains how the protocol, encryption and sync work.
+[How friendzz works](docs/how-it-works.md) explains the protocol, the encryption
+and the sync.
 
 ## Setting up
 
-You need Rust (stable), Node 24, pnpm, `clang`, `lld`, `llvm` and
-`wasm-bindgen-cli` (same version as the `wasm-bindgen` crate in `Cargo.lock`):
+You need [Rust](https://rustup.rs) (stable), [Node](https://nodejs.org) 24 and
+[pnpm](https://pnpm.io/installation) 11. These steps are written for Linux
+(Ubuntu or Debian), where they are tested. On Windows, use WSL. On macOS,
+install `llvm` and `lld` with Homebrew, because Apple's `clang` can't compile to
+WebAssembly; tell us how it goes, as we haven't tried it.
 
 ```bash
+# Once: what it takes to compile the node to WebAssembly
+sudo apt install -y clang lld llvm
 rustup target add wasm32-unknown-unknown
+# Has to be the same version as `wasm-bindgen` in crates/web/Cargo.toml
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
+# From the root of the repository
 pnpm --dir app install
-app/scripts/build-wasm.sh --dev  # node to WebAssembly
+app/scripts/build-wasm.sh --dev  # the node, to WebAssembly
 pnpm --dir app dev               # then open http://localhost:5173
 ```
+
+The first build compiles every dependency: it can take 10 minutes or more, and
+about 7 GB of disk if you also run the tests. After that, changes in `app/src`
+show up at once. If you touch `crates/`, run `build-wasm.sh --dev` again and
+reload.
 
 Each address keeps its own profile, so `http://127.0.0.1:5173` is a second
 person on the same computer. Only one tab per address can be open.
 
 The node's tests run outside the browser: several real nodes, no internet. On
-Linux they need `libasound2-dev` and `libpulse-dev`.
+Linux they need the sound libraries:
 
 ```bash
+sudo apt install -y libasound2-dev libpulse-dev
 cargo test -p friendzz-core
 ```
 
 You can also connect the interface to a node running outside the browser with
-the `devserver` example (see the README) and open
-`http://localhost:5173/?api=7701`.
+the `devserver` example (see
+[How friendzz works](docs/how-it-works.md#running-the-interface-with-a-node-outside-the-browser)).
 
 ## Before you open a pull request
 
@@ -86,7 +103,10 @@ cargo clippy -p friendzz-core
 pnpm --dir app check             # types (needs the wasm build above)
 pnpm --dir app i18n              # every phrase translated in every language
 pnpm --dir app convertir         # Word to PDF, in a real Chrome
+pnpm --dir app build             # the web compiles
 ```
+
+`clippy` still shows some old warnings: just don't add new ones.
 
 And check these by hand:
 
@@ -97,7 +117,8 @@ And check these by hand:
 - **Old versions keep working.** There is no server, so different versions
   talk to each other. New event types (`Payload`) and network messages
   (`Msg`) are only ever **added at the end**; existing ones never change.
-  When you add one, bump `PROTO_VERSION`. The README has the details.
+  When you add one, bump `PROTO_VERSION`. The details are in
+  [How friendzz works](docs/how-it-works.md#old-and-new-versions-together).
 - **No new cryptography.** Only use existing, reviewed libraries
   (RustCrypto, SQLCipher, iroh). Changes to how they are combined need an
   issue and a careful review first.
@@ -135,6 +156,11 @@ needs internet (they connect through the public relay, like the site does).
 - Screenshots or a short video for any visible change.
 - Keep your branch up to date with `main`; we squash when merging.
 - A maintainer has to approve before merging, and CI must pass.
+- [CodeRabbit](https://coderabbit.ai), an automated reviewer, may comment on
+  your pull request. If it doesn't start by itself, ask for it with a comment:
+  `@coderabbitai review`. It is only an aid and it can be wrong: you don't have
+  to follow it, its review is not required to merge, and **a person always
+  decides**.
 
 ## Licence
 
