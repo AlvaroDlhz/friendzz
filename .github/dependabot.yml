@@ -29,6 +29,11 @@ updates:
     ignore:
       # Tiene que ser la misma versión que instala el CI: se sube a mano.
       - dependency-name: 'wasm-bindgen'
+      # Solo sirve para ver a qué se juega en la app de escritorio, que está
+      # en retirada; en el navegador no se usa. La 0.40 cambia cosas que usa
+      # games.rs y rompe la compilación. Entero: al ser 0.x, ignorar solo
+      # los saltos grandes no lo pararía.
+      - dependency-name: 'sysinfo'
   - package-ecosystem: npm
     directory: /app
     schedule:
