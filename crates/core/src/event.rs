@@ -1183,3 +1183,51 @@ pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
 }
 
 pub use crate::rt::now_ms;
+
+#[cfg(test)]
+mod handle_tests {
+    use super::{handle_from_name, handle_suffix, valid_handle};
+
+    #[test]
+    fn limites_y_caracteres_del_usuario() {
+        assert!(!valid_handle("ab"));
+        assert!(valid_handle("abc"));
+        assert!(valid_handle("abcdefghijklmnopqrst"));
+        assert!(!valid_handle("abcdefghijklmnopqrstu"));
+        assert!(valid_handle("ana_2.dev"));
+        for invalid in ["Ana", "josé", "a b", "ana🙂", "ana-maria"] {
+            assert!(!valid_handle(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn las_menciones_colectivas_estan_reservadas() {
+        for reserved in ["todos", "all", "everyone", "here", "tous", "alle", "tutti"] {
+            assert!(!valid_handle(reserved), "{reserved}");
+        }
+        assert!(valid_handle("todos_2"));
+    }
+
+    #[test]
+    fn normaliza_y_recorta_el_nombre() {
+        let id = [0; 32];
+        assert_eq!(handle_from_name("José Pérez", &id), "jose_perez");
+        assert_eq!(handle_from_name("Ana-María", &id), "ana_maria");
+        assert_eq!(
+            handle_from_name("ABCDEFGHIJKLMNOPQRSTUVWXYZ", &id),
+            "abcdefghijklmnopqrst"
+        );
+    }
+
+    #[test]
+    fn el_usuario_alternativo_usa_el_sufijo_de_la_clave() {
+        let mut id = [0xff; 32];
+        id[..2].copy_from_slice(&[0x03, 0xab]);
+        assert_eq!(handle_suffix(&id), "03ab");
+        for name in ["李雷", "Jo", "Todos", ""] {
+            let handle = handle_from_name(name, &id);
+            assert_eq!(handle, "usuario_03ab", "{name}");
+            assert!(valid_handle(&handle));
+        }
+    }
+}
