@@ -114,7 +114,6 @@ const messages: Messages = {
   'Caduca en {n} minutos': { one: 'Expires in {n} minute', other: 'Expires in {n} minutes' },
   'caducidad o número de usos no válidos': 'invalid expiry or number of uses',
   'Cámara': 'Camera',
-  'cámara no válida': 'invalid camera',
   'Cambia el idioma de los menús y los avisos. Lo que escribe la gente se queda como está.':
     'Changes the language of menus and notices. What people write stays as it is.',
   'Cambiar el nombre': 'Rename',
@@ -201,9 +200,7 @@ const messages: Messages = {
   'Descripción': 'Description',
   'Deshacer': 'Undo',
   'Deshacer (Ctrl+Z)': 'Undo (Ctrl+Z)',
-  'dirección de actualizaciones no válida': 'invalid update address',
   'dirección no pública': 'non-public address',
-  'dispositivo no válido': 'invalid device',
   'Dueño': 'Owner',
   'editado': 'edited',
   'Editando tu mensaje': 'Editing your message',
@@ -221,12 +218,11 @@ const messages: Messages = {
   'el nombre debe tener entre 1 y 64 caracteres': 'the name must be between 1 and 64 characters',
   'El orden y los nombres cambian para todos los miembros.':
     'The order and the names change for all members.',
+  'el nodo no pudo arrancar': 'the node couldn\'t start',
   'el servidor es tuyo: no puedes salir de él': 'the server is yours: you can\'t leave it',
   'El servidor es tuyo: no puedes salir de él.': 'The server is yours: you can\'t leave it.',
   'el servidor necesita al menos un canal de texto': 'the server needs at least one text channel',
   'El servidor necesita al menos un canal de texto': 'The server needs at least one text channel',
-  'el tamaño del vídeo debe ser par y mayor que cero':
-    'the video size must be even and greater than zero',
   'Elegir un emoji': 'Choose an emoji',
   'elemento no válido': 'invalid item',
   'elige antes un nombre': 'choose a name first',
@@ -252,7 +248,6 @@ const messages: Messages = {
   'En un pack caben {max} stickers como mucho.': 'A pack can hold {max} stickers at most.',
   'Encender la cámara': 'Turn on the camera',
   'Encuadrar todo': 'Fit everything',
-  'enlace no válido': 'invalid link',
   'Enlaces': 'Links',
   'entra antes en un canal de voz': 'join a voice channel first',
   'Entrar al canal de voz': 'Join the voice channel',
@@ -276,8 +271,6 @@ const messages: Messages = {
   'Escribe una nota': 'Write a note',
   'Escribe…': 'Type…',
   'Ese archivo está vacío.': 'That file is empty.',
-  'ese archivo no se soltó aquí': 'that file wasn\'t dropped here',
-  'Ese archivo supera el máximo de 100 MB.': 'That file is over the 100 MB maximum.',
   'ese cambio del tablero es demasiado grande': 'that board change is too large',
   'ese canal ya no existe': 'that channel no longer exists',
   'ese código no coincide con la clave que ya conocías de esa persona':
@@ -295,15 +288,11 @@ const messages: Messages = {
   'Estás en este canal de voz': 'You\'re in this voice channel',
   'Este diseño no ha sido auditado por terceros.':
     'This design hasn\'t been audited by third parties.',
-  'este equipo no puede comprimir vídeo así': 'this computer can\'t compress video that way',
   'Este equipo no puede mostrar este vídeo.': 'This computer can\'t show this video.',
   'Este equipo no puede mostrar vídeo.': 'This computer can\'t show video.',
   'este equipo no puede reproducir ese formato. Guárdalo para verlo con otro programa.':
     'this computer can\'t play that format. Save it to watch it with another program.',
   'Este es el principio de #{name}': 'This is the beginning of #{name}',
-  'este FFmpeg no lo trae': 'this FFmpeg doesn\'t include it',
-  'este FFmpeg no sabe leer cámaras': 'this FFmpeg can\'t read cameras',
-  'este FFmpeg no trae h264_vaapi': 'this FFmpeg doesn\'t include h264_vaapi',
   'esto es el código de una persona, no una invitación a un servidor; pégalo en «Añadir contacto»':
     'this is a person\'s code, not a server invite; paste it in “Add contact”',
   'esto es una invitación a un servidor, no el código de una persona; úsala en «Añadir servidor»':
@@ -319,8 +308,6 @@ const messages: Messages = {
   'Firmas': 'Signatures',
   'Flecha': 'Arrow',
   'formato de audio no admitido': 'unsupported audio format',
-  'formato de cámara desconocido': 'unknown camera format',
-  'formato de imagen de la cámara': 'camera image format',
   'Fotos': 'Photos',
   'Fotos y capturas': 'Photos and screenshots',
   'Frase de estado': 'Status message',
@@ -366,7 +353,6 @@ const messages: Messages = {
   'imagen no válida': 'invalid image',
   'Imágenes PNG, WebP, GIF o JPEG de 2 MB como mucho. Las animadas se mueven.':
     'PNG, WebP, GIF or JPEG images of 2 MB at most. Animated ones move.',
-  'imágenes por segundo o calidad fuera de rango': 'frames per second or quality out of range',
   'Informe copiado': 'Report copied',
   'Instalando…': 'Installing…',
   'Intercambia tu código con alguien para empezar a hablar.':
@@ -381,22 +367,17 @@ const messages: Messages = {
   'Ir al mensaje de {name}': 'Go to the message with {name}',
   'La cámara elegida no está conectada: mientras tanto se usa la primera.':
     'The chosen camera isn\'t connected: the first one is used in the meantime.',
-  'la cámara no dice su tamaño': 'the camera doesn\'t report its size',
   'La cámara se apagó: {reason}': 'The camera turned off: {reason}',
   'la descripción puede tener 200 caracteres como mucho, en una línea':
     'the description can be 200 characters at most, on one line',
   'la frase de estado admite hasta 80 caracteres': 'the status message can be up to 80 characters',
-  'la gráfica de este equipo no comprime vídeo H.264':
-    'this computer\'s graphics card doesn\'t compress H.264 video',
   'la imagen debe ser JPEG, PNG o WebP y pesar menos de 128 KB':
     'the image must be JPEG, PNG or WebP and under 128 KB',
-  'la imagen no tiene el tamaño del vídeo': 'the image isn\'t the size of the video',
   'la invitación ya no es válida': 'the invite is no longer valid',
   'La primera ({name})': 'The first one ({name})',
   'La prueba se interrumpió: {reason}': 'The test was interrupted: {reason}',
   'La ve todo el que esté en el servidor.': 'Everyone in the server can see it.',
   'Lápiz': 'Pencil',
-  'Las carpetas no se pueden enviar; suelta un archivo.': 'Folders can\'t be sent; drop a file.',
   'Línea': 'Line',
   'Listo': 'Done',
   'Llegará cuando haya alguien conectado que la tenga':
@@ -443,26 +424,20 @@ const messages: Messages = {
   'no encontrado': 'not found',
   'No hay cuentas ni contraseñas: tu identidad se acaba de crear en este equipo y aquí se queda.':
     'There are no accounts or passwords: your identity was just created on this computer and stays here.',
-  'no hay gráfica con VA-API': 'no graphics card with VA-API',
   'No hay ningún nodo escuchando en {address}': 'No node is listening on {address}',
-  'no hay ninguna cámara conectada': 'no camera is connected',
   'No molestar': 'Do not disturb',
   'No oye': 'Deafened',
   'no puedes expulsarte': 'you can\'t remove yourself',
-  'no se encontró en el llavero del sistema la clave de la base de datos':
-    'the database key wasn\'t found in the system keyring',
   'No se pudieron cargar los emojis.': 'Couldn\'t load the emojis.',
   'No se pudieron cargar los GIFs.': 'Couldn\'t load the GIFs.',
   'No se pudieron cargar los stickers.': 'Couldn\'t load the stickers.',
   'No se pudo abrir el micrófono': 'Couldn\'t open the microphone',
-  'no se pudo abrir el navegador': 'couldn\'t open the browser',
   'No se pudo abrir esa imagen. Prueba con otra.': 'Couldn\'t open that image. Try another one.',
   'no se pudo abrir la base de datos: la clave no coincide':
     'couldn\'t open the database: the key doesn\'t match',
   'no se pudo abrir la cámara': 'couldn\'t open the camera',
   'No se pudo abrir la salida de audio': 'Couldn\'t open the audio output',
   'No se pudo abrir: {reason}': 'Couldn\'t open it: {reason}',
-  'no se pudo buscar actualizaciones': 'couldn\'t check for updates',
   'No se pudo cargar: {reason}': 'Couldn\'t load: {reason}',
   'no se pudo contactar con quien te invitó; se completará cuando esté en línea':
     'couldn\'t reach the person who invited you; it will complete when they\'re online',
@@ -474,7 +449,6 @@ const messages: Messages = {
   'no se pudo expulsar ahora mismo; inténtalo dentro de un momento':
     'couldn\'t remove them right now; try again in a moment',
   'No se pudo iniciar friendzz': 'Couldn\'t start friendzz',
-  'no se pudo instalar la actualización': 'couldn\'t install the update',
   'No se pudo leer el archivo.': 'Couldn\'t read the file.',
   'No se pudo leer lo que soltaste. Prueba con el botón de adjuntar.':
     'Couldn\'t read what you dropped. Try the attach button.',
@@ -583,7 +557,6 @@ const messages: Messages = {
   'Sin cifrar.': 'Not encrypted.',
   'Sin descripción.': 'No description.',
   'Sin límite': 'No limit',
-  'sin memoria': 'out of memory',
   'sin permiso': 'not allowed',
   'Sin resultados para «{query}».': 'No results for “{query}”.',
   'Solo el dueño y los administradores invitan': 'Only the owner and the admins can invite',
@@ -637,7 +610,6 @@ const messages: Messages = {
   'Ver {name}': 'View {name}',
   'Ver imagen {name}': 'View image {name}',
   'Versión': 'Version',
-  'vídeo': 'video',
   'Vídeo': 'Video',
   'Vídeo de la llamada': 'Video call',
   'Vídeos': 'Videos',
@@ -649,7 +621,6 @@ const messages: Messages = {
   'Voz conectada': 'Voice connected',
   'Voz y vídeo': 'Voice and video',
   'Ya está en tus stickers.': 'It\'s already in your stickers.',
-  'ya tienes la última versión': 'you already have the latest version',
   'Zoom': 'Zoom',
   'Tú: {text}': 'You: {text}',
   '{name}: {text}': '{name}: {text}',
@@ -1106,12 +1077,7 @@ const messages: Messages = {
   'Dejar de compartir la pantalla': 'Stop sharing your screen',
   'Se dejó de compartir la pantalla: {reason}': 'Screen sharing stopped: {reason}',
   'el vídeo no respondió': 'the video didn\'t respond',
-  'no se encontró ninguna pantalla': 'no screen was found',
-  'compartir pantalla todavía no funciona con Wayland': 'screen sharing doesn\'t work with Wayland yet',
-  'no se pudo consultar las pantallas': 'couldn\'t look up the screens',
   'compartir pantalla todavía no funciona en este sistema': 'screen sharing doesn\'t work on this system yet',
-  'este FFmpeg no sabe leer la pantalla': 'this FFmpeg can\'t read the screen',
-  'pantalla no válida': 'invalid screen',
   'no se pudo leer la pantalla': 'couldn\'t read the screen',
   'Hecho': 'Done',
   'Texto normal': 'Normal text',

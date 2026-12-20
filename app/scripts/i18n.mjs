@@ -38,7 +38,29 @@ for (const file of walk(join(app, 'src'), ['.ts', '.svelte'])) {
   }
 }
 
-// Núcleo y escritorio: los textos de error. De los que llevan un detalle
+// Errores de la parte del navegador: se lanzan en español y la interfaz los
+// traduce al enseñarlos. Pueden ir en una condición o pasar por una variable,
+// así que se recoge todo texto con varias palabras, y también los de una sola
+// dentro de un `new Error(…)`. Los de la consola no los ve nadie.
+for (const file of walk(join(app, 'src', 'lib', 'web'), ['.ts'])) {
+  if (file.includes(join('web', 'pkg'))) continue;
+  const text = readFileSync(file, 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|\s)\/\/.*$/gm, '$1')
+    .replace(/\bconsole\.\w+\([^;]*;/g, '');
+  for (const m of text.matchAll(new RegExp(STR, 'g'))) {
+    const phrase = unquote(m[1]);
+    if (/\p{L}{2,} \p{L}/u.test(phrase)) keys.add(phrase);
+  }
+  for (const m of text.matchAll(/\bnew Error\(([^;]*);/g)) {
+    for (const lit of m[1].matchAll(new RegExp(STR, 'g'))) {
+      const phrase = unquote(lit[1]);
+      if (/\p{L}{3}/u.test(phrase)) keys.add(phrase);
+    }
+  }
+}
+
+// Núcleo: los textos de error. De los que llevan un detalle
 // («red: …», «… (motivo)») solo se traduce la parte fija.
 const RUST = [
   String.raw`Error::(?:Invalid|Net)\(\s*`,
@@ -52,10 +74,7 @@ const RUST = [
   String.raw`\bjs_err\(\s*`,
 ];
 const rustString = new RegExp(`(?:${RUST.join('|')})"((?:[^"\\\\]|\\\\[\\s\\S])*)"`, 'g');
-const rustFiles = [
-  ...walk(join(root, 'crates'), ['.rs']).filter((f) => f.includes('/src/')),
-  ...walk(join(app, 'src-tauri', 'src'), ['.rs']),
-];
+const rustFiles = walk(join(root, 'crates'), ['.rs']).filter((f) => f.includes('/src/'));
 for (const file of rustFiles) {
   const text = readFileSync(file, 'utf8').split('#[cfg(test)]')[0];
   for (const m of text.matchAll(rustString)) {

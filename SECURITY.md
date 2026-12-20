@@ -13,22 +13,22 @@ Please include:
 
 - what an attacker could do (read messages, impersonate someone, crash a
   node, find out someone's IP, …),
-- which version and platform (desktop or browser),
+- which browser and system you used,
 - the steps to reproduce it, or a proof of concept.
 
 ## What to expect
 
 - An acknowledgement within a few days.
 - An assessment and a plan, kept private while it's being fixed.
-- A fixed release, then a public advisory crediting you (unless you'd rather
-  stay anonymous).
+- A fix on the website, then a public advisory crediting you (unless you'd
+  rather stay anonymous).
 
 This is a volunteer, non-commercial project: there is no bug bounty.
 
 ## Scope
 
-Everything in this repository: the node (`crates/`), the desktop app, the
-browser version and its deployment configuration.
+Everything in this repository: the node (`crates/`), the interface
+(`app/`) and its deployment configuration.
 
 The [README](README.md) lists **known limitations** (for example, server and
 channel names are not encrypted per message, and there is no way to remove a
@@ -37,5 +37,8 @@ ideas to fix them are welcome as regular issues.
 
 ## Supported versions
 
-Only the latest release gets security fixes. The desktop app updates itself,
-and the browser version always serves the latest one.
+Only the version published at <https://friendzz-gamma.vercel.app> gets security
+fixes; reloading the page is enough to get the latest one.
+
+The old app for Windows and Linux (up to 0.5.1) is no longer maintained:
+installed copies won't receive any more updates, security fixes included.

@@ -8,7 +8,7 @@ Closes #
 
 ## How did you test it?
 
-<!-- Which systems (Windows, Linux, browser), how many nodes, what you tried. -->
+<!-- Which browser and system, how many nodes, what you tried. -->
 
 ## Screenshots
 
@@ -20,4 +20,4 @@ Closes #
 - [ ] New interface text is translated (`pnpm --dir app i18n`).
 - [ ] Old versions keep working: new `Payload`/`Msg` types are only added at the end, and `PROTO_VERSION` is bumped if I added one.
 - [ ] No new cryptography, telemetry or calls to outside services.
-- [ ] It works in the browser version too, or doesn't affect it.
+- [ ] It works in Chrome or Edge on a computer.

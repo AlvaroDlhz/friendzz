@@ -28,14 +28,13 @@ body:
   - type: dropdown
     id: platform
     attributes:
-      label: Where does it happen?
+      label: Which browser?
       multiple: true
       options:
-        - Desktop – Windows
-        - Desktop – Linux
-        - Browser – Chrome / Edge
-        - Browser – Firefox
-        - Browser – Safari
+        - Chrome
+        - Edge
+        - Firefox
+        - Safari
     validations:
       required: true
   - type: dropdown
@@ -51,13 +50,12 @@ body:
         - Camera and screen sharing
         - Connection between people
         - Profile and settings
-        - Installing and updating
         - Other
   - type: input
     id: version
     attributes:
       label: Version
-      description: Settings → About, or "browser" for the web version.
+      description: If Settings → About shows one. Otherwise, leave it empty and reload the page to check it still happens.
       placeholder: "0.5.1"
   - type: textarea
     id: logs

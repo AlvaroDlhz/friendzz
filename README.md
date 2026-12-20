@@ -1,8 +1,13 @@
 # friendzz
 
-Chat de escritorio sin servidor central. Cada app abierta es un nodo: guarda
-sus datos en local (SQLite) y se sincroniza directamente con los demás sobre
-[iroh](https://iroh.computer) (QUIC, cifrado de extremo a extremo entre nodos).
+Chat sin servidor central, cifrado y de código abierto, que funciona en el
+navegador: <https://friendzz-gamma.vercel.app>. Cada pestaña abierta es un
+nodo: guarda sus datos cifrados en el propio navegador (SQLite) y se
+sincroniza con los demás sobre [iroh](https://iroh.computer) (QUIC, cifrado de
+extremo a extremo entre nodos).
+
+Es solo para computadora, con Chrome o Edge: no hay versión para teléfonos ni
+tabletas, ni la habrá. Firefox y Safari están sin probar.
 
 Estado actual: mensajes directos y servidores con canales de texto (con
 respuestas, edición, borrado, reacciones y archivos adjuntos: imágenes,
@@ -12,68 +17,62 @@ vídeos y cualquier otro archivo) y canales de voz.
 
 - `crates/core` — el nodo: identidad, eventos firmados, almacenamiento,
   sincronización y red. No depende de la interfaz.
-- `app/src-tauri` — carcasa de escritorio (Tauri 2).
-- `app/src` — interfaz (Svelte 5 + TypeScript).
+- `crates/web` — el nodo compilado a WebAssembly para el navegador.
+- `app/src` — interfaz (Svelte 5 + TypeScript). En `app/src/lib/web`, lo que
+  la une con el nodo del navegador.
+
+### La antigua app de escritorio
+
+friendzz tuvo una app para Windows y Linux, que ya no se mantiene. Su último
+código está en la etiqueta
+[`ultimo-escritorio`](https://github.com/AlvaroDlhz/friendzz/tree/ultimo-escritorio)
+(commit `b049cb9`). Las versiones que ya estén instaladas no recibirán más
+actualizaciones, tampoco de seguridad, y sus perfiles y mensajes no se pueden
+pasar al navegador.
 
 ## Requisitos
 
-Rust, Node y pnpm. En Linux, además, las librerías de Tauri:
+Rust, Node 24 y pnpm. Para compilar el nodo a WebAssembly, además, `clang`,
+`lld`, `llvm` y `wasm-bindgen-cli` (la misma versión que `wasm-bindgen` en
+`Cargo.lock`):
 
 ```bash
-sudo apt install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libasound2-dev
+rustup target add wasm32-unknown-unknown
 ```
 
-La voz usa PulseAudio o PipeWire (con su capa de PulseAudio) en Linux.
+Las pruebas del nodo se compilan para tu equipo. En Linux necesitan las
+librerías de sonido:
+
+```bash
+sudo apt install -y libasound2-dev libpulse-dev
+```
 
 ## Uso
 
 ```bash
-cd app
-pnpm install
-pnpm tauri dev      # desarrollo
-pnpm tauri build    # ejecutable e instaladores en target/release/bundle
+pnpm --dir app install
+app/scripts/build-wasm.sh --dev     # el nodo a WebAssembly
+pnpm --dir app dev                  # http://localhost:5173
 ```
 
-Para abrir una segunda identidad en el mismo equipo, elige otro perfil:
+Cada dirección guarda su propio perfil: para abrir una segunda identidad en el
+mismo equipo, entra también en `http://127.0.0.1:5173`. Solo puede haber una
+pestaña por dirección.
+
+## Publicar
 
 ```bash
-FRIENDZZ_PROFILE=beto ../target/debug/friendzz
+app/scripts/deploy-web.sh           # versión de prueba en Vercel
+app/scripts/deploy-web.sh --prod    # la dirección principal
 ```
 
-## Publicar una versión
-
-Las versiones publicadas se actualizan solas: la app mira la última release
-de GitHub al abrirse y cada pocas horas, avisa, y al aceptar descarga la
-nueva, comprueba su firma y se reinicia.
-
-Preparación, una sola vez:
-
-```bash
-pnpm --dir app tauri signer generate -w ~/.tauri/friendzz.key
-```
-
-El contenido de `~/.tauri/friendzz.key.pub` va en `plugins.updater.pubkey`
-de `app/src-tauri/tauri.release.conf.json`. La clave privada (`~/.tauri/friendzz.key`)
-y su contraseña van en los secretos del repositorio en GitHub, como
-`TAURI_SIGNING_PRIVATE_KEY` y `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Guarda
-una copia: sin esa clave, las copias ya instaladas no aceptarán más
-actualizaciones.
-
-Para publicar, sube la versión en `Cargo.toml` (`[workspace.package]`) y
-crea la etiqueta:
-
-```bash
-git tag v0.5.1
-git push origin v0.5.1
-```
-
-GitHub compila el instalador de Windows y la AppImage y el `.deb` de Linux y
-los publica. Las compilaciones hechas en tu equipo no se actualizan solas.
+No hay nada que instalar ni actualizar: cada persona recibe la versión nueva
+al recargar la página.
 
 ### Compatibilidad entre versiones
 
-Como no hay servidor, conviven versiones distintas. Para que una anterior
-siga funcionando con una nueva:
+Como no hay servidor, conviven versiones distintas (la de quien aún no ha
+recargado, por ejemplo). Para que una anterior siga funcionando con una nueva:
 
 - Los tipos de evento (`Payload`) y de mensaje de red (`Msg`) nuevos se
   añaden siempre al final, y los que ya existen no se cambian nunca.
@@ -81,33 +80,15 @@ siga funcionando con una nueva:
   actualizar y lo aplica al arrancar la versión nueva.
 - Al añadir cualquiera de los dos, se sube `PROTO_VERSION`.
 
-## Versión del navegador
-
-El mismo nodo, compilado a WebAssembly (`crates/web`), funciona en Chrome y
-Edge de escritorio: <https://friendzz-gamma.vercel.app>. Habla con la app de
-escritorio. Guarda la base cifrada en el almacenamiento privado del sitio
-(OPFS) y se conecta siempre a través del relay. Es solo para computadora: no
-hay versión para teléfonos ni tabletas, ni la habrá.
-
-Necesita `clang`, `lld`, `llvm` y `wasm-bindgen-cli` (la misma versión que
-`wasm-bindgen` en `Cargo.lock`):
-
-```bash
-rustup target add wasm32-unknown-unknown
-app/scripts/build-wasm.sh --dev     # el nodo a WebAssembly
-pnpm --dir app dev                  # http://localhost:5173
-app/scripts/deploy-web.sh --prod    # compilar y publicar en Vercel
-```
-
 ## Pruebas
 
 ```bash
-cargo test
+cargo test -p friendzz-core
 ```
 
 Levantan varios nodos reales en la misma máquina, sin relay ni internet.
 
-### Probar la interfaz sin Tauri
+### Probar la interfaz con un nodo fuera del navegador
 
 El ejemplo `devserver` expone un nodo por HTTP en `127.0.0.1` (solo para
 desarrollo, sin autenticación):
@@ -153,14 +134,15 @@ las combina **no ha sido auditado por terceros**.
   del mensaje. En disco y por la red solo existe cifrado; cualquier miembro
   puede servirlo, pero solo quien lee el mensaje puede abrirlo. Al eliminar
   el mensaje, los nodos que cooperan borran el archivo.
-- **Voz:** el audio (Opus, 48 kHz mono) va directo entre los participantes
-  de un canal, hasta 8, en datagramas QUIC cifrados otra vez con una clave
+- **Voz:** el audio (Opus, 48 kHz mono) va de cada participante a los demás
+  del canal, hasta 8, en datagramas QUIC cifrados otra vez con una clave
   propia de cada conexión. No se guarda nada.
-- **En disco:** la base de datos se cifra con SQLCipher. La app de escritorio
-  guarda la clave en el llavero del sistema; si no hay, en un archivo `db.key`
-  junto a la base (protege menos si se copia la carpeta entera).
-- **Ocultar la IP:** en Ajustes se puede forzar que todo pase por el relay.
-  Los contactos dejan de ver tu IP; el relay sí la ve, pero no el contenido.
+- **En disco:** la base de datos se cifra con SQLCipher y se guarda en el
+  almacenamiento privado del sitio (OPFS). La clave está en el mismo
+  navegador: protege si alguien copia los datos, no si usa ese navegador.
+- **Tu IP:** una página no puede abrir conexiones directas, así que todo pasa
+  siempre por el relay. Los contactos no ven tu IP; el relay sí la ve, pero no
+  el contenido.
 
 ## Limitaciones conocidas
 
@@ -173,8 +155,8 @@ las combina **no ha sido auditado por terceros**.
 - Quien conoce tu código de contacto puede escribirte; no hay bloqueo.
 - No se puede expulsar miembros ni revocar invitaciones: un miembro conserva
   todo lo que recibió.
-- Sin el modo de ocultar la IP, los miembros de un servidor conocen las
-  direcciones IP de los demás.
+- Los datos viven en el navegador de cada persona y no hay copia: si se borran
+  los datos del sitio, se pierden el perfil y los mensajes.
 - Cada miembro se conecta con todos los demás, lo que no escala a servidores
   grandes.
 - Solo puedes editar y eliminar tus propios mensajes; no hay moderación.
@@ -182,14 +164,9 @@ las combina **no ha sido auditado por terceros**.
   el registro de cada nodo.
 - Los adjuntos van de uno en uno, hasta 100 MB, y los vídeos solo se
   reproducen cuando han terminado de descargarse.
-- La voz no tiene cancelación de eco ni supresión de ruido (mejor con
-  auriculares), ni volumen por persona, ni pulsar para hablar, ni llamadas
-  en mensajes directos. Quien está en un canal de voz y a qué hora no va
-  cifrado por mensaje (sí por el canal). Con la IP oculta, la voz pasa por
-  el relay y llega con más retraso.
-- Sin vídeo ni compartir pantalla.
-- Los instaladores no llevan firma de código: Windows muestra el aviso de
-  SmartScreen al instalar. No hay versión para macOS.
+- Quien está en un canal de voz y a qué hora no va cifrado por mensaje (sí por
+  el canal). La voz y el vídeo pasan por el relay, así que llegan con algo más
+  de retraso, y el vídeo es modesto: cámara a 360p y pantalla a 720p.
 - Lo que una versión anterior descartó porque dependía de algo que no
   entendía no siempre se recupera al actualizar.
 

@@ -25,11 +25,10 @@ zeroize = "1"
 cpal = { version = "0.18", optional = true }
 opus-pure = "0.2"
 unicode-normalization = "0.1"
-friendzz-video = { path = "../video", optional = true }
 url = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
-# ── Escritorio ──────────────────────────────────────────────────────────
+# ── Fuera del navegador: pruebas y `devserver` ──────────────────────────
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
 rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
@@ -59,9 +58,6 @@ cpal = { version = "0.18", optional = true, features = ["pulseaudio"] }
 default = ["audio"]
 # Micrófono y altavoces reales. Sin esto, la voz funciona pero en silencio.
 audio = ["dep:cpal"]
-# Cámara y compresión de vídeo, sobre el FFmpeg del sistema. Sin esto se
-# recibe el vídeo de los demás, pero no se puede enviar el propio.
-video = ["dep:friendzz-video"]
 
 [dev-dependencies]
 tracing-subscriber = "0.3"

@@ -1,9 +1,9 @@
 # Contributing to friendzz
 
 Thanks for wanting to help. friendzz is a chat app with no central server:
-every app is a node that keeps its own encrypted data and talks directly to
-the others. That design shapes most of the rules below, so please read this
-page before your first pull request.
+every open tab is a node that keeps its own encrypted data and syncs with the
+others. That design shapes most of the rules below, so please read this page
+before your first pull request.
 
 You can write issues and pull requests in **English or Spanish**. The code,
 its comments and the commit messages are in Spanish; you don't need to be
@@ -20,12 +20,16 @@ fluent, but keep new comments in Spanish when you can (a translator is fine).
   someone else may take it over.
 - **Translate**: the interface is in Spanish, English, German, French,
   Italian and Portuguese (`app/src/lib/locales/`).
-- **Test on your system**: Windows, Linux, computer browsers. Reports of what
-  works are useful too.
+- **Test on your computer**: Chrome and Edge on Windows, Linux or macOS.
+  Reports of what works are useful too.
 
-**friendzz is for computers only.** It is designed for desktop browsers
-(Chrome and Edge) and will never be adapted to phones or tablets, so we don't
+**friendzz is a web app for computers only.** It is designed for Chrome and
+Edge on a computer and will never be adapted to phones or tablets, so we don't
 accept mobile proposals or pull requests.
+
+There used to be an installable app for Windows and Linux. It is no longer
+maintained; its last code is at the
+[`ultimo-escritorio`](../../tree/ultimo-escritorio) tag (commit `b049cb9`).
 
 For anything large (a new feature, a change to the network protocol, a new
 dependency), **open an issue first** and wait for a yes before writing the
@@ -40,36 +44,37 @@ Never report a vulnerability in a public issue. See [SECURITY.md](SECURITY.md).
 | Path | What it is |
 | --- | --- |
 | `crates/core` | The node: identity, signed events, storage, sync, network, voice. No UI. |
-| `crates/video` | Camera and video compression over FFmpeg (desktop only). |
-| `crates/web` | The node compiled to WebAssembly for the browser version. |
-| `app/src` | The interface (Svelte 5 + TypeScript), shared by desktop and browser. |
-| `app/src/lib/web` | Browser-only glue: worker, service worker, audio, capture. |
-| `app/src-tauri` | Desktop shell (Tauri 2). |
+| `crates/web` | The node compiled to WebAssembly, which is what runs in the browser. |
+| `app/src` | The interface (Svelte 5 + TypeScript). |
+| `app/src/lib/web` | What joins the interface and the node: worker, service worker, audio, capture. |
 
 The [README](README.md) explains how the protocol, encryption and sync work.
 
 ## Setting up
 
-You need Rust (stable), Node 24 and pnpm. On Linux, also the Tauri system
-libraries listed in the README.
-
-```bash
-cargo test                       # the node's tests: several real nodes, no internet
-cd app && pnpm install
-pnpm tauri dev                   # desktop app
-```
-
-To work on the interface without Tauri, run a node over HTTP with the
-`devserver` example (see the README) and open `http://localhost:5173/?api=7701`.
-
-For the browser version you also need `clang`, `lld`, `llvm` and
+You need Rust (stable), Node 24, pnpm, `clang`, `lld`, `llvm` and
 `wasm-bindgen-cli` (same version as the `wasm-bindgen` crate in `Cargo.lock`):
 
 ```bash
 rustup target add wasm32-unknown-unknown
+pnpm --dir app install
 app/scripts/build-wasm.sh --dev  # node to WebAssembly
 pnpm --dir app dev               # then open http://localhost:5173
 ```
+
+Each address keeps its own profile, so `http://127.0.0.1:5173` is a second
+person on the same computer. Only one tab per address can be open.
+
+The node's tests run outside the browser: several real nodes, no internet. On
+Linux they need `libasound2-dev` and `libpulse-dev`.
+
+```bash
+cargo test -p friendzz-core
+```
+
+You can also connect the interface to a node running outside the browser with
+the `devserver` example (see the README) and open
+`http://localhost:5173/?api=7701`.
 
 ## Before you open a pull request
 
@@ -97,15 +102,15 @@ And check these by hand:
   issue and a careful review first.
 - **Nothing leaks.** Message content stays encrypted on disk and on the
   network; no telemetry, no calls to outside services.
-- **It works in the browser too**, or degrades clearly. Code in
-  `crates/core` compiles for `wasm32-unknown-unknown`.
+- **It works in the browser.** Code in `crates/core` has to compile for
+  `wasm32-unknown-unknown`.
 
 ## Pull requests
 
 - One topic per pull request. Small ones get reviewed faster.
 - Link the issue (`Closes #123`).
-- Describe what you changed and **how you tested it** (which systems, desktop
-  or browser, how many nodes).
+- Describe what you changed and **how you tested it** (which browser and
+  system, how many nodes).
 - Screenshots or a short video for any visible change.
 - Keep your branch up to date with `main`; we squash when merging.
 - A maintainer has to approve before merging, and CI must pass.
