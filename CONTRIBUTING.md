@@ -20,8 +20,12 @@ fluent, but keep new comments in Spanish when you can (a translator is fine).
   someone else may take it over.
 - **Translate**: the interface is in Spanish, English, German, French,
   Italian and Portuguese (`app/src/lib/locales/`).
-- **Test on your system**: Windows, Linux, browsers, phones. Reports of what
+- **Test on your system**: Windows, Linux, computer browsers. Reports of what
   works are useful too.
+
+**friendzz is for computers only.** It is designed for desktop browsers
+(Chrome and Edge) and will never be adapted to phones or tablets, so we don't
+accept mobile proposals or pull requests.
 
 For anything large (a new feature, a change to the network protocol, a new
 dependency), **open an issue first** and wait for a yes before writing the

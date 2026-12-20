@@ -86,7 +86,8 @@ siga funcionando con una nueva:
 El mismo nodo, compilado a WebAssembly (`crates/web`), funciona en Chrome y
 Edge de escritorio: <https://friendzz-gamma.vercel.app>. Habla con la app de
 escritorio. Guarda la base cifrada en el almacenamiento privado del sitio
-(OPFS) y se conecta siempre a través del relay.
+(OPFS) y se conecta siempre a través del relay. Es solo para computadora: no
+hay versión para teléfonos ni tabletas, ni la habrá.
 
 Necesita `clang`, `lld`, `llvm` y `wasm-bindgen-cli` (la misma versión que
 `wasm-bindgen` en `Cargo.lock`):
