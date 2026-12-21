@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
+  import { inTauri } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import { updates } from '../lib/update.svelte';
   import Icon from './Icon.svelte';
@@ -55,9 +56,14 @@
   <div class="banner warn" role="status">
     <Icon name="download" size={16} />
     <span class="text">
-      {t('Alguien usa una versión más nueva de friendzz. Actualiza para ver todo lo que envía.')}
+      <!-- No se sabe si viene de una versión más nueva o de otra app compatible:
+           el texto cubre los dos casos sin pedir actualizar a la fuerza. -->
+      {t('Te ha llegado algo que esta versión no reconoce. Puede venir de una versión más nueva de friendzz o de otra app compatible.')}
+      {#if !inTauri}{t('Recarga la página para tener la última versión.')}{/if}
     </span>
-    {#if updates.enabled}
+    {#if !inTauri}
+      <button class="act" onclick={() => location.reload()}>{t('Recargar')}</button>
+    {:else if updates.enabled}
       <button class="act" onclick={() => updates.check(true)} disabled={updates.checking}>
         {updates.checking ? t('Buscando…') : t('Buscar actualización')}
       </button>

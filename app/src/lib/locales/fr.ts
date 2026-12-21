@@ -49,8 +49,6 @@ const messages: Messages = {
     'Quand tu envoies un lien, ton ordinateur visite cette page pour récupérer son titre et son image, et les joint chiffrés au message. Ce site voit ton IP ; la personne qui reçoit le message ne visite rien.',
   'Alejar': 'Zoom arrière',
   'Alguien': 'Quelqu\'un',
-  'Alguien usa una versión más nueva de friendzz. Actualiza para ver todo lo que envía.':
-    'Quelqu\'un utilise une version plus récente de friendzz. Mets à jour pour voir tout ce qu\'il envoie.',
   'Altavoces o auriculares': 'Haut-parleurs ou casque',
   'Ampliar el vídeo': 'Agrandir la vidéo',
   'Anterior': 'Précédent',
@@ -1620,6 +1618,10 @@ const messages: Messages = {
   '{n} mensajes desaparecen para todos': { one: '{n} message disparaît pour tout le monde', other: '{n} messages disparaissent pour tout le monde' },
   '{n} invitaciones se anulan': { one: '{n} invitation est annulée', other: '{n} invitations sont annulées' },
   '{n} archivos dejan de poder abrirse': { one: '{n} fichier ne pourra plus s\'ouvrir', other: '{n} fichiers ne pourront plus s\'ouvrir' },
+  'Te ha llegado algo que esta versión no reconoce. Puede venir de una versión más nueva de friendzz o de otra app compatible.':
+    'Vous avez reçu quelque chose que cette version ne reconnaît pas. Cela peut venir d\'une version plus récente de friendzz ou d\'une autre app compatible.',
+  'Recarga la página para tener la última versión.': 'Rechargez la page pour avoir la dernière version.',
+  'Recargar': 'Recharger',
 };
 
 export default messages;
