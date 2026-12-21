@@ -111,6 +111,9 @@ pnpm --dir app build             # the web compiles
 With [cargo-nextest](https://nexte.st) installed, `cargo nextest run -p friendzz-core`
 runs the same tests faster, as CI does. The slow tests marked `#[ignore]` run in CI
 on every push to `main`, so you don't need to run them on your computer.
+If you can push to this repository, `app/scripts/prueba-en-github.sh [branch]` runs
+the whole set, slow tests included, on several GitHub machines at once and tells
+you the result.
 
 And check these by hand:
 

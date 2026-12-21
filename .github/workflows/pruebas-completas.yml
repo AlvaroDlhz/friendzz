@@ -1,0 +1,105 @@
+# La tanda completa de pruebas del nodo, repartida en varias máquinas de GitHub
+# para no cargar el ordenador de nadie: la librería, la red (tests/network.rs)
+# y las largas marcadas con #[ignore]. Corre al subir una rama prueba/<nombre>
+# (app/scripts/prueba-en-github.sh lo hace solo) o a mano sobre cualquier rama.
+# No publica nada ni usa secretos: solo compila y prueba.
+name: Pruebas completas
+
+on:
+  push:
+    branches: ['prueba/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Subir otra vez la misma rama cancela la pasada anterior.
+concurrency:
+  group: completas-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Compila las pruebas una sola vez y las guarda para las máquinas que las
+  # pasan. Se llama igual que el trabajo de ci.yml para aprovechar lo que main
+  # ya dejó compilado.
+  nodo:
+    name: Compila las pruebas
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Librerías de sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpulse-dev
+      - uses: dtolnay/rust-toolchain@stable
+      # Solo lee lo que main dejó compilado: las ramas de prueba no llenan el
+      # espacio de GitHub con copias propias.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest archive -p friendzz-core --archive-file pruebas.tar.zst
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pruebas-completas
+          path: pruebas.tar.zst
+          retention-days: 1
+
+  # Clippy va en su propia máquina, a la vez que el resto.
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Librerías de sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpulse-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # El trabajo nodo de main también pasa clippy: su copia sirve aquí.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nodo
+          save-if: false
+      # Todavía hay avisos antiguos: se muestran, pero no hacen fallar.
+      - run: cargo clippy -p friendzz-core
+
+  # Cada máquina pasa su parte: nextest reparte las pruebas por su nombre, así
+  # que una prueba cae siempre en la misma parte. Fuera quedan las que abren el
+  # micrófono de verdad (equipo_real) y las de depuración (depura).
+  pruebas:
+    name: Pruebas ${{ matrix.parte }}/4
+    needs: nodo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Librerías de sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpulse-dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v8
+        with:
+          name: pruebas-completas
+      - run: >-
+          cargo nextest run --profile ci --archive-file pruebas.tar.zst
+          --workspace-remap . --partition hash:${{ matrix.parte }}/4
+          --run-ignored all --no-tests=pass
+          -E 'not (test(equipo_real) or test(depura))'
+        env:
+          # Cuántos casos al azar prueba cinco_equipos_acaban_igual.
+          SEMILLAS: 30
