@@ -1,11 +1,14 @@
 # Comprueba cada pull request y cada cambio en main: las pruebas del nodo, que
-# compile para el navegador, los tipos de la interfaz y las traducciones.
+# compile para el navegador, los tipos de la interfaz y las traducciones. En
+# main pasa además las pruebas largas, para no cargar el ordenador de nadie.
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
+  # Para lanzar a mano también las pruebas largas sobre cualquier rama.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,9 +35,56 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p friendzz-core
+      # nextest pasa cada prueba en su propio proceso y reparte los binarios de
+      # pruebas entre todos los núcleos. El crate no tiene pruebas en la
+      # documentación, que nextest no pasaría.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run -p friendzz-core --profile ci
       # Todavía hay avisos antiguos: se muestran, pero no hacen fallar.
       - run: cargo clippy -p friendzz-core
+      # Guarda las pruebas ya compiladas para que las largas no compilen otra
+      # vez el motor.
+      - name: Guarda las pruebas compiladas
+        if: github.event_name != 'pull_request'
+        run: cargo nextest archive -p friendzz-core --archive-file pruebas.tar.zst
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pruebas-nodo
+          path: pruebas.tar.zst
+          retention-days: 1
+
+  # Las pruebas marcadas con #[ignore] que no necesitan nada del equipo: tardan
+  # minutos, así que solo corren en main o a mano, no en cada pull request. No
+  # es obligatoria para fusionar. Fuera quedan las que abren el micrófono de
+  # verdad (equipo_real) y las de depuración (depura).
+  largas:
+    name: Pruebas largas
+    needs: nodo
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Librerías de sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpulse-dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v8
+        with:
+          name: pruebas-nodo
+      - run: >-
+          cargo nextest run --profile ci --archive-file pruebas.tar.zst
+          --workspace-remap . --run-ignored only --no-tests=pass
+          -E 'not (test(equipo_real) or test(depura))'
+        env:
+          # Cuántos casos al azar prueba cinco_equipos_acaban_igual.
+          SEMILLAS: 30
 
   web:
     name: Navegador e interfaz

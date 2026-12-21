@@ -1,0 +1,10 @@
+# Configuración de cargo-nextest (https://nexte.st), opcional: sin él,
+# `cargo test -p friendzz-core` pasa las mismas pruebas.
+
+[profile.default]
+# Avisa de las pruebas que pasan de un minuto, sin cortarlas.
+slow-timeout = { period = "60s" }
+
+# La que usa CI: pasa todas aunque falle una, para verlas juntas.
+[profile.ci]
+fail-fast = false

@@ -108,6 +108,10 @@ pnpm --dir app build             # the web compiles
 
 `clippy` still shows some old warnings: just don't add new ones.
 
+With [cargo-nextest](https://nexte.st) installed, `cargo nextest run -p friendzz-core`
+runs the same tests faster, as CI does. The slow tests marked `#[ignore]` run in CI
+on every push to `main`, so you don't need to run them on your computer.
+
 And check these by hand:
 
 - **Every new interface text is translated.** Add it in Spanish in the
