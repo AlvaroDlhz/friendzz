@@ -18,7 +18,7 @@ use crate::{
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
-        AuthorId, By, DeviceId, DeviceProfile, MAX_ROLE_AUTHORS, pq_pin,
+        AuthorId, By, DeviceId, DeviceProfile, pq_pin,
         BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS,
         Payload, STATUS_INVISIBLE, SignedEvent, SignedProfile, decode_body, dm_log_id, epoch_id,
@@ -400,8 +400,8 @@ CREATE TABLE IF NOT EXISTS hints(
     addr BLOB NOT NULL,
     PRIMARY KEY(person, device)
 ) WITHOUT ROWID;
--- Nombramientos y ceses que `roles` no puede guardar: los `MemberRoles`, y
--- los `MemberRole` firmados desde otro equipo del dueño.
+-- Nombramientos y ceses que `roles` no puede guardar: los `MemberRole`
+-- firmados desde otro equipo del dueño.
 CREATE TABLE IF NOT EXISTS role_sets(
     log BLOB NOT NULL,
     member BLOB NOT NULL,
@@ -467,6 +467,13 @@ CREATE TABLE IF NOT EXISTS pending(
     n INTEGER PRIMARY KEY,
     log BLOB NOT NULL,
     epoch BLOB
+);
+-- De lo que está en `pending`, lo que espera a un canal que aún no tengo: así
+-- solo se reintenta cuando ese canal llega.
+CREATE TABLE IF NOT EXISTS pending_channels(
+    n INTEGER PRIMARY KEY,
+    log BLOB NOT NULL,
+    channel BLOB NOT NULL
 );
 -- Tareas de la lista de cada canal. `edited` y `assigned` son la hora del
 -- último cambio de texto y de persona, para que quede el más reciente.
@@ -651,6 +658,14 @@ fn if_present(column: &str) -> String {
     format!("(SELECT hash FROM blobs WHERE hash = {column})")
 }
 
+/// Cuántos eventos de un servidor pueden esperar a la vez a un canal que
+/// aún no ha llegado. Lo que no cabe no se guarda: se rechaza como antes,
+/// para que se vuelva a pedir. Así nadie hace la espera lenta y no se
+/// pierde nada.
+const MAX_WAITING: i64 = 500;
+/// Lo mismo, de cada autor: que uno solo no ocupe el hueco de todos.
+const MAX_WAITING_AUTHOR: i64 = 50;
+
 /// Cada cuánto cambia un autor la clave con la que cifra en un registro.
 const EPOCH_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const EPOCH_MAX_USES: i64 = 1000;
@@ -788,7 +803,11 @@ enum Step {
     Pending(Option<EpochId>),
     /// Se guarda sin leer: es de una versión más nueva.
     Unknown,
-    NotReady,
+    /// Le falta el canal, si se sabe cuál.
+    NotReady(Option<ChannelId>),
+    /// Tendría que esperar y no cabe: no se guarda, y se vuelve a pedir.
+    /// Lleva el canal que le falta, si se sabe cuál.
+    Full(Option<ChannelId>),
 }
 
 /// Una invitación mía a un servidor.
@@ -841,6 +860,9 @@ pub struct LogInfo {
 pub struct Store {
     db: Connection,
     files: Option<FileStore>,
+    /// Servidores de los que rechacé algo porque la espera estaba llena. Al
+    /// hacerse sitio hay que volver a pedirlo: quien lo mandó no lo sabe.
+    refused: HashSet<Id32>,
 }
 
 /// Clave en el formato de SQLCipher para claves ya derivadas.
@@ -954,6 +976,12 @@ impl Store {
         )?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(SCHEMA)?;
+        // Lo que dejó una versión anterior que no conocía `pending_channels`:
+        // filas de eventos que ya no esperan, y que ocuparían la espera.
+        db.execute(
+            "DELETE FROM pending_channels WHERE n NOT IN (SELECT n FROM pending)",
+            [],
+        )?;
         // Bases creadas antes de que existieran las respuestas y la edición.
         let migrated: bool = db.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'reply_to'",
@@ -1223,7 +1251,7 @@ impl Store {
         )?;
         // Bases creadas antes de la pestaña de enlaces: los de los mensajes
         // ya guardados se recogen una vez.
-        let store = Store { db, files: None };
+        let store = Store { db, files: None, refused: HashSet::new() };
         if !store.flag(LINKS_INDEXED)? {
             let tx = store.db.unchecked_transaction()?;
             {
@@ -3233,18 +3261,28 @@ impl Store {
         let Some(info) = log_info(&tx, log)? else {
             return Ok(Vec::new());
         };
+        // Lo que espera a un canal que sigue sin llegar no se mira.
         let rows: Vec<(i64, Id32, Vec<u8>)> = {
             let mut q = tx.prepare(
                 "SELECT p.n, e.id, e.body FROM pending p JOIN events e ON e.n = p.n
-                 WHERE p.log = ?1 ORDER BY p.n",
+                 LEFT JOIN pending_channels w ON w.n = p.n
+                 WHERE p.log = ?1 AND (w.channel IS NULL OR EXISTS(
+                     SELECT 1 FROM channels c WHERE c.log = ?1 AND c.id = w.channel))
+                 ORDER BY p.n",
             )?;
             q.query_map(params![log], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
         let mut out = Vec::new();
-        // Mientras quede alguno anterior sin clave o sin poder leerse, los
-        // que dependan de un mensaje que no está siguen esperando.
-        let mut blocked = has_unknown(&tx, log)?;
+        // Mientras quede alguno anterior sin clave, sin poder leerse o sin su
+        // canal, los que dependan de un mensaje que no está siguen esperando.
+        let skipped: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_channels w WHERE w.log = ?1 AND NOT EXISTS(
+                 SELECT 1 FROM channels c WHERE c.log = ?1 AND c.id = w.channel))",
+            params![log],
+            |r| r.get(0),
+        )?;
+        let mut blocked = skipped || has_unknown(&tx, log)?;
         for (n, id, body) in rows {
             let mut done = true;
             if let Some(mut b) = decode_body(&body) {
@@ -3272,7 +3310,7 @@ impl Store {
                         && !matches!(content, Payload::Delete { .. })
                         && silenced_until(&tx, &b.log, &author, ts)?.is_some()
                     {
-                        tx.execute("DELETE FROM pending WHERE n = ?1", params![n])?;
+                        unpend(&tx, n)?;
                         continue;
                     }
                     match apply_content(&tx, &b.log, &author, &id, &content, info.is_server, ts)?
@@ -3282,13 +3320,25 @@ impl Store {
                             out.push((id, b));
                         }
                         Outcome::NoTarget if blocked => done = false,
-                        Outcome::TooBig => done = false,
+                        // Lo que va detrás y no encuentra su mensaje puede
+                        // depender de este: también espera.
+                        Outcome::TooBig => {
+                            done = false;
+                            blocked = true;
+                        }
+                        Outcome::NotReady => {
+                            blocked = true;
+                            done = false;
+                            if let Some(channel) = waits_for(&content) {
+                                wait_for_channel(&tx, n, log, &channel)?;
+                            }
+                        }
                         _ => {}
                     }
                 }
             }
             if done {
-                tx.execute("DELETE FROM pending WHERE n = ?1", params![n])?;
+                unpend(&tx, n)?;
             }
         }
         tx.commit()?;
@@ -3334,20 +3384,34 @@ impl Store {
             };
             let ev = Event::stored(id, decoded, raw);
             let b = &ev.body;
-            let step = match log_info(&tx, &b.log)? {
-                Some(info) => match apply_event(&tx, &ev, &info, false, me, b.ts.min(now))? {
+            let info = log_info(&tx, &b.log)?;
+            let is_server = info.as_ref().is_some_and(|i| i.is_server);
+            let step = match &info {
+                Some(info) => match apply_event(&tx, &ev, info, false, me, b.ts.min(now))? {
                     Effect::Go { step, .. } => step,
                     Effect::Stop(_) => None,
                 },
                 None => None,
             };
+            let pend = |epoch: Option<EpochId>| {
+                tx.execute(
+                    "INSERT OR IGNORE INTO pending(n, log, epoch) VALUES(?1, ?2, ?3)",
+                    params![n, b.log, epoch],
+                )
+            };
             match step {
                 Some(Step::Unknown) => continue,
                 Some(Step::Pending(epoch)) => {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO pending(n, log, epoch) VALUES(?1, ?2, ?3)",
-                        params![n, b.log, epoch],
-                    )?;
+                    pend(epoch)?;
+                }
+                // Le falta su canal: espera como si acabara de llegar. Ya está
+                // guardado, así que aunque la espera esté llena no se rechaza:
+                // espera igual, o se perdería.
+                Some(Step::NotReady(waits) | Step::Full(waits)) if is_server => {
+                    pend(None)?;
+                    if let Some(channel) = waits {
+                        wait_for_channel(&tx, n, &b.log, &channel)?;
+                    }
                 }
                 _ => {}
             }
@@ -3368,11 +3432,22 @@ impl Store {
     pub fn ingest(&mut self, ev: &Event, me: &Id32, now: u64) -> Result<Ingest> {
         note_host(&self.db, ev)?;
         let tx = self.db.transaction()?;
-        let out = ingest_tx(&tx, ev, me, now)?;
+        let mut full = false;
+        let out = ingest_tx(&tx, ev, me, now, &mut full)?;
         if matches!(out, Ingest::Applied(_)) {
             tx.commit()?;
         }
+        if full {
+            self.refused.insert(ev.body.log);
+        }
         Ok(out)
+    }
+
+    /// Si de ese servidor se rechazó algo por tener la espera llena desde
+    /// la última vez que se preguntó. Se llama cuando se hace sitio, para
+    /// volver a pedirlo.
+    pub fn take_refused(&mut self, log: &Id32) -> bool {
+        self.refused.remove(log)
     }
 
     // ── Invitaciones ────────────────────────────────────────────────────
@@ -6324,7 +6399,7 @@ fn max_seq(db: &Connection, log: &Id32, author: &AuthorId) -> Result<u64> {
     Ok(n.unwrap_or(0) as u64)
 }
 
-fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest> {
+fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64, full: &mut bool) -> Result<Ingest> {
     let b = &ev.body;
     let author = ev.person();
     let mut new_log = false;
@@ -6429,6 +6504,7 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest
 
     let mut content = None;
     let mut pending = None;
+    let mut channel = None;
     let mut unknown = false;
     match step {
         Some(Step::Done {
@@ -6440,9 +6516,19 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest
         }
         Some(Step::Pending(epoch)) => pending = Some(epoch),
         Some(Step::Unknown) => unknown = true,
-        // En una conversación directa no hay nada anterior que esperar.
-        Some(Step::NotReady) if info.is_server => return Ok(Ingest::NotReady),
-        Some(Step::NotReady) | None => {}
+        // Aún no tengo el canal: se guarda y espera, para no frenar lo que
+        // venga detrás de ese autor. Quizá no llegue nunca (lo creó alguien
+        // ya cesado); entonces espera hasta que expulsen a quien lo escribió.
+        Some(Step::NotReady(waits)) if info.is_server => {
+            pending = Some(None);
+            channel = waits;
+        }
+        // No cabe en la espera: no se guarda, como antes de que existiera.
+        Some(Step::Full(_)) => {
+            *full = true;
+            return Ok(Ingest::NotReady);
+        }
+        Some(Step::NotReady(_)) | None => {}
     }
 
     tx.execute(
@@ -6470,6 +6556,9 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64) -> Result<Ingest
             "INSERT INTO pending(n, log, epoch) VALUES(?1, ?2, ?3)",
             params![n, b.log, epoch],
         )?;
+    }
+    if let Some(channel) = channel {
+        wait_for_channel(tx, n, &b.log, &channel)?;
     }
     if unknown {
         tx.execute(
@@ -6514,7 +6603,6 @@ fn rules(payload: &Payload) -> bool {
             | Payload::MemberRemove { .. }
             | Payload::MemberBan { .. }
             | Payload::MemberRole { .. }
-            | Payload::MemberRoles { .. }
             | Payload::MemberHandle { .. }
             | Payload::ServerRename { .. }
             | Payload::ServerIcon { .. }
@@ -6696,6 +6784,7 @@ fn apply_event(
             Payload::MemberRemove { member } => {
                 if owner && info.owner != Some(*member) {
                     effective = member_change(tx, &b.log, member, false, ts)?;
+                    drop_waiting(tx, &b.log, member)?;
                     // Para poder contárselo si vuelve a conectarse.
                     tx.execute(
                         "UPDATE member_times SET kick = ?1
@@ -6708,7 +6797,7 @@ fn apply_event(
                 }
             }
             Payload::MemberRole { member, admin, seq } => {
-                if owner && info.owner != Some(*member) && !role_copy(tx, b, member, *admin)? {
+                if owner && info.owner != Some(*member) {
                     effective = if ev.by.is_none() {
                         tx.execute(
                             "INSERT OR IGNORE INTO roles(log, member, at, seq, admin)
@@ -6725,23 +6814,6 @@ fn apply_event(
                         let seen = [(AuthorId::first_of(member), *seq)];
                         add_role(tx, b, member, *admin, &seen, &[])?
                     };
-                }
-            }
-            Payload::MemberRoles { member, admin, seen, base } => {
-                if owner
-                    && info.owner != Some(*member)
-                    && seen.len() <= MAX_ROLE_AUTHORS
-                    && base.len() <= MAX_ROLE_AUTHORS
-                {
-                    effective = add_role(tx, b, member, *admin, seen, base)?;
-                    // Si la copia que va detrás se aplicó con una versión que
-                    // aún no entendía este, se quita: ver `role_copy`.
-                    if ev.by.is_none() {
-                        tx.execute(
-                            "DELETE FROM roles WHERE log = ?1 AND member = ?2 AND at = ?3 AND admin = ?4",
-                            params![b.log, member, b.seq as i64 + 1, admin],
-                        )?;
-                    }
                 }
             }
             Payload::InvitePolicy { open } => {
@@ -6822,6 +6894,7 @@ fn apply_event(
                     if *on {
                         // Vetar es también echar, y se le cuenta igual.
                         let left = member_change(tx, &b.log, member, false, ts)?;
+                        drop_waiting(tx, &b.log, member)?;
                         tx.execute(
                             "UPDATE member_times SET kick = ?1
                              WHERE log = ?2 AND member = ?3 AND gone = ?4",
@@ -7089,22 +7162,6 @@ fn add_role(
     )? > 0)
 }
 
-/// Si ese `MemberRole` solo repite, para las versiones anteriores, el
-/// `MemberRoles` que va justo delante.
-fn role_copy(tx: &Transaction, b: &EventBody, member: &Id32, admin: bool) -> Result<bool> {
-    let before: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT body FROM events WHERE log = ?1 AND author = ?2 AND seq = ?3",
-            params![b.log, b.author.0, b.seq as i64 - 1],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(before.and_then(|body| decode_body(&body)).is_some_and(|b| {
-        matches!(b.payload, Payload::MemberRoles { member: m, admin: a, .. }
-            if m == *member && a == admin)
-    }))
-}
-
 /// Si el autor de un evento podía gestionar el servidor al firmarlo: el
 /// dueño siempre, y un administrador mientras lo sea. `None` si de ese
 /// autor no me consta todavía ningún nombramiento.
@@ -7281,6 +7338,7 @@ fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
         "reads",
         "thread_reads",
         "pending",
+        "pending_channels",
         "pending_joins",
         "join_via",
         "role_sets",
@@ -7337,6 +7395,72 @@ fn has_unknown(db: &Connection, log: &Id32) -> Result<bool> {
         .is_some())
 }
 
+/// Ya no espera.
+fn unpend(tx: &Transaction, n: i64) -> Result<()> {
+    tx.execute("DELETE FROM pending WHERE n = ?1", params![n])?;
+    tx.execute("DELETE FROM pending_channels WHERE n = ?1", params![n])?;
+    Ok(())
+}
+
+/// Si ya esperan, sin que les falte una clave, tantos eventos de ese
+/// servidor, o de ese autor en él, que no cabe ninguno más: ver `MAX_WAITING`.
+fn waiting_full(db: &Connection, log: &Id32, author: &AuthorId) -> Result<bool> {
+    // Solo cuenta lo que espera a un canal, que es lo que puede no llegar
+    // nunca. Lo demás espera como antes de que hubiera tope: si contara, una
+    // sola fila que espera un canal inexistente haría esperar cualquier
+    // borrado o edición sin destino, y al llenarse frenaría a su autor.
+    let (all, mine): (i64, i64) = db.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(e.author = ?2), 0)
+         FROM pending_channels w JOIN events e ON e.n = w.n WHERE w.log = ?1",
+        params![log, author.0],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(all >= MAX_WAITING || mine >= MAX_WAITING_AUTHOR)
+}
+
+/// Apunta que el evento `n` espera a ese canal. Ya cuenta en la espera.
+fn wait_for_channel(tx: &Transaction, n: i64, log: &Id32, channel: &ChannelId) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO pending_channels(n, log, channel) VALUES(?1, ?2, ?3)",
+        params![n, log, channel],
+    )?;
+    Ok(())
+}
+
+/// Al expulsar o vetar a alguien, lo suyo que esperaba deja de esperar y
+/// se queda sin efecto: si no, ocuparía la espera para siempre. Lo que espera
+/// a una clave sigue esperando: puede ser de antes de la expulsión.
+fn drop_waiting(tx: &Transaction, log: &Id32, member: &Id32) -> Result<()> {
+    let gone = "SELECT p.n FROM pending p JOIN events e ON e.n = p.n
+         WHERE p.log = ?1
+         AND (p.epoch IS NULL OR p.epoch IN (SELECT id FROM epochs WHERE log = ?1))
+         AND COALESCE((SELECT a.person FROM authors a WHERE a.author = e.author), e.author) = ?2";
+    tx.execute(
+        &format!("DELETE FROM pending_channels WHERE n IN ({gone})"),
+        params![log, member],
+    )?;
+    tx.execute(&format!("DELETE FROM pending WHERE n IN ({gone})"), params![log, member])?;
+    Ok(())
+}
+
+/// A qué canal tiene que esperar un contenido, si lo dice.
+fn waits_for(payload: &Payload) -> Option<ChannelId> {
+    match payload {
+        Payload::Message { channel, .. }
+        | Payload::Reply { channel, .. }
+        | Payload::File { channel, .. }
+        | Payload::ArtifactAdd { channel, .. }
+        | Payload::BoardPut { channel, .. }
+        | Payload::BoardDel { channel, .. }
+        | Payload::Sticker { channel, .. }
+        | Payload::Poll { channel, .. }
+        | Payload::TaskAdd { channel, .. }
+        | Payload::CalendarPut { channel, .. }
+        | Payload::WikiAdd { channel, .. } => Some(*channel),
+        _ => None,
+    }
+}
+
 fn has_pending(db: &Connection, log: &Id32) -> Result<bool> {
     Ok(db
         .query_row(
@@ -7386,7 +7510,10 @@ fn content_step(
                 content: sealed.then_some(payload),
             },
             Outcome::Ignored => ignored,
-            Outcome::NotReady => Step::NotReady,
+            Outcome::NotReady if is_server && waiting_full(tx, &b.log, &b.author)? => {
+                Step::Full(waits_for(&payload))
+            }
+            Outcome::NotReady => Step::NotReady(waits_for(&payload)),
             Outcome::TooBig => Step::Pending(None),
             // Puede referirse a un mensaje que aún no se pudo descifrar.
             Outcome::NoTarget if has_pending(tx, &b.log)? || has_unknown(tx, &b.log)? => {
@@ -10702,8 +10829,32 @@ mod tests {
         assert_eq!(ana.store.event_pq_key(&ev).unwrap().as_deref(), Some(portatil.pq.public()));
     }
 
+    /// El número que tuvo `MemberRoles` queda reservado, y un evento con él no
+    /// hace nada.
+    #[test]
+    fn el_numero_de_member_roles_queda_reservado() {
+        assert_eq!(postcard::to_stdvec(&Payload::Reserved).unwrap(), [54]);
+        let (ana, beto) = (peer(), peer());
+        let nonce = [8u8; 16];
+        let log = server_log_id(&ana.id, &nonce);
+        let mut p = peer();
+        let me = p.id;
+        p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+        for (i, o) in [Payload::ServerCreate { name: "S".into(), nonce }, Payload::MemberAdd { member: beto.id }]
+            .into_iter()
+            .enumerate()
+        {
+            p.store.ingest(&own(&ana, log, None, i as u64 + 1, o), &me, 99).unwrap();
+        }
+        let ev = own(&ana, log, None, 3, Payload::Reserved);
+        assert!(matches!(p.store.ingest(&ev, &me, 99).unwrap(), Ingest::Applied(a) if !a.effective));
+        assert!(!p.store.has_unknown().unwrap());
+        assert!(!p.store.can_manage(&log, &beto.id).unwrap());
+    }
+
     /// Nombramientos y ceses desde dos equipos de la dueña: todos acaban
-    /// igual, los reciban en el orden que los reciban.
+    /// igual, los reciban en el orden que los reciban. Sin saber qué conocía
+    /// cada uno, los de equipos distintos son a la vez y gana el cese.
     #[test]
     fn los_permisos_no_dependen_del_orden_de_llegada() {
         let _libre = SinFreno::new();
@@ -10712,32 +10863,19 @@ mod tests {
         let log = server_log_id(&ana.id, &nonce);
         let a2 = By::new(&ana.id, DeviceId(segundo.id), segundo.pq.public()).unwrap();
         let m2 = By::new(&malo.id, DeviceId(otro.id), otro.pq.public()).unwrap();
-        let (a1, m1) = (AuthorId(ana.id), AuthorId(malo.id));
         let alta = [
             own(&ana, log, None, 1, Payload::ServerCreate { name: "S".into(), nonce }),
             own(&ana, log, None, 2, Payload::MemberAdd { member: malo.id }),
         ];
-        let rol = |admin, seen: &[(AuthorId, u64)], base: &[(AuthorId, u64)]| Payload::MemberRoles {
-            member: malo.id,
-            admin,
-            seen: seen.to_vec(),
-            base: base.to_vec(),
-        };
+        let rol = |admin, seq| Payload::MemberRole { member: malo.id, admin, seq };
         let r1 = |seq, p| own(&ana, log, None, seq, p);
         let r2 = |seq, p| own(&segundo, log, Some(a2), seq, p);
-        let viejo = |admin| Payload::MemberRole { member: malo.id, admin, seq: 0 };
-        let s2 = a2.author();
         // Las de un equipo, las del otro y si al final manda.
         let casos: Vec<(&str, Vec<Event>, Vec<Event>, bool)> = vec![
-            ("el cese conoce el alta", vec![r1(3, rol(true, &[], &[]))], vec![r2(1, rol(false, &[], &[(a1, 3)]))], false),
-            ("el alta conoce el cese", vec![r1(3, rol(true, &[], &[(s2, 1)]))], vec![r2(1, rol(false, &[], &[]))], true),
-            ("a la vez, gana el cese", vec![r1(3, rol(true, &[], &[]))], vec![r2(1, rol(false, &[], &[]))], false),
-            ("dicen conocerse los dos", vec![r1(3, rol(true, &[], &[(s2, 9)]))], vec![r2(1, rol(false, &[], &[(a1, 9)]))], false),
-            ("dos altas que dicen conocerse", vec![r1(3, rol(true, &[], &[(s2, 9)]))], vec![r2(1, rol(true, &[], &[(a1, 9)]))], true),
-            ("la última de un equipo", vec![r1(3, rol(false, &[], &[])), r1(4, rol(true, &[], &[]))], vec![r2(1, rol(true, &[], &[(a1, 3)]))], true),
-            ("con una de las de antes", vec![r1(3, viejo(true))], vec![r2(1, rol(false, &[], &[(a1, 3)]))], false),
-            ("una de antes sin saberlo", vec![r1(3, viejo(true))], vec![r2(1, viejo(false))], false),
-            ("solo el segundo", vec![], vec![r2(1, rol(true, &[], &[]))], true),
+            ("a la vez, gana el cese", vec![r1(3, rol(true, 0))], vec![r2(1, rol(false, 0))], false),
+            ("dos altas", vec![r1(3, rol(true, 0))], vec![r2(1, rol(true, 0))], true),
+            ("la última de un equipo", vec![r1(3, rol(false, 0)), r1(4, rol(true, 0))], vec![r2(1, rol(true, 0))], true),
+            ("solo el segundo", vec![], vec![r2(1, rol(true, 0))], true),
         ];
         for (caso, uno, dos, manda) in casos {
             let canal = own(&otro, log, Some(m2), 1, Payload::ChannelCreate { channel: [7; 16], name: "c".into() });
@@ -10753,33 +10891,21 @@ mod tests {
                 assert_eq!(p.store.has_channel(&log, &[7; 16]).unwrap(), manda, "{caso}");
             }
         }
-        // Un cese alcanza a cada equipo desde lo último que se le conocía, y
-        // a todo lo de uno que quien cesa no conocía.
-        for (n, seen, vale) in [(1, vec![(m1, 5), (m2.author(), 1)], true), (2, vec![(m1, 5), (m2.author(), 1)], false), (1, vec![(m1, 5)], false)] {
+        // Un cese alcanza a lo de su primer equipo desde el número que dice,
+        // y a todo lo de los demás.
+        for (n, seq, by, vale) in [(1, 0, None, false), (5, 5, None, true), (6, 5, None, false), (1, 5, Some(m2), false)] {
             let mut p = peer();
             let me = p.id;
             p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
-            for ev in alta.iter().chain(&[r1(3, rol(true, &[], &[])), r1(4, rol(false, &seen, &[]))]) {
+            for ev in alta.iter().chain(&[r1(3, rol(true, 0)), r1(4, rol(false, seq))]) {
                 p.store.ingest(ev, &me, 99).unwrap();
             }
-            for seq in 1..=n {
-                let crea = Payload::ChannelCreate { channel: [seq as u8; 16], name: "c".into() };
-                p.store.ingest(&own(&otro, log, Some(m2), seq, crea), &me, 99).unwrap();
+            for s in 1..=n {
+                let crea = Payload::ChannelCreate { channel: [s as u8; 16], name: "c".into() };
+                let ev = match by { Some(by) => own(&otro, log, Some(by), s, crea), None => own(&malo, log, None, s, crea) };
+                p.store.ingest(&ev, &me, 99).unwrap();
             }
-            assert_eq!(p.store.has_channel(&log, &[n as u8; 16]).unwrap(), vale, "{n} {seen:?}");
-        }
-        // La copia que va detrás para las versiones anteriores no cuenta; una
-        // que diga otra cosa, sí.
-        for (copia, manda) in [(true, true), (false, false)] {
-            let mut p = peer();
-            let me = p.id;
-            p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
-            for ev in alta.iter().chain(&[r1(3, rol(true, &[], &[])), r1(4, viejo(copia))]) {
-                p.store.ingest(ev, &me, 99).unwrap();
-            }
-            let n: i64 = p.store.db.query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0)).unwrap();
-            assert_eq!(n, i64::from(!copia));
-            assert_eq!(p.store.can_manage(&log, &malo.id).unwrap(), manda);
+            assert_eq!(p.store.has_channel(&log, &[n as u8; 16]).unwrap(), vale, "{n} {seq}");
         }
     }
 
@@ -10958,54 +11084,6 @@ mod tests {
         assert!(!ana.store.speaks_for(&first, &beto.id).unwrap());
     }
 
-    /// Quien recibió el par `MemberRoles` + `MemberRole` con la versión
-    /// publicada y luego recarga juzga igual que quien ya lo entendía.
-    #[test]
-    fn al_actualizar_la_copia_no_cuenta_como_otro_cese() {
-        let _libre = SinFreno::new();
-        let (ana, malo, otro) = (peer(), peer(), peer());
-        let nonce = [8u8; 16];
-        let log = server_log_id(&ana.id, &nonce);
-        let m2 = By::new(&malo.id, DeviceId(otro.id), otro.pq.public()).unwrap();
-        let rol = |admin, seen: Vec<(AuthorId, u64)>| Payload::MemberRoles { member: malo.id, admin, seen, base: vec![] };
-        let copia = |admin| Payload::MemberRole { member: malo.id, admin, seq: 0 };
-        let evs = [
-            own(&ana, log, None, 1, Payload::ServerCreate { name: "S".into(), nonce }),
-            own(&ana, log, None, 2, Payload::MemberAdd { member: malo.id }),
-            own(&ana, log, None, 3, rol(true, vec![])),
-            own(&ana, log, None, 4, copia(true)),
-            // El cese conoce el primer canal que hizo desde su segundo equipo.
-            own(&ana, log, None, 5, rol(false, vec![(m2.author(), 1)])),
-            own(&ana, log, None, 6, copia(false)),
-        ];
-        let canal = own(&otro, log, Some(m2), 1, Payload::ChannelCreate { channel: [7; 16], name: "c".into() });
-        let ve = |antigua: bool| {
-            let mut p = peer();
-            let me = p.id;
-            p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
-            for ev in &evs {
-                let mut ev = ev.clone();
-                let nuevo = matches!(ev.body.payload, Payload::MemberRoles { .. });
-                if antigua && nuevo {
-                    ev.body.payload = Payload::Unknown;
-                }
-                p.store.ingest(&ev, &me, 99).unwrap();
-                // La publicada no sabe que es una copia: la apunta.
-                if antigua && let Payload::MemberRole { member, admin, seq } = &ev.body.payload {
-                    p.store.db.execute(
-                        "INSERT OR IGNORE INTO roles(log, member, at, seq, admin) VALUES(?1, ?2, ?3, ?4, ?5)",
-                        params![log, member, ev.body.seq as i64, *seq as i64, admin],
-                    ).unwrap();
-                }
-            }
-            p.store.retry_unknown(&me, 99).unwrap();
-            p.store.ingest(&canal, &me, 99).unwrap();
-            p.store.has_channel(&log, &[7; 16]).unwrap()
-        };
-        assert!(ve(false), "quien ya lo entendía tiene el canal");
-        assert!(ve(true), "quien recargó después, también");
-    }
-
     /// Con el primer equipo de baja su perfil deja de valer, para quien ya lo
     /// tenía y para quien llega después: por eso el equipo que da la baja
     /// firma el suyo en ese momento, y los dos lo ven.
@@ -11143,6 +11221,348 @@ mod tests {
 
     /// Un evento admite datos añadidos al final: esta versión los guarda y los
     /// reenvía tal cual, así que el formato se puede ampliar por ahí.
+    /// Carla escribe en un canal que Dani aún no tiene y luego borra o edita
+    /// ese mensaje. Entre medias a Dani le llega una clave cualquiera: el
+    /// borrado o la edición no se pierden.
+    #[test]
+    fn lo_que_cambia_un_mensaje_que_espera_tambien_espera() {
+        for cambio in ["borra", "edita"] {
+            let (ana, carla) = (peer(), peer());
+            let nonce = [8u8; 16];
+            let log = server_log_id(&ana.id, &nonce);
+            let mut dani = peer();
+            let me = dani.id;
+            dani.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+            let alta = [
+                Payload::ServerCreate { name: "S".into(), nonce },
+                Payload::MemberAdd { member: carla.id },
+                Payload::ChannelCreate { channel: [1; 16], name: "uno".into() },
+            ];
+            for (i, p) in alta.into_iter().enumerate() {
+                dani.store.ingest(&own(&ana, log, None, i as u64 + 1, p), &me, 99).unwrap();
+            }
+            let m = own(&carla, log, None, 1, Payload::Message { channel: [9; 16], text: "hola".into() });
+            let c = match cambio {
+                "borra" => Payload::Delete { target: m.id },
+                _ => Payload::Edit { target: m.id, text: "corregido".into() },
+            };
+            for ev in [&m, &own(&carla, log, None, 2, c)] {
+                dani.store.ingest(ev, &me, 99).unwrap();
+            }
+            dani.store.add_epoch(&log, &crypto::random(), 99).unwrap();
+            assert!(dani.store.apply_pending(&log, 99).unwrap().is_empty());
+            let nueve = Payload::ChannelCreate { channel: [9; 16], name: "nueve".into() };
+            dani.store.ingest(&own(&ana, log, None, 4, nueve), &me, 99).unwrap();
+            dani.store.apply_pending(&log, 99).unwrap();
+            let ve: Vec<String> =
+                dani.store.messages(&log, &[9; 16], &me, None, 9).unwrap().into_iter().map(|m| m.text).collect();
+            let quiere: &[&str] = if cambio == "borra" { &[] } else { &["corregido"] };
+            assert_eq!(ve, quiere, "Carla {cambio}");
+        }
+    }
+
+    /// Un servidor con Ana (dueña) y Carla, y Dani recién entrado.
+    fn con_espera() -> (Peer, Peer, Peer, Id32) {
+        let (ana, carla) = (peer(), peer());
+        let nonce = [8u8; 16];
+        let log = server_log_id(&ana.id, &nonce);
+        let mut dani = peer();
+        let me = dani.id;
+        dani.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+        let alta = [
+            Payload::ServerCreate { name: "S".into(), nonce },
+            Payload::MemberAdd { member: carla.id },
+            Payload::ChannelCreate { channel: [1; 16], name: "uno".into() },
+        ];
+        for (i, p) in alta.into_iter().enumerate() {
+            dani.store.ingest(&own(&ana, log, None, i as u64 + 1, p), &me, 99).unwrap();
+        }
+        (ana, carla, dani, log)
+    }
+
+    /// Un evento sin firmar de verdad, para que vaya rápido: aquí no se
+    /// comprueban las firmas.
+    fn sin_firmar(author: Id32, log: Id32, seq: u64, p: Payload) -> Event {
+        let body = EventBody { log, author: AuthorId(author), seq, ts: 10 + seq, payload: p };
+        let raw = SignedEvent {
+            sig: vec![1; 64],
+            pq_sig: vec![2; 3309],
+            body: postcard::to_stdvec(&body).unwrap(),
+        };
+        Event::stored(*blake3::hash(&raw.body).as_bytes(), body, raw)
+    }
+
+    fn cuenta(p: &Peer, sql: &str) -> i64 {
+        p.store.db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// `n` miembros inventados (los da de alta Ana desde `seq`) que escriben
+    /// cada uno 60 mensajes a canales que no existen. Devuelve sus ids.
+    fn llenar(ana: &Peer, dani: &mut Peer, log: Id32, seq: u64, n: usize) -> Vec<Id32> {
+        let me = dani.id;
+        let malos: Vec<Id32> = (0..n).map(|_| peer().id).collect();
+        for (i, malo) in malos.iter().enumerate() {
+            let alta = Payload::MemberAdd { member: *malo };
+            dani.store.ingest(&own(ana, log, None, seq + i as u64, alta), &me, 99).unwrap();
+            for s in 1..=60u64 {
+                let canal = (1000 * (i as u128 + 1) + s as u128).to_le_bytes();
+                let p = Payload::Message { channel: canal, text: "basura".into() };
+                dani.store.ingest(&sin_firmar(*malo, log, s, p), &me, 99).unwrap();
+            }
+            // Cada autor ocupa 50 como mucho: lo demás se rechaza y no avanza.
+            assert!(dani.store.author_seq(&log, &AuthorId(*malo)).unwrap() <= 50);
+        }
+        malos
+    }
+
+    /// Diez miembros inventados llenan la espera. Lo que llega luego de otra
+    /// persona y tendría que esperar no se guarda: se vuelve a pedir, y al
+    /// expulsarles cabe. Reintentar no recorre lo que espera.
+    #[test]
+    fn la_espera_llena_no_pierde_lo_ajeno() {
+        let (ana, carla, mut dani, log) = con_espera();
+        let me = dani.id;
+        let malos = llenar(&ana, &mut dani, log, 4, 10);
+        for malo in &malos {
+            assert_eq!(dani.store.author_seq(&log, &AuthorId(*malo)).unwrap(), 50);
+        }
+        assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending"), MAX_WAITING);
+        assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending_channels"), MAX_WAITING);
+        // Lo que no cupo queda apuntado, una vez, para volver a pedirlo.
+        assert!(dani.store.take_refused(&log));
+        assert!(!dani.store.take_refused(&log));
+        let t = std::time::Instant::now();
+        assert!(dani.store.apply_pending(&log, 99).unwrap().is_empty());
+        println!("un reintento con {MAX_WAITING} esperando: {:?}", t.elapsed());
+
+        // Carla escribe en un canal que a Dani aún no le ha llegado: no cabe.
+        let m = own(&carla, log, None, 1, Payload::Message { channel: [9; 16], text: "de Carla".into() });
+        assert!(matches!(dani.store.ingest(&m, &me, 99).unwrap(), Ingest::NotReady));
+        assert_eq!(dani.store.author_seq(&log, &AuthorId(carla.id)).unwrap(), 0);
+        assert!(dani.store.take_refused(&log));
+
+        // Ana expulsa a uno: lo suyo deja de esperar, y Carla ya cabe.
+        let fuera = Payload::MemberRemove { member: malos[0] };
+        dani.store.ingest(&own(&ana, log, None, 14, fuera), &me, 99).unwrap();
+        assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending"), MAX_WAITING - 50);
+        assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending_channels"), MAX_WAITING - 50);
+        assert!(matches!(dani.store.ingest(&m, &me, 99).unwrap(), Ingest::Applied(_)));
+
+        // Y vetar hace lo mismo.
+        let veto = Payload::MemberBan { member: malos[1], on: true };
+        dani.store.ingest(&own(&ana, log, None, 15, veto), &me, 99).unwrap();
+        assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending"), MAX_WAITING - 100 + 1);
+
+        // Llega el canal: Dani lo ve, como los demás.
+        let c = own(&ana, log, None, 16, Payload::ChannelCreate { channel: [9; 16], name: "nueve".into() });
+        dani.store.ingest(&c, &me, 99).unwrap();
+        dani.store.apply_pending(&log, 99).unwrap();
+        let ve = |p: &Peer| -> Vec<String> {
+            p.store.messages(&log, &[9; 16], &p.id, None, 50).unwrap().into_iter().map(|m| m.text).collect()
+        };
+        assert_eq!(ve(&dani), ["de Carla"]);
+    }
+
+    /// Con la espera llena, una edición o un borrado de un mensaje que aún
+    /// espera se guarda igual (no cuenta en el tope) y se aplica al llegar
+    /// el canal.
+    #[test]
+    fn la_espera_llena_no_pierde_ediciones_ni_borrados() {
+        for cambio in ["edita", "borra"] {
+            let (ana, carla, mut dani, log) = con_espera();
+            let me = dani.id;
+            let malos = llenar(&ana, &mut dani, log, 4, 9);
+            // Carla cabe justo: su mensaje espera a su canal.
+            let m = own(&carla, log, None, 1, Payload::Message { channel: [9; 16], text: "hola".into() });
+            assert!(matches!(dani.store.ingest(&m, &me, 99).unwrap(), Ingest::Applied(_)));
+            // Otro llena lo que queda.
+            llenar(&ana, &mut dani, log, 13, 1);
+            assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending"), MAX_WAITING);
+            let x = own(&carla, log, None, 2, match cambio {
+                "borra" => Payload::Delete { target: m.id },
+                _ => Payload::Edit { target: m.id, text: "corregido".into() },
+            });
+            assert!(matches!(dani.store.ingest(&x, &me, 99).unwrap(), Ingest::Applied(_)), "{cambio}");
+            // La espera sigue llena: el cambio espera sin ocupar hueco.
+            assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending_channels"), MAX_WAITING, "{cambio}");
+            assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending"), MAX_WAITING + 1, "{cambio}");
+            // Llega el canal: sale el mensaje, con el cambio.
+            let c = own(&ana, log, None, 14, Payload::ChannelCreate { channel: [9; 16], name: "nueve".into() });
+            dani.store.ingest(&c, &me, 99).unwrap();
+            dani.store.apply_pending(&log, 99).unwrap();
+            let ve: Vec<String> = dani.store.messages(&log, &[9; 16], &me, None, 50).unwrap()
+                .into_iter().map(|m| m.text).collect();
+            let quiere: Vec<String> = if cambio == "borra" { vec![] } else { vec!["corregido".into()] };
+            assert_eq!(ve, quiere, "{cambio}");
+            let _ = malos;
+        }
+    }
+
+    /// Un mensaje que espera para siempre a un canal que no llega no hace
+    /// que los borrados sin destino de otro llenen la espera y le frenen.
+    #[test]
+    fn un_canal_que_no_llega_no_frena_a_otro_autor() {
+        let (ana, carla, mut dani, log) = con_espera();
+        let me = dani.id;
+        let beto = peer();
+        dani.store.ingest(&own(&ana, log, None, 4, Payload::MemberAdd { member: beto.id }), &me, 99).unwrap();
+        // El canal 9 no llegará nunca.
+        let m = own(&carla, log, None, 1, Payload::Message { channel: [9; 16], text: "huérfano".into() });
+        assert!(matches!(dani.store.ingest(&m, &me, 99).unwrap(), Ingest::Applied(_)));
+        // Beto borra 60 cosas que ya no existen, y luego escribe.
+        for s in 1..=60u64 {
+            let p = Payload::Delete { target: [s as u8; 32] };
+            dani.store.ingest(&sin_firmar(beto.id, log, s, p), &me, 99).unwrap();
+        }
+        let p = Payload::Message { channel: [1; 16], text: "sigo aquí".into() };
+        dani.store.ingest(&sin_firmar(beto.id, log, 61, p), &me, 99).unwrap();
+        assert_eq!(dani.store.author_seq(&log, &AuthorId(beto.id)).unwrap(), 61);
+        let ve: Vec<String> = dani.store.messages(&log, &[1; 16], &me, None, 50).unwrap()
+            .into_iter().map(|m| m.text).collect();
+        assert_eq!(ve, ["sigo aquí"]);
+    }
+
+    /// Lo que esta versión no sabía leer y, al actualizar, resulta ser un
+    /// mensaje a un canal que aún no ha llegado espera a su canal, también
+    /// con la espera llena: ya estaba guardado y no se puede volver a pedir.
+    #[test]
+    fn lo_que_no_se_entendia_espera_a_su_canal() {
+        for llena in [false, true] {
+            let (ana, carla, mut dani, log) = con_espera();
+            let me = dani.id;
+            let seq = if llena {
+                llenar(&ana, &mut dani, log, 4, 10);
+                14
+            } else {
+                4
+            };
+            let di = Payload::Message { channel: [9; 16], text: "de Carla".into() };
+            let mut m = own(&carla, log, None, 1, di);
+            m.body.payload = Payload::Unknown;
+            let Ingest::Applied(a) = dani.store.ingest(&m, &me, 99).unwrap() else {
+                panic!("debía guardarse");
+            };
+            assert!(a.unknown);
+            dani.store.retry_unknown(&me, 99).unwrap();
+            assert!(!dani.store.has_unknown().unwrap());
+            let c = own(&ana, log, None, seq, Payload::ChannelCreate { channel: [9; 16], name: "nueve".into() });
+            dani.store.ingest(&c, &me, 99).unwrap();
+            dani.store.apply_pending(&log, 99).unwrap();
+            let ve: Vec<String> = dani.store.messages(&log, &[9; 16], &me, None, 50).unwrap()
+                .into_iter().map(|m| m.text).collect();
+            assert_eq!(ve, ["de Carla"], "llena: {llena}");
+        }
+    }
+
+    /// Una versión anterior deja filas en `pending_channels` de eventos que
+    /// ya no esperan. Al abrir se quitan, para que no ocupen la espera.
+    #[test]
+    fn al_abrir_se_limpia_la_espera_huerfana() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("t.db");
+        {
+            let s = Store::open(&path, None).unwrap();
+            s.db.execute(
+                "INSERT INTO pending_channels(n, log, channel) VALUES(7, ?1, ?2)",
+                params![[3u8; 32], [9u8; 16]],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path, None).unwrap();
+        let n: i64 = s.db.query_row("SELECT COUNT(*) FROM pending_channels", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+
+    /// Lo que se escribe en un canal que aquí no vale (lo creó alguien ya
+    /// cesado) no frena lo demás de ese autor, ni en otra conexión.
+    #[test]
+    fn un_canal_que_no_vale_no_frena_al_que_escribe() {
+        let (ana, beto, carla) = (peer(), peer(), peer());
+        let nonce = [8u8; 16];
+        let log = server_log_id(&ana.id, &nonce);
+        let canal = |n: u8| Payload::ChannelCreate { channel: [n; 16], name: format!("c{n}") };
+        let di = |n: u8, t: &str| Payload::Message { channel: [n; 16], text: t.into() };
+        let de_ana = [
+            Payload::ServerCreate { name: "S".into(), nonce },
+            Payload::MemberAdd { member: beto.id },
+            Payload::MemberAdd { member: carla.id },
+            canal(1),
+            Payload::MemberRole { member: beto.id, admin: true, seq: 0 },
+            Payload::MemberRole { member: beto.id, admin: false, seq: 0 },
+        ];
+        let de_carla: Vec<Event> = std::iter::once(di(9, "en el de Beto"))
+            .chain((0..10).map(|i| di(1, &format!("en el de siempre {i}"))))
+            .enumerate()
+            .map(|(i, p)| own(&carla, log, None, i as u64 + 1, p))
+            .collect();
+        let mut dani = peer();
+        let me = dani.id;
+        dani.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+        for (i, p) in de_ana.into_iter().enumerate() {
+            dani.store.ingest(&own(&ana, log, None, i as u64 + 1, p), &me, 99).unwrap();
+        }
+        // Tres conexiones: en cada una se le vuelve a dar todo.
+        for _ in 0..3 {
+            dani.store.ingest(&own(&beto, log, None, 1, canal(9)), &me, 99).unwrap();
+            for ev in &de_carla {
+                dani.store.ingest(ev, &me, 99).unwrap();
+            }
+            dani.store.apply_pending(&log, 99).unwrap();
+        }
+        assert_eq!(dani.store.author_seq(&log, &AuthorId(carla.id)).unwrap(), 11);
+        assert_eq!(dani.store.messages(&log, &[1; 16], &me, None, 50).unwrap().len(), 10);
+        assert!(dani.store.messages(&log, &[9; 16], &me, None, 50).unwrap().is_empty());
+        assert!(!dani.store.has_channel(&log, &[9; 16]).unwrap());
+    }
+
+    /// Un mensaje que llega antes que su canal espera y sale al llegar el
+    /// canal, cifrado o no, y llegue antes o después su clave.
+    #[test]
+    fn un_mensaje_espera_a_su_canal() {
+        for cifrado in [false, true] {
+            let (ana, carla) = (peer(), peer());
+            let nonce = [8u8; 16];
+            let log = server_log_id(&ana.id, &nonce);
+            let mut dani = peer();
+            let me = dani.id;
+            dani.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
+            let alta = [
+                Payload::ServerCreate { name: "S".into(), nonce },
+                Payload::MemberAdd { member: carla.id },
+                Payload::ChannelCreate { channel: [1; 16], name: "uno".into() },
+            ];
+            for (i, p) in alta.into_iter().enumerate() {
+                dani.store.ingest(&own(&ana, log, None, i as u64 + 1, p), &me, 99).unwrap();
+            }
+            let key: Key = crypto::random();
+            let carla_dice = |seq: u64, channel: u8, text: &str| {
+                let p = Payload::Message { channel: [channel; 16], text: text.into() };
+                let p = if cifrado { seal_payload(&key, &log, &AuthorId(carla.id), seq, &p) } else { p };
+                own(&carla, log, None, seq, p)
+            };
+            let (uno, dos) = (carla_dice(1, 9, "antes que su canal"), carla_dice(2, 1, "otro"));
+            for ev in [&uno, &dos] {
+                assert!(matches!(dani.store.ingest(ev, &me, 99).unwrap(), Ingest::Applied(_)));
+            }
+            if cifrado {
+                dani.store.add_epoch(&log, &key, 99).unwrap();
+                assert_eq!(dani.store.apply_pending(&log, 99).unwrap().len(), 1, "sale el del canal de siempre");
+            }
+            let nuevo = own(&ana, log, None, 4, Payload::ChannelCreate { channel: [9; 16], name: "nueve".into() });
+            dani.store.ingest(&nuevo, &me, 99).unwrap();
+            let salen = dani.store.apply_pending(&log, 99).unwrap();
+            assert_eq!(salen.len(), 1, "el que esperaba al canal");
+            // Al volver a dárselo no cambia nada.
+            for ev in [&uno, &dos] {
+                assert!(matches!(dani.store.ingest(ev, &me, 99).unwrap(), Ingest::Duplicate));
+            }
+            for n in [1u8, 9] {
+                let ve = dani.store.messages(&log, &[n; 16], &me, None, 50).unwrap();
+                assert_eq!(ve.len(), 1, "cifrado={cifrado} canal {n}");
+            }
+        }
+    }
+
     #[test]
     fn rev3_un_evento_admite_datos_detras() {
         let (beto, portatil) = (peer(), peer());

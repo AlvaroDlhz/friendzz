@@ -3417,3 +3417,121 @@ async fn las_palabras_de_la_cuenta() {
     };
     assert!(!seen(&words) && !seen(&other));
 }
+
+/// La dueña cesa a un administrador sin saber que acababa de crear un canal.
+/// Lo que otro escribió ahí no le impide leer lo demás de esa persona.
+#[tokio::test(flavor = "multi_thread")]
+async fn un_canal_de_un_cesado_no_frena_a_nadie() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let c = start(&dirs[2], "Caro").await;
+    let server = a.create_server("Amigos").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+    c.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+    let beto = b.me().unwrap().id;
+    a.set_admin(&server, &beto, true).unwrap();
+    eventually("los tres se ven", || async {
+        [&a, &b, &c].iter().all(|n| n.members(&server).unwrap().iter().filter(|m| m.online).count() == 3)
+            && c.members(&server).unwrap().iter().any(|m| m.id == beto && m.is_admin)
+    })
+    .await;
+
+    // Sin Ana, Beto crea un canal y Caro escribe en él y en el de siempre.
+    a.shutdown().await;
+    drop(a);
+    let nuevo = b.create_channel(&server, "de Beto", ChannelKind::Text).unwrap();
+    eventually("Caro ve el canal", || async {
+        c.channels(&server).unwrap().iter().any(|ch| ch.id == nuevo)
+    })
+    .await;
+    c.send_message(&server, Some(&nuevo), "en el de Beto", None).unwrap();
+    c.send_message(&server, Some(&general), "en el de siempre", None).unwrap();
+    eventually("Beto lo lee", || async { texts(&b, &server, Some(&general)) == ["en el de siempre"] }).await;
+    b.shutdown().await;
+    c.shutdown().await;
+    drop((b, c));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Ana, sola, cesa a Beto: no sabe nada del canal.
+    let a = start(&dirs[0], "Ana").await;
+    a.set_admin(&server, &beto, false).unwrap();
+    let c = start(&dirs[2], "Caro").await;
+    let caro = c.me().unwrap().id;
+    // Los dos han cambiado de dirección al volver: Ana le pasa la suya.
+    a.add_contact(&c.friend_code().await).unwrap();
+    // Volver a encontrarse tras cambiar los dos de dirección tarda más que
+    // lo que espera `eventually`.
+    for _ in 0..60 {
+        if a.contacts().unwrap().iter().any(|m| m.id == caro && m.online) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    eventually("Ana lee a Caro", || async { texts(&a, &server, Some(&general)) == ["en el de siempre"] }).await;
+    c.send_message(&server, Some(&general), "y después", None).unwrap();
+    eventually("y lo siguiente", || async {
+        texts(&a, &server, Some(&general)) == ["en el de siempre", "y después"]
+    })
+    .await;
+    assert!(!a.channels(&server).unwrap().iter().any(|ch| ch.id == nuevo));
+    a.shutdown().await;
+    c.shutdown().await;
+}
+
+/// Un administrador expulsado, vetado o que sale por su cuenta pierde el
+/// cargo: si vuelve a entrar, es un miembro más hasta que se lo vuelvan a dar.
+#[tokio::test(flavor = "multi_thread")]
+async fn un_administrador_expulsado_vuelve_sin_cargo() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let c = start(&dirs[2], "Caro").await;
+    let server = a.create_server("Amigos").unwrap();
+    b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+    c.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+    let beto = b.me().unwrap().id;
+    let es_admin = |n: &Node| n.members(&server).unwrap().iter().any(|m| m.id == beto && m.is_admin);
+    let dentro = |n: &Node| n.members(&server).unwrap().iter().any(|m| m.id == beto);
+    // Expulsado, vetado, y vetado después de salir por su cuenta.
+    for modo in ["expulsar", "vetar", "salir y vetar"] {
+        let vetar = modo.ends_with("vetar");
+        a.set_admin(&server, &beto, true).unwrap();
+        eventually("Beto manda", || async { [&a, &b, &c].iter().all(|n| es_admin(n)) }).await;
+        if modo == "salir y vetar" {
+            b.leave_server(&server).unwrap();
+            eventually("Ana lo ve salir", || async { !dentro(&a) && !dentro(&c) }).await;
+            a.ban_member(&server, &beto).unwrap();
+        } else if vetar {
+            a.ban_member(&server, &beto).unwrap();
+        } else {
+            a.expel_member(&server, &beto).unwrap();
+        }
+        eventually("Beto sale", || async { b.servers().unwrap().is_empty() && !dentro(&c) }).await;
+        if vetar {
+            a.unban_member(&server, &beto).unwrap();
+        }
+        // Caro, que no manda, lo vuelve a invitar.
+        let code = c.create_invite(&server, None, None).await.unwrap();
+        // Ana aloja el servidor: le llega la invitación de Caro en un momento.
+        let mut dentro_ya = false;
+        for _ in 0..20 {
+            if b.join_server(&code).await.is_ok() {
+                dentro_ya = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert!(dentro_ya, "{modo}: Beto no pudo volver");
+        eventually("Beto vuelve", || async { [&a, &b, &c].iter().all(|n| dentro(n)) }).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for n in [&a, &b, &c] {
+            assert!(!es_admin(n), "{modo}: vuelve sin cargo");
+        }
+        assert!(b.create_channel(&server, "mío", ChannelKind::Text).is_err());
+    }
+    for n in [a, b, c] {
+        n.shutdown().await;
+    }
+}

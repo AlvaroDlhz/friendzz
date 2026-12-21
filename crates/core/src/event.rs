@@ -110,8 +110,6 @@ pub const MAX_CALENDAR_TITLE_CHARS: usize = 120;
 pub const MAX_CALENDAR_NOTE_CHARS: usize = 2000;
 /// A cuántas personas se puede reservar un evento del calendario.
 pub const MAX_CALENDAR_AUDIENCE: usize = 256;
-/// Autores que puede citar cada lista de un `MemberRoles`.
-pub const MAX_ROLE_AUTHORS: usize = 256;
 /// Colores entre los que se elige el de un evento.
 pub const CALENDAR_COLORS: u8 = 8;
 /// Artefacto «wiki»: artículos que escriben los miembros y validan entre todos.
@@ -446,19 +444,10 @@ pub enum Payload {
         lead: String,
         trail: String,
     },
-    /// Como `MemberRole`, para quien tiene más de un equipo, o un dueño que
-    /// los tiene. Detrás va siempre un `MemberRole` igual, para las versiones
-    /// anteriores; quien entiende este no lo mira.
-    MemberRoles {
-        member: Id32,
-        admin: bool,
-        /// Hasta qué evento conoce quien firma de cada autor de `member`.
-        /// Vale para los posteriores, y para todos los de un autor que falte.
-        seen: Vec<(AuthorId, u64)>,
-        /// El último evento que conoce de cada autor que haya sido dueño: de
-        /// dos decisiones, es posterior la que cuenta con la otra.
-        base: Vec<(AuthorId, u64)>,
-    },
+    /// Reservado: aquí estuvo `MemberRoles`, que no llegó a publicarse. Ocupa
+    /// su número para que no lo tome otro tipo: un perfil de pruebas que lo
+    /// usó lo leería como ese otro. No se crea nunca y no tiene efecto.
+    Reserved,
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.

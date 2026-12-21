@@ -270,6 +270,10 @@ struct Inner {
     /// actual.
     asked_keys: Mutex<HashSet<(DeviceId, EpochId)>>,
     asked_profiles: Mutex<HashSet<(DeviceId, Id32)>>,
+    /// Servidores en los que, en la tanda que estoy atendiendo, se ha hecho
+    /// sitio en la espera: al acabarla, si se rechazó algo por no caber, se
+    /// vuelve a pedir a quien me la dio.
+    room: Mutex<HashSet<Id32>>,
     /// Quién ha dado de baja un equipo hace poco, y cuándo lo supe.
     recent_gone: Mutex<HashMap<Id32, u64>>,
     /// Quién me pidió una clave de época que yo aún no tenía.
@@ -424,6 +428,7 @@ impl Node {
             waiting: Mutex::new(HashMap::new()),
             asked_keys: Mutex::new(HashSet::new()),
             asked_profiles: Mutex::new(HashSet::new()),
+            room: Mutex::new(HashSet::new()),
             recent_gone: Mutex::new(HashMap::new()),
             key_waiting: Mutex::new(HashMap::new()),
             audio: config.audio.unwrap_or_else(default_audio),
@@ -1230,11 +1235,9 @@ impl Node {
         if member == self.inner.me {
             return Err(Error::Invalid("no puedes vetarte"));
         }
-        let (inside, admin) = {
-            let store = self.inner.store();
-            (store.is_member(&log, &member)?, store.is_admin(&log, &member)?)
-        };
-        if inside && admin {
+        // Pierde el cargo también si ya había salido: si no, al volver lo
+        // tendría.
+        if self.inner.store().is_admin(&log, &member)? {
             self.set_role(log, member, false)?;
         }
         self.inner.publish(log, Payload::MemberBan { member, on: true })
@@ -4641,14 +4644,44 @@ impl Inner {
             });
         }
         // Con un máximo o un permiso nuevos puede valer algún archivo que
-        // estaba esperando.
-        if let Payload::ServerFileLimit { .. } | Payload::ServerFilePolicy { .. } = &b.payload
+        // estaba esperando, y con un canal nuevo, lo que se escribió en él.
+        if let Payload::ServerFileLimit { .. }
+        | Payload::ServerFilePolicy { .. }
+        | Payload::ChannelCreate { .. }
+        | Payload::VoiceChannelCreate { .. } = &b.payload
             && applied.effective
         {
             let waiting = self.store().apply_pending(&b.log, now_ms())?;
             let store = self.store();
             for (id, body) in &waiting {
                 self.notify(&store, &b.log, id, &body.payload)?;
+            }
+        }
+        // Al llegar un canal, o al expulsar o vetar a alguien (aunque ya se
+        // hubiera ido), se hace sitio en la espera: lo que se rechazó por no
+        // caber se vuelve a pedir ya, y no al reconectar. Lo que llega de
+        // otro se pide al acabar la tanda, una vez y solo a quien la trajo;
+        // lo mío, a un solo equipo conectado.
+        let room = match &b.payload {
+            Payload::ChannelCreate { .. } | Payload::VoiceChannelCreate { .. } => applied.effective,
+            Payload::MemberRemove { .. } | Payload::MemberBan { on: true, .. } => true,
+            _ => false,
+        };
+        if room {
+            if source.is_some() {
+                self.room.lock().unwrap().insert(b.log);
+            } else if self.store().take_refused(&b.log) {
+                let one = recipients.iter().flat_map(|p| self.online_devices(p)).next();
+                if let Some(peer) = one {
+                    let clock = self.store().clock(&b.log)?;
+                    self.send_device(
+                        &peer,
+                        Msg::Summary {
+                            full: false,
+                            logs: vec![clock],
+                        },
+                    );
+                }
             }
         }
         if let Payload::ServerDelete = &b.payload
@@ -5804,6 +5837,17 @@ impl Inner {
             .into_iter()
             .try_for_each(|raw| self.ingest_remote(peer, raw, live, &mut met, out));
         self.ask_met(&met, peer, out);
+        // Donde se hizo sitio y antes no cupo algo, se le vuelve a pedir.
+        let room: Vec<Id32> = self.room.lock().unwrap().drain().collect();
+        for log in room {
+            if self.store().take_refused(&log) {
+                let clock = self.store().clock(&log)?;
+                let _ = out.send(Msg::Summary {
+                    full: false,
+                    logs: vec![clock],
+                });
+            }
+        }
         done
     }
 
