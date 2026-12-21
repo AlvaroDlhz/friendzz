@@ -91,6 +91,9 @@
   --t-md: 16px;
   --t-lg: 20px;
   --t-xl: 24px;
+  /* Solo para titulares de portada */
+  --t-2xl: 32px;
+  --t-3xl: 44px;
   --w-medium: 500;
   --w-strong: 600;
 

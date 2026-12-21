@@ -1418,6 +1418,23 @@ const messages: Messages = {
   'Dejaste un artículo a medias.': 'Você deixou um artigo pela metade.',
   'Dejaste cambios a medias.': 'Você deixou mudanças pela metade.',
   'Lo que tengas a medio escribir allí sí se borra.': 'O que você deixou escrito pela metade lá é apagado.',
+  'Más información': 'Mais informações',
+  'Cómo funciona': 'Como funciona',
+  'Código en GitHub': 'Código no GitHub',
+  'Habla con tu gente sin que nadie más escuche.': 'Fale com a sua gente sem mais ninguém a ouvir.',
+  'friendzz es una alternativa a Discord: servidores, canales, mensajes y llamadas, sin una empresa en medio.': 'O friendzz é uma alternativa ao Discord: servidores, canais, mensagens e chamadas, sem uma empresa no meio.',
+  'Cifrada': 'Cifrada',
+  'Las conexiones y lo que se guarda van cifrados. Solo los miembros leen lo que se escribe.': 'As ligações e tudo o que se guarda vão cifrados. Só os membros leem o que se escreve.',
+  'Sin servidor central': 'Sem servidor central',
+  'Los mensajes viajan entre los equipos de quienes hablan. Ninguna empresa los guarda.': 'As mensagens viajam entre os dispositivos de quem fala. Nenhuma empresa as guarda.',
+  'De código abierto': 'De código aberto',
+  'Cualquiera puede leer cómo funciona y comprobarlo.': 'Qualquer pessoa pode ler como funciona e verificá-lo.',
+  'Todo en tu navegador': 'Tudo no seu navegador',
+  'Tu identidad y tus conversaciones se quedan en este navegador, no en la nube.': 'A sua identidade e as suas conversas ficam neste navegador, não na nuvem.',
+  'Un canal de friendzz con mensajes, a la izquierda la lista de canales': 'Um canal do friendzz com mensagens e, à esquerda, a lista de canais',
+  'friendzz en marcha: llegan mensajes, se vota en una encuesta y se comparte una foto':
+    'O friendzz em ação: chegam mensagens, vota-se numa sondagem e partilha-se uma foto',
+  '(se abre en una pestaña nueva)': '(abre num novo separador)',
 };
 
 export default messages;

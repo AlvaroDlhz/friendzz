@@ -7,13 +7,15 @@
   import Chat from './components/Chat.svelte';
   import Dialogs from './components/Dialogs.svelte';
   import Home from './components/Home.svelte';
+  import Landing from './components/Landing.svelte';
   import Onboarding from './components/Onboarding.svelte';
   import Rail from './components/Rail.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import Titlebar from './components/Titlebar.svelte';
   import UpdateBanner from './components/UpdateBanner.svelte';
   import { updates } from './lib/update.svelte';
-  import { inTauri } from './lib/api';
+  import { inTauri, inWeb } from './lib/api';
+  import { forced, hasProfile, preloadEngine, rememberProfile } from './lib/landing';
   import { callVideo } from './lib/video.svelte';
   import { spell } from './lib/spell.svelte';
 
@@ -61,11 +63,34 @@
     e.preventDefault();
   }
 
-  onMount(() => {
+  /**
+   * Qué se ve al abrir: mientras se mira si hay perfil, nada (son
+   * milisegundos); la portada, a quien no lo tiene; si no, la app.
+   */
+  let stage = $state<'checking' | 'landing' | 'app'>('checking');
+
+  /** Arranca el motor y la app. */
+  function start() {
+    stage = 'app';
     void app.init();
     callVideo.start();
     void updates.init();
     void spell.init();
+  }
+
+  // Con un perfil con nombre, la próxima vez no hay portada.
+  $effect(() => {
+    if (app.me?.name) rememberProfile();
+  });
+
+  onMount(() => {
+    // La portada es de la web; el escritorio y el modo `?api` van directos.
+    if (!inWeb) return start();
+    void (forced ? Promise.resolve(false) : hasProfile()).then((found) => {
+      if (found) return start();
+      stage = 'landing';
+      preloadEngine();
+    });
   });
 </script>
 
@@ -75,7 +100,11 @@
   {#if inTauri}<Titlebar />{/if}
   {#if app.ready}<UpdateBanner />{/if}
   <div class="content">
-    {#if app.fatal}
+    {#if stage === 'checking'}
+      <main class="center"></main>
+    {:else if stage === 'landing'}
+      <Landing onenter={start} />
+    {:else if app.fatal}
       <main class="center">
         <h1>{t('No se pudo iniciar friendzz')}</h1>
         <p class="hint">{app.fatal}</p>

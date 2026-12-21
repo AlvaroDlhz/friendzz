@@ -1,0 +1,286 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { i18n, t } from '../lib/i18n.svelte';
+  import Icon from './Icon.svelte';
+
+  let { onenter }: { onenter: () => void } = $props();
+
+  const PROJECT = 'https://github.com/AlvaroDlhz/friendzz';
+  const GUIDE = `${PROJECT}/blob/main/docs/how-it-works.md`;
+
+  // Solo hay vídeo en español e inglés; los demás idiomas ven el inglés.
+  // La imagen fija es su primer fotograma: se ve al instante y el bucle
+  // termina en ella.
+  const demo = $derived(`${import.meta.env.BASE_URL}portada/demo-${i18n.locale === 'es' ? 'es' : 'en'}`);
+
+  // Con «reducir movimiento» en el sistema, solo la imagen fija.
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  let still = $state(motion.matches);
+  $effect(() => {
+    const change = () => (still = motion.matches);
+    motion.addEventListener('change', change);
+    return () => motion.removeEventListener('change', change);
+  });
+
+  // El vídeo entra cuando la página ya ha cargado, para no frenar nada.
+  let loaded = $state(false);
+  onMount(() => {
+    const go = () => (loaded = true);
+    if (document.readyState === 'complete') go();
+    else addEventListener('load', go, { once: true });
+    return () => removeEventListener('load', go);
+  });
+
+  const points = $derived([
+    {
+      icon: 'lock',
+      title: t('Cifrada'),
+      text: t('Las conexiones y lo que se guarda van cifrados. Solo los miembros leen lo que se escribe.'),
+    },
+    {
+      icon: 'users',
+      title: t('Sin servidor central'),
+      text: t('Los mensajes viajan entre los equipos de quienes hablan. Ninguna empresa los guarda.'),
+    },
+    {
+      icon: 'code',
+      title: t('De código abierto'),
+      text: t('Cualquiera puede leer cómo funciona y comprobarlo.'),
+    },
+    {
+      icon: 'home',
+      title: t('Todo en tu navegador'),
+      text: t('Tu identidad y tus conversaciones se quedan en este navegador, no en la nube.'),
+    },
+  ]);
+
+  let enter: HTMLButtonElement | undefined = $state();
+  // El foco empieza en «Abrir friendzz», arriba: con Intro ya se pasa.
+  $effect(() => enter?.focus());
+</script>
+
+<main>
+  <header>
+    <span class="brand"><img src="{import.meta.env.BASE_URL}icon.png" alt="" width="64" height="64" />friendzz</span>
+    <nav aria-label={t('Más información')}>
+      {#each [[GUIDE, t('Cómo funciona')], [PROJECT, t('Código en GitHub')]] as [href, label] (href)}
+        <a {href} target="_blank" rel="noopener noreferrer">
+          {label}<Icon name="external" size={14} /><span class="hidden">{t('(se abre en una pestaña nueva)')}</span>
+        </a>
+      {/each}
+      <!-- El único botón para entrar: arriba, siempre a la vista. -->
+      <button class="btn primary small" bind:this={enter} onclick={onenter}>{t('Abrir friendzz')}</button>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <div class="copy">
+      <h1>{t('Habla con tu gente sin que nadie más escuche.')}</h1>
+      <p class="lead">
+        {t('friendzz es una alternativa a Discord: servidores, canales, mensajes y llamadas, sin una empresa en medio.')}
+      </p>
+      <ul class="points">
+        {#each points as p (p.icon)}
+          <li>
+            <span class="icon"><Icon name={p.icon} size={18} /></span>
+            <div>
+              <h2>{p.title}</h2>
+              <p>{p.text}</p>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    </div>
+
+    <figure class="shot">
+      {#if loaded && !still}
+        {#key demo}
+          <video
+            autoplay
+            muted
+            loop
+            playsinline
+            disablepictureinpicture
+            poster="{demo}.webp"
+            width="1440"
+            height="940"
+            aria-label={t('friendzz en marcha: llegan mensajes, se vota en una encuesta y se comparte una foto')}
+          >
+            <source src="{demo}.webm" type={'video/webm; codecs="av01.0.08M.08"'} />
+            <source src="{demo}.mp4" type="video/mp4" />
+          </video>
+        {/key}
+      {:else}
+        <img
+          src="{demo}.webp"
+          width="1440"
+          height="940"
+          alt={t('Un canal de friendzz con mensajes, a la izquierda la lista de canales')}
+        />
+      {/if}
+    </figure>
+  </section>
+</main>
+
+<style>
+  main {
+    height: 100%;
+    overflow-y: auto;
+    background: var(--canvas);
+    display: flex;
+    flex-direction: column;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-4);
+    height: var(--top-h);
+    flex: none;
+    /* Alineado con el contenido, que no pasa de 1440 px. */
+    padding: 0 max(var(--s-6), calc((100% - 1440px) / 2 + var(--s-6)));
+    border-bottom: 1px solid var(--line);
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    color: var(--accent);
+    font-weight: var(--w-strong);
+    font-size: var(--t-md);
+    letter-spacing: 0.02em;
+  }
+  /* El icono de la app (64 px): a 24 px se ve nítido también al doble de densidad. */
+  .brand img {
+    width: var(--s-5);
+    height: var(--s-5);
+    border-radius: var(--r-xs);
+  }
+  nav {
+    display: flex;
+    align-items: center;
+    gap: var(--s-1);
+  }
+  nav .btn {
+    margin-left: var(--s-3);
+  }
+  nav a {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-1);
+    padding: var(--s-1) var(--s-3);
+    border-radius: var(--r-sm);
+    color: var(--n-6);
+    text-decoration: none;
+    transition:
+      color var(--fast),
+      background var(--fast);
+  }
+  /* Solo para lectores de pantalla. */
+  .hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  nav a:hover {
+    color: var(--n-8);
+    background: var(--n-2);
+  }
+
+  .hero {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(360px, 5fr) 7fr;
+    align-items: center;
+    gap: var(--s-7);
+    width: min(1440px, 100%);
+    margin: 0 auto;
+    padding: var(--s-7) var(--s-6);
+  }
+
+  .copy {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-5);
+    max-width: 520px;
+    animation: rise-in var(--enter-slow);
+  }
+  h1 {
+    font-size: var(--t-3xl);
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+  }
+  .lead {
+    color: var(--n-6);
+    font-size: var(--t-md);
+  }
+
+  .points {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-4);
+  }
+  .points li {
+    display: flex;
+    gap: var(--s-3);
+  }
+  .icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: var(--control);
+    height: var(--control);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--panel);
+    color: var(--n-7);
+  }
+  h2 {
+    font-size: var(--t-sm);
+  }
+  .points p {
+    color: var(--n-6);
+  }
+
+  .shot {
+    margin: 0;
+    min-width: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-lg);
+    overflow: hidden;
+    background: var(--panel);
+    animation: rise-in var(--enter-slow);
+  }
+  .shot img,
+  .shot video {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  /* A media pantalla: una columna, la captura debajo. */
+  @media (max-width: 1100px) {
+    .hero {
+      grid-template-columns: 1fr;
+      align-items: start;
+      justify-items: center;
+      gap: var(--s-6);
+    }
+    .copy {
+      max-width: 640px;
+    }
+    h1 {
+      font-size: var(--t-2xl);
+    }
+    .shot {
+      max-width: 880px;
+    }
+  }
+</style>

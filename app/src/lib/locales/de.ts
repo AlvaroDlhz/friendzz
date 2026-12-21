@@ -1434,6 +1434,23 @@ const messages: Messages = {
   'Dejaste un artículo a medias.': 'Du hast einen Artikel nicht fertig geschrieben.',
   'Dejaste cambios a medias.': 'Du hast Änderungen nicht abgeschlossen.',
   'Lo que tengas a medio escribir allí sí se borra.': 'Was du dort angefangen hast zu schreiben, wird aber gelöscht.',
+  'Más información': 'Mehr Informationen',
+  'Cómo funciona': 'So funktioniert es',
+  'Código en GitHub': 'Code auf GitHub',
+  'Habla con tu gente sin que nadie más escuche.': 'Sprich mit deinen Leuten, ohne dass jemand mithört.',
+  'friendzz es una alternativa a Discord: servidores, canales, mensajes y llamadas, sin una empresa en medio.': 'friendzz ist eine Alternative zu Discord: Server, Kanäle, Nachrichten und Anrufe, ohne ein Unternehmen dazwischen.',
+  'Cifrada': 'Verschlüsselt',
+  'Las conexiones y lo que se guarda van cifrados. Solo los miembros leen lo que se escribe.': 'Verbindungen und alles Gespeicherte sind verschlüsselt. Nur Mitglieder lesen, was geschrieben wird.',
+  'Sin servidor central': 'Kein zentraler Server',
+  'Los mensajes viajan entre los equipos de quienes hablan. Ninguna empresa los guarda.': 'Nachrichten reisen zwischen den Geräten derer, die sich unterhalten. Kein Unternehmen speichert sie.',
+  'De código abierto': 'Open Source',
+  'Cualquiera puede leer cómo funciona y comprobarlo.': 'Jeder kann nachlesen, wie es funktioniert, und es prüfen.',
+  'Todo en tu navegador': 'Alles in deinem Browser',
+  'Tu identidad y tus conversaciones se quedan en este navegador, no en la nube.': 'Deine Identität und deine Unterhaltungen bleiben in diesem Browser, nicht in der Cloud.',
+  'Un canal de friendzz con mensajes, a la izquierda la lista de canales': 'Ein friendzz-Kanal mit Nachrichten, links die Kanalliste',
+  'friendzz en marcha: llegan mensajes, se vota en una encuesta y se comparte una foto':
+    'friendzz in Aktion: Nachrichten kommen an, es wird in einer Umfrage abgestimmt und ein Foto geteilt',
+  '(se abre en una pestaña nueva)': '(öffnet sich in einem neuen Tab)',
 };
 
 export default messages;

@@ -1432,6 +1432,23 @@ const messages: Messages = {
   'Dejaste un artículo a medias.': 'Tu as laissé un article inachevé.',
   'Dejaste cambios a medias.': 'Tu as laissé des modifications inachevées.',
   'Lo que tengas a medio escribir allí sí se borra.': 'Ce que tu y as laissé à moitié écrit est bien supprimé.',
+  'Más información': 'Plus d’informations',
+  'Cómo funciona': 'Comment ça marche',
+  'Código en GitHub': 'Code sur GitHub',
+  'Habla con tu gente sin que nadie más escuche.': 'Parle avec tes proches sans que personne d’autre n’écoute.',
+  'friendzz es una alternativa a Discord: servidores, canales, mensajes y llamadas, sin una empresa en medio.': 'friendzz est une alternative à Discord : serveurs, salons, messages et appels, sans entreprise au milieu.',
+  'Cifrada': 'Chiffrée',
+  'Las conexiones y lo que se guarda van cifrados. Solo los miembros leen lo que se escribe.': 'Les connexions et tout ce qui est enregistré sont chiffrés. Seuls les membres lisent ce qui s’écrit.',
+  'Sin servidor central': 'Pas de serveur central',
+  'Los mensajes viajan entre los equipos de quienes hablan. Ninguna empresa los guarda.': 'Les messages voyagent entre les appareils de ceux qui parlent. Aucune entreprise ne les garde.',
+  'De código abierto': 'Open source',
+  'Cualquiera puede leer cómo funciona y comprobarlo.': 'Chacun peut lire comment ça marche et le vérifier.',
+  'Todo en tu navegador': 'Tout dans ton navigateur',
+  'Tu identidad y tus conversaciones se quedan en este navegador, no en la nube.': 'Ton identité et tes conversations restent dans ce navigateur, pas dans le cloud.',
+  'Un canal de friendzz con mensajes, a la izquierda la lista de canales': 'Un salon friendzz avec des messages, la liste des salons à gauche',
+  'friendzz en marcha: llegan mensajes, se vota en una encuesta y se comparte una foto':
+    'friendzz en action : des messages arrivent, on vote dans un sondage et une photo est partagée',
+  '(se abre en una pestaña nueva)': '(s’ouvre dans un nouvel onglet)',
 };
 
 export default messages;
