@@ -85,6 +85,7 @@ export type SettingsSection =
   | 'notices'
   | 'hidden'
   | 'privacy'
+  | 'account'
   | 'security'
   | 'about';
 

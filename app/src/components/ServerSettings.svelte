@@ -11,6 +11,7 @@
   import { copy } from '../lib/format';
   import { READY } from '../lib/ready';
   import { app, message as errorText, type ServerSection } from '../lib/state.svelte';
+  import { account } from '../lib/account.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -266,7 +267,10 @@
 
   async function loadInvites() {
     try {
-      invites = await call<Invite[]>('invites', { server: server.id });
+      const found = await call<Invite[]>('invites', { server: server.id });
+      // Con la cuenta en varios dispositivos, las anuladas van al final.
+      const all = READY.devices ? account.demoInvites(server.id, found) : found;
+      invites = [...all.filter((i) => !i.voided), ...all.filter((i) => i.voided)];
     } catch (e) {
       invites = [];
       app.notify(errorText(e), 'error');
@@ -294,6 +298,25 @@
       await call('revokeInvite', { server: server.id, id: invite.id });
       await loadInvites();
     }, t('Invitación anulada: ese código ya no sirve'));
+  }
+
+  /** Una nueva con los mismos límites que la anulada. */
+  function recreate(invite: Invite) {
+    void run(async () => {
+      await call('createInvite', {
+        server: server.id,
+        expiresIn: invite.expires === null ? undefined : Math.round((invite.expires - invite.created) / 1000),
+        maxUses: invite.maxUses ?? undefined,
+      });
+      if (READY.devices) account.dismissVoided(server.id, invite.id);
+      await loadInvites();
+    }, t('Invitación nueva creada'));
+  }
+
+  function dismissVoided(invite: Invite) {
+    // Con el motor: quitarla de la lista. De prueba, solo en pantalla.
+    account.dismissVoided(server.id, invite.id);
+    void loadInvites();
   }
 
   async function copyCode(invite: Invite) {
@@ -864,6 +887,29 @@
           {:else}
             <ul class="rows">
               {#each invites as invite (invite.id)}
+                {#if invite.voided}
+                  <li class="voided">
+                    <span class="invite">
+                      <span class="terms">
+                        <span class="tag">{t('Anulada')}</span>
+                        {usage(invite)}
+                      </span>
+                      <span class="meta">{t('Se quitó un dispositivo que la conocía. Quien ya entró con ella se queda.')}</span>
+                    </span>
+                    <button class="btn quiet small" onclick={() => recreate(invite)} disabled={busy}>
+                      <Icon name="plus" size={14} />
+                      {t('Crear otra')}
+                    </button>
+                    <button
+                      class="icon-btn"
+                      onclick={() => dismissVoided(invite)}
+                      title={t('Quitar de la lista')}
+                      aria-label={t('Quitar de la lista')}
+                    >
+                      <Icon name="x" size={16} />
+                    </button>
+                  </li>
+                {:else}
                 <li>
                   <span class="invite">
                     <span class="terms">{expiry(invite)} · {usage(invite)}</span>
@@ -885,6 +931,7 @@
                     <Icon name="trash" size={16} />
                   </button>
                 </li>
+                {/if}
               {/each}
             </ul>
           {/if}
@@ -1499,6 +1546,20 @@
   .terms {
     font-size: var(--t-sm);
     font-weight: var(--w-medium);
+  }
+  .voided .terms {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    color: var(--n-6);
+  }
+  .voided .tag {
+    padding: 1px var(--s-2);
+    border-radius: var(--r-full);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: var(--t-2xs);
+    font-weight: var(--w-strong);
   }
   .meta {
     color: var(--n-6);

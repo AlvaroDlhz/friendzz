@@ -13,6 +13,12 @@
   import Sidebar from './components/Sidebar.svelte';
   import Titlebar from './components/Titlebar.svelte';
   import UpdateBanner from './components/UpdateBanner.svelte';
+  import AccountBanner from './components/AccountBanner.svelte';
+  import AccountDialogs from './components/AccountDialogs.svelte';
+  import DeviceRemoved from './components/DeviceRemoved.svelte';
+  import JoinAccount from './components/JoinAccount.svelte';
+  import { account } from './lib/account.svelte';
+  import { READY } from './lib/ready';
   import { updates } from './lib/update.svelte';
   import { inTauri, inWeb } from './lib/api';
   import { forced, hasProfile, preloadEngine, rememberProfile } from './lib/landing';
@@ -99,6 +105,7 @@
 <div class="frame">
   {#if inTauri}<Titlebar />{/if}
   {#if app.ready}<UpdateBanner />{/if}
+  {#if READY.devices && app.ready && app.me?.name && !account.joining}<AccountBanner />{/if}
   <div class="content">
     {#if stage === 'checking'}
       <main class="center"></main>
@@ -112,6 +119,10 @@
       </main>
     {:else if !app.ready}
       <main class="center"><span class="spinner"></span></main>
+    {:else if READY.devices && account.removedHere}
+      <DeviceRemoved />
+    {:else if READY.devices && account.joining}
+      <JoinAccount />
     {:else if !app.me?.name}
       <Onboarding />
     {:else}
@@ -136,6 +147,7 @@
         <Sidebar />
       </div>
       <Dialogs />
+      {#if READY.devices}<AccountDialogs />{/if}
     {/if}
   </div>
 </div>

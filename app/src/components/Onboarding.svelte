@@ -2,6 +2,8 @@
   import { t } from '../lib/i18n.svelte';
   import { call } from '../lib/api';
   import { app, message as errorText } from '../lib/state.svelte';
+  import { account } from '../lib/account.svelte';
+  import { READY } from '../lib/ready';
 
   let name = $state('');
   let error = $state('');
@@ -46,6 +48,11 @@
       <p class="hint">{t('Podrás cambiarlo cuando quieras.')}</p>
     </div>
     <button class="btn primary" type="submit" disabled={!name.trim() || busy}>{t('Empezar')}</button>
+    {#if READY.devices}
+      <button type="button" class="other" onclick={() => (account.joining = true)}>
+        {t('Ya tengo cuenta en otro dispositivo')}
+      </button>
+    {/if}
   </form>
 </main>
 
@@ -75,6 +82,18 @@
   }
   h1 {
     font-size: var(--t-xl);
+  }
+  .other {
+    align-self: center;
+    padding: var(--s-1) var(--s-2);
+    border-radius: var(--r-sm);
+    color: var(--n-6);
+    font-size: var(--t-sm);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .other:hover {
+    color: var(--n-8);
   }
   .lead {
     color: var(--n-6);

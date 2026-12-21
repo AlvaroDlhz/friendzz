@@ -7,6 +7,8 @@
   import { app, message as errorText } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
   import FirstSteps from './FirstSteps.svelte';
+  import SyncCard from './SyncCard.svelte';
+  import { READY } from '../lib/ready';
   import Icon from './Icon.svelte';
 
   /** Conversaciones recientes que se enseñan como mucho. */
@@ -323,6 +325,8 @@
           </button>
         </div>
       </header>
+
+      {#if READY.devices}<SyncCard />{/if}
 
       {#if stepsLeft && !stepsHidden}
         <FirstSteps compact onhide={hideSteps} />

@@ -192,6 +192,8 @@ export interface Invite {
   expires: number | null;
   maxUses: number | null;
   uses: number;
+  /** Anulada al quitar un dispositivo que la conocía (cuenta en varios dispositivos). */
+  voided?: 'device_removed';
 }
 export interface Channel {
   id: string;

@@ -20,6 +20,7 @@
   import { READY } from '../lib/ready';
   import { updates } from '../lib/update.svelte';
   import Icon from './Icon.svelte';
+  import AccountSection from './AccountSection.svelte';
   import Licenses from './Licenses.svelte';
   import Modal from './Modal.svelte';
   import Profile from './Profile.svelte';
@@ -46,6 +47,7 @@
     { id: 'notices', label: t('Notificaciones') },
     ...(READY.hideServers ? [{ id: 'hidden' as const, label: t('Servidores ocultos') }] : []),
     { id: 'privacy', label: t('Privacidad') },
+    ...(READY.devices ? [{ id: 'account' as const, label: t('Cuenta y dispositivos') }] : []),
     { id: 'security', label: t('Seguridad') },
     { id: 'about', label: t('Acerca de') },
   ]);
@@ -768,6 +770,8 @@
         {:else}
           {@render pending(securityError, loadSecurity)}
         {/if}
+      {:else if section === 'account'}
+        <AccountSection />
       {:else if section === 'security'}
         <div class="field">
           <span class="label">{t('Identidad de este equipo')}</span>

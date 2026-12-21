@@ -8,10 +8,15 @@ export const READY: {
   converter: boolean;
   hideServers: boolean;
   drafts: boolean;
+  devices: boolean;
 } = {
   video: true,
   skills: true,
   converter: true,
   hideServers: true,
   drafts: true,
+  // Cuenta en varios dispositivos: pantallas con datos de prueba, sin motor.
+  // Solo en desarrollo y con `?dispositivos` en la dirección; en la web
+  // publicada `import.meta.env.DEV` es falso y no se enciende nunca.
+  devices: import.meta.env.DEV && new URLSearchParams(location.search).has('dispositivos'),
 };
