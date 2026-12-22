@@ -19,12 +19,12 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use tracing::{debug, warn};
 
 use crate::{
-    account::{CLAIMS_BATCH, Claim, Root, SignedClaim, Signer},
+    account::{Act, CLAIMS_BATCH, Claim, Root, ServerAct, SignedClaim, Signer},
     codes::{Card, FriendCode, MAX_VIA, ServerInvite, Who},
     crypto::{self, Key, PqSigner, Stream},
     error::{Error, Result},
     event::{
-        ARTIFACT_BOARD, ARTIFACT_CALENDAR, ARTIFACT_CONVERTER, ARTIFACT_TASKS, ARTIFACT_WIKI, MAX_WIKI_BODY_CHARS, split_skill, valid_wiki, seal_private, valid_calendar, valid_task, AuthorId, BoardItemId, ChannelId, DeviceId, DeviceProfile, DM_CHANNEL, ProfileBody, EpochId, Event, EventBody, Id32,
+        ARTIFACT_BOARD, ARTIFACT_CALENDAR, ARTIFACT_CONVERTER, ARTIFACT_TASKS, ARTIFACT_WIKI, By, MAX_WIKI_BODY_CHARS, split_skill, valid_wiki, seal_private, valid_calendar, valid_task, AuthorId, BoardItemId, ChannelId, DeviceId, DeviceProfile, DM_CHANNEL, ProfileBody, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS, MAX_BOARD_LIVE_BYTES, MAX_CHANNELS, Payload, SignedEvent, SignedProfile, blob_hash,
         dm_log_id, epoch_id, hex, image_mime, now_ms, parse_status, pq_pin, status_name, unhex,
         valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
@@ -40,11 +40,11 @@ use crate::{
     games::{self, ManualGame, Playing},
     phrase::{Lang, Phrase},
     proto::{
-        ACTIVITY_VERSION, ALPN, BATCH_BYTES, CLAIMS_VERSION, LogClock, Msg, PROTO_VERSION, SCREEN_VERSION, VIDEO_VERSION,
+        ACTIVITY_VERSION, ALPN, BATCH_BYTES, CLAIMS_VERSION, KEYS_VERSION, LogClock, Msg, PROTO_VERSION, SCREEN_VERSION, VIDEO_VERSION,
         handshake, read_msg,
         write_msg,
     },
-    store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, DraftPlace, Ingest, Learned, OwnProfile, Store},
+    store::{AUTO_IMAGES, AUTO_IMAGES_MODES, Applied, BatchDone, Changes, DraftPlace, Ingest, Learned, OwnProfile, Store, is_order},
     video::{self, Camera, Feed, MAX_FRAME_BYTES, Reorder, VideoFrame},
     views::{
         ActivityView, AudioView, BoardItemView, CalendarEventView, TaskView, WikiArticleView, GameView, GamesView, CamerasView, ScreenView, BanView, ChannelKind, ChannelView, ContactView, DraftView, GifView, InboxView, InviteView, LinkItem, Me,
@@ -62,6 +62,9 @@ const JOIN_WAIT: Duration = Duration::from_secs(15);
 /// Tiempo sin que un equipo me dé eventos tras el que se da por acabado lo que
 /// me estaba mandando. Por el repetidor, entre dos tandas pasan unos dos segundos.
 const QUIET: Duration = Duration::from_secs(4);
+/// Lo que se espera antes de mandar un servidor entero a quien no lo menciona.
+/// Si es que me han echado y aún no lo sé, la expulsión llega antes.
+const OWED_WAIT: Duration = Duration::from_secs(3);
 /// Personas de las que se apunta que se dejó pasar algo. Nadie puede llenar la
 /// memoria inventándose autores.
 const MAX_SKIPPED: usize = 4096;
@@ -284,6 +287,9 @@ struct Inner {
     /// se le dice en todo caso por dónde voy.
     late: Mutex<HashMap<(DeviceId, Id32), HashMap<AuthorId, u64>>>,
     late_kick: Notify,
+    /// Servidores de los que un equipo no me dijo nada estando yo dentro, y
+    /// desde cuándo: ver `owed_due`.
+    owed: Mutex<HashMap<(DeviceId, Id32), (Id32, Instant)>>,
     /// De quién dejé pasar algún evento por no tener su clave, o tener otra.
     unread_keys: Mutex<HashSet<Id32>>,
     /// Hasta dónde dijo tener un servidor cada equipo conectado, por si luego
@@ -311,6 +317,9 @@ struct Inner {
     video_in: Mutex<HashMap<(Id32, bool), Reorder>>,
     /// Versión del protocolo que habla cada equipo conectado.
     versions: Mutex<HashMap<DeviceId, u32>>,
+    /// Servidores con los que este equipo aún no se ha puesto al día: lo
+    /// último que me dijo tener cada equipo conectado. Ver `check_caught_up`.
+    catching: Mutex<HashMap<Id32, HashMap<DeviceId, Vec<(AuthorId, u64)>>>>,
     /// De quién le he contado ya las declaraciones a cada equipo, al pedirlas.
     told: Mutex<HashMap<(DeviceId, Id32), u8>>,
     /// Eventos de equipos dados de baja, aún sin comprobar: quién me los da,
@@ -397,6 +406,20 @@ impl Node {
         }
         // Tras actualizar, lo que la versión anterior no entendía se aplica.
         store.retry_unknown(&me, now_ms())?;
+        // Las expulsiones de antes de las listas, en mis servidores, se
+        // vuelven a firmar con lo que conozco: desde ahí retiran lo suyo.
+        if let Err(e) = store.resign_stale(&sk, &pq, now_ms()) {
+            warn!("no se pudieron volver a firmar las expulsiones antiguas: {e}");
+        }
+        // Con las palabras apuntadas, mi `OwnerRoot` en los servidores que creé.
+        let device = DeviceId(*sk.public().as_bytes());
+        for log in store.owner_roots_due(&device)? {
+            if let Some(claim) = store.root_claim(&me)? {
+                store.append(&sk, &pq, log, Payload::OwnerRoot { claim }, now_ms())?;
+            }
+        }
+        // Lo escondido sin palabras hace más de 30 días se borra de verdad.
+        store.purge_hidden(now_ms())?;
         // El chat de notas privadas existe siempre.
         store.ensure_dm(&me, &me, now_ms())?;
         let outdated = store.has_unknown()?;
@@ -449,6 +472,7 @@ impl Node {
             asked_profiles: Mutex::new(HashSet::new()),
             given: Mutex::new(HashMap::new()),
             late: Mutex::new(HashMap::new()),
+            owed: Mutex::new(HashMap::new()),
             late_kick: Notify::new(),
             unread_keys: Mutex::new(HashSet::new()),
             offered: Mutex::new(HashMap::new()),
@@ -464,6 +488,7 @@ impl Node {
             video_tx: broadcast::channel(256).0,
             video_in: Mutex::new(HashMap::new()),
             versions: Mutex::new(HashMap::new()),
+            catching: Mutex::new(HashMap::new()),
             held: Mutex::new(HashMap::new()),
             told: Mutex::new(HashMap::new()),
             games: config.games,
@@ -488,6 +513,7 @@ impl Node {
 
         rt::spawn(accept_loop(inner.clone()));
         rt::spawn(connect_loop(inner.clone()));
+        rt::spawn(redo_loop(inner.clone()));
         rt::spawn(late_loop(inner.clone()));
         if config.games {
             rt::spawn(games_loop(inner.clone()));
@@ -1165,7 +1191,15 @@ impl Node {
         if self.inner.voice_place().is_some_and(|(s, _)| s == log) {
             self.inner.leave_voice()?;
         }
-        self.inner.publish(log, Payload::MemberLeave)?;
+        // Lo que hubiera pedido ya no lo quiero: si no, al conectar con quien
+        // me invitó volvería a entrar solo.
+        self.inner.store().remove_pending_join(&log)?;
+        if self.inner.store().is_member(&log, &self.inner.me)? {
+            self.inner.publish(log, Payload::MemberLeave)?;
+        } else {
+            // Lo veo sin estar dentro (pedí volver): no hay nada que firmar.
+            self.inner.store().hide_if_outside(&log, &self.inner.me)?;
+        }
         self.inner.emit(NodeEvent::Changed);
         Ok(())
     }
@@ -1320,11 +1354,101 @@ impl Node {
     }
 
     /// Elimina un servidor para todos sus miembros. Solo su dueño, y no se
-    /// puede deshacer.
+    /// puede deshacer. Si ya apuntó sus palabras, hacen falta:
+    /// `delete_server_with_words`. Sin ellas solo se esconde 30 días.
     pub fn delete_server(&self, server: &str) -> Result<()> {
         let log = parse_id(server)?;
         self.require_owner(&log)?;
+        if self.inner.store().has_owner_root(&log, &self.inner.me)? {
+            return Err(Error::Invalid("para eliminarlo hacen falta tus 12 palabras"));
+        }
         self.inner.publish(log, Payload::ServerDelete)
+    }
+
+    /// Elimina un servidor con las palabras del dueño, desde el equipo con
+    /// la pluma. Detrás va un `ServerDelete` para las versiones anteriores.
+    pub fn delete_server_with_words(&self, server: &str, words: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        self.require_owner(&log)?;
+        let root = self.words_root(words)?;
+        self.inner.ensure_owner_root(&log)?;
+        let act = self.server_act(&log, Act::Delete)?;
+        let signed = act.sign(&root);
+        self.inner.publish(log, Payload::ServerAct { body: signed.body, sig: signed.sig, pq_sig: signed.pq_sig })?;
+        self.inner.publish(log, Payload::ServerDelete)
+    }
+
+    /// Propone ceder el servidor a un miembro, o retira la propuesta.
+    pub fn offer_server(&self, server: &str, to: Option<&str>) -> Result<()> {
+        let log = parse_id(server)?;
+        self.require_owner(&log)?;
+        let to = to.map(parse_id).transpose()?;
+        if let Some(to) = &to
+            && (*to == self.inner.me || !self.inner.store().is_member(&log, to)?)
+        {
+            return Err(Error::NotFound);
+        }
+        self.inner.publish(log, Payload::OwnerOffer { to })
+    }
+
+    /// Acepta la propuesta de quedarse con un servidor, con mi declaración
+    /// `Root`, o me retiro.
+    pub fn answer_server_offer(&self, server: &str, accept: bool) -> Result<()> {
+        let log = parse_id(server)?;
+        let (offer, to) = self.inner.store().owner_offer(&log)?.ok_or(Error::NotFound)?;
+        if to != self.inner.me {
+            return Err(Error::NotFound);
+        }
+        let claim = if accept {
+            Some(
+                self.inner
+                    .store()
+                    .root_claim(&self.inner.me)?
+                    .ok_or(Error::Invalid("antes de aceptar, apunta tus 12 palabras"))?,
+            )
+        } else {
+            None
+        };
+        self.inner.publish(log, Payload::OwnerAnswer { offer, claim })
+    }
+
+    /// Cede el servidor a quien aceptó la propuesta, con las palabras del
+    /// dueño y desde el equipo con la pluma.
+    pub fn pass_server(&self, server: &str, words: &str) -> Result<()> {
+        let log = parse_id(server)?;
+        self.require_owner(&log)?;
+        let root = self.words_root(words)?;
+        self.inner.ensure_owner_root(&log)?;
+        let (offer, to) = self.inner.store().owner_offer(&log)?.ok_or(Error::NotFound)?;
+        let answer = self
+            .inner
+            .store()
+            .owner_answer(&log, &offer, &to)?
+            .ok_or(Error::Invalid("aún no ha aceptado"))?;
+        let last = self.inner.store().last_of(&log, &self.inner.me)?;
+        let act = self.server_act(&log, Act::Pass { to, answer, last })?;
+        let signed = act.sign(&root);
+        self.inner.publish(log, Payload::ServerAct { body: signed.body, sig: signed.sig, pq_sig: signed.pq_sig })
+    }
+
+    /// Lo que decide el dueño de ahora, si este equipo tiene la pluma.
+    fn server_act(&self, log: &Id32, act: Act) -> Result<ServerAct> {
+        let (turn, pen, prev) = self.inner.store().owner_turn(log)?.ok_or(Error::NotFound)?;
+        if pen != self.inner.author() {
+            return Err(Error::Invalid("hazlo desde el equipo con el que tienes el servidor"));
+        }
+        Ok(ServerAct { server: *log, owner: self.inner.me, turn, pen, prev, act })
+    }
+
+    /// Mi clave principal a partir de mis palabras, si son las mías.
+    fn words_root(&self, words: &str) -> Result<Root> {
+        let pin = self.inner.store().root_pin(&self.inner.me)?.ok_or(Error::Invalid("aún no has apuntado tus 12 palabras"))?;
+        Lang::ALL
+            .into_iter()
+            .filter_map(|lang| Phrase::read(words, Some(lang)).ok())
+            .map(|phrase| phrase.root())
+            .find(|root| root.pin() == pin)
+            .ok_or(Error::Invalid("esas no son tus 12 palabras"))
     }
 
     /// Nombra o cesa a un administrador. Solo el dueño.
@@ -1629,7 +1753,12 @@ impl Node {
             if store.server_deleted(&invite.server)? {
                 return Err(Error::Invalid("ese servidor se eliminó"));
             }
-            back = store.left_server(&invite.server)?;
+            // Tenerlo guardado no es estar dentro: tras pedir volver se ve en
+            // la lista desde antes de que llegue mi alta, o puede que la que
+            // llegó no cuente. Entonces otra invitación vuelve a pedirlo.
+            back = store.left_server(&invite.server)?
+                || (store.log_info(&invite.server)?.is_some()
+                    && !store.is_member(&invite.server, &self.inner.me)?);
             if !back && store.log_info(&invite.server)?.is_some() {
                 return Ok(server);
             }
@@ -2101,14 +2230,10 @@ impl Node {
             };
             // La clave llega a cada uno antes que el evento; a quien no esté
             // conectado se la doy cuando la pida.
-            for peer in &audience {
-                self.inner.send_to(
-                    peer,
-                    Msg::Secrets {
-                        log,
-                        keys: vec![key],
-                    },
-                );
+            for device in audience.iter().flat_map(|p| self.inner.online_devices(p)) {
+                if self.inner.keys_for(&log, &device)? {
+                    self.inner.send_device(&device, Msg::Secrets { log, keys: vec![key] });
+                }
             }
             self.inner.publish(log, seal_private(&key, &log, &me, &put))?;
         }
@@ -4585,7 +4710,7 @@ impl Inner {
         let (author, recipients, reading) = {
             let store = self.store();
             let author = ev.person();
-            if applied.effective {
+            if applied.effective && !is_order(&b.payload) {
                 // Si iba cifrado, lo que cuenta es el contenido ya en claro.
                 let payload = applied.content.as_ref().unwrap_or(&b.payload);
                 self.notify(&store, &b.log, &ev.id, payload)?;
@@ -4605,14 +4730,16 @@ impl Inner {
         // Una clave recién creada llega a cada miembro antes que el primer
         // evento cifrado con ella.
         if let Some(key) = applied.new_epoch {
-            for peer in &recipients {
-                self.send_to(
-                    peer,
-                    Msg::Keys {
-                        log: b.log,
-                        keys: vec![key],
-                    },
-                );
+            for device in recipients.iter().flat_map(|p| self.online_devices(p)) {
+                if self.keys_for(&b.log, &device)? {
+                    self.send_device(
+                        &device,
+                        Msg::Keys {
+                            log: b.log,
+                            keys: vec![key],
+                        },
+                    );
+                }
             }
         }
         if let (Some(epoch), Some(peer)) = (applied.pending_epoch, &source) {
@@ -4636,69 +4763,11 @@ impl Inner {
             }
         }
 
-        if let Payload::MemberAdd { member } = &b.payload
-            && applied.effective
-            && *member != self.me
-        {
-            // Puede que ya estuviéramos conectados antes de saber que era
-            // miembro: le digo qué tengo para ponernos al día mutuamente. Si
-            // estoy leyendo el historial, al entrar.
-            if !reading {
-                let clock = self.store().clock(&b.log)?;
-                self.send_to(member, Msg::Summary { full: false, logs: vec![clock] });
-            }
-            for device in self.online_devices(member) {
-                self.voice_hello(&Peer { device, person: *member })?;
-            }
+        if is_order(&b.payload) && applied.effective {
+            self.order_applied(ev, source)?;
         }
-        if let Payload::MemberAdd { member } = &b.payload
-            && applied.effective
-            && *member == self.me
-        {
-            // A los que ya estaban conectados, qué tengo: así cada uno pide o
-            // manda lo que falte. A quien me está mandando el historial desde
-            // que saludó, cuando acabe: ahora empezaría otra vez.
-            for device in recipients.iter().flat_map(|p| self.online_devices(p)) {
-                if Some(device) == source {
-                    continue;
-                }
-                if self.busy_giving(&device) {
-                    let mut late = self.late.lock().unwrap();
-                    late.entry((device, b.log)).or_default().insert(b.author, u64::MAX);
-                    self.late_kick.notify_one();
-                } else {
-                    let clock = self.store().clock(&b.log)?;
-                    self.send_device(&device, Msg::Summary { full: false, logs: vec![clock] });
-                }
-            }
-            // Acabo de entrar: digo cuál es mi @.
-            self.bring_handle(b.log, false);
-        }
-        if let Payload::MemberHandle { member, handle } = &b.payload
-            && applied.effective
-            && *member == self.me
-            && author != self.me
-        {
-            let name = self.store().server_name(&b.log)?.unwrap_or_default();
-            self.emit(NodeEvent::HandleAssigned {
-                server: hex(&b.log),
-                name,
-                handle: handle.clone(),
-            });
-        }
-        // Con un máximo o un permiso nuevos puede valer algún archivo que
-        // estaba esperando, y con un canal nuevo, lo que se escribió en él.
-        if let Payload::ServerFileLimit { .. }
-        | Payload::ServerFilePolicy { .. }
-        | Payload::ChannelCreate { .. }
-        | Payload::VoiceChannelCreate { .. } = &b.payload
-            && applied.effective
-        {
-            let waiting = self.store().apply_pending(&b.log, now_ms())?;
-            let store = self.store();
-            for (id, body) in &waiting {
-                self.notify(&store, &b.log, id, &body.payload)?;
-            }
+        if let Some(changes) = &applied.changes {
+            self.after_changes(b.log, changes, source)?;
         }
         // Al llegar un canal, o al expulsar o vetar a alguien (aunque ya se
         // hubiera ido), se hace sitio en la espera: lo que se rechazó por no
@@ -4706,7 +4775,9 @@ impl Inner {
         // otro se pide al acabar la tanda, una vez y solo a quien la trajo;
         // lo mío, a un solo equipo conectado.
         let room = match &b.payload {
-            Payload::ChannelCreate { .. } | Payload::VoiceChannelCreate { .. } => applied.effective,
+            Payload::ChannelCreate { .. } | Payload::VoiceChannelCreate { .. } => {
+                applied.effective || applied.deferred
+            }
             Payload::MemberRemove { .. } | Payload::MemberBan { on: true, .. } => true,
             _ => false,
         };
@@ -4727,57 +4798,16 @@ impl Inner {
                 }
             }
         }
-        if let Payload::ServerDelete = &b.payload
-            && applied.effective
+        // Quien sale por una expulsión ya no está entre los destinatarios:
+        // se le dice aparte.
+        if let Payload::MemberRemove { member } | Payload::MemberBan { member, on: true } = &b.payload
+            && *member != self.me
+            && (applied.effective || applied.deferred)
         {
-            if self.voice_place().is_some_and(|(s, _)| s == b.log) {
-                self.leave_voice()?;
-            }
-            // Sus adjuntos ya no los usa ningún mensaje.
-            self.gc_files()?;
-            if author != self.me {
-                let name = self.store().server_name(&b.log)?.unwrap_or_default();
-                self.emit(NodeEvent::ServerDeleted {
-                    server: hex(&b.log),
-                    name,
-                });
-            }
-        }
-        if let Payload::MemberRemove { member } | Payload::MemberBan { member, on: true } =
-            &b.payload
-            && applied.effective
-        {
-            if *member == self.me {
-                if self.voice_place().is_some_and(|(s, _)| s == b.log) {
-                    self.leave_voice()?;
+            for device in self.online_devices(member) {
+                if Some(device) != source {
+                    self.send_device(&device, Msg::Push(ev.raw.clone()));
                 }
-                let name = self.store().server_name(&b.log)?.unwrap_or_default();
-                self.emit(NodeEvent::Expelled {
-                    server: hex(&b.log),
-                    name,
-                });
-            } else {
-                // Ya no está entre los destinatarios: se le dice aparte.
-                for device in self.online_devices(member) {
-                    if Some(device) != source {
-                        self.send_device(&device, Msg::Push(ev.raw.clone()));
-                    }
-                }
-                self.voice_left(member, &b.log);
-            }
-        }
-        if let Payload::MemberLeave = &b.payload
-            && applied.effective
-            && author != self.me
-        {
-            self.voice_left(&author, &b.log);
-        }
-        if let Payload::ServerIcon { .. } = &b.payload
-            && applied.effective
-        {
-            self.store().gc_blobs(&self.me)?;
-            if let Some(peer) = &source {
-                self.request_blobs(peer)?;
             }
         }
         if applied.new_log || matches!(b.payload, Payload::MemberAdd { .. }) {
@@ -4787,13 +4817,6 @@ impl Inner {
             match applied.content.as_ref().unwrap_or(&b.payload).flat() {
                 // Al eliminar un mensaje desaparece también su archivo.
                 Payload::Delete { .. } => self.gc_files()?,
-                Payload::ChannelDelete { channel } => {
-                    self.gc_files()?;
-                    // Si estaba hablando en ese canal, la llamada se acaba.
-                    if self.voice_place() == Some((b.log, *channel)) {
-                        self.leave_voice()?;
-                    }
-                }
                 Payload::File { file, .. } if author != self.me => {
                     // Lo aloje o no, una imagen solo llega sola si viene
                     // de alguien de quien se aceptan.
@@ -4808,6 +4831,170 @@ impl Inner {
                     self.start_download(&file.id, source)?;
                 }
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Una orden que vale, al llegar o al acabar su tanda.
+    fn order_applied(&self, ev: &Event, source: Option<DeviceId>) -> Result<()> {
+        let b = &ev.body;
+        let author = ev.person();
+        {
+            let store = self.store();
+            self.notify(&store, &b.log, &ev.id, &b.payload)?;
+        }
+        match &b.payload {
+            Payload::MemberHandle { member, handle } if *member == self.me && author != self.me => {
+                let name = self.store().server_name(&b.log)?.unwrap_or_default();
+                self.emit(NodeEvent::HandleAssigned {
+                    server: hex(&b.log),
+                    name,
+                    handle: handle.clone(),
+                });
+            }
+            Payload::ServerIcon { .. } => {
+                self.store().gc_blobs(&self.me)?;
+                if let Some(peer) = &source {
+                    self.request_blobs(peer)?;
+                }
+            }
+            Payload::ServerDelete if author != self.me => {
+                let name = self.store().server_name(&b.log)?.unwrap_or_default();
+                self.emit(NodeEvent::ServerDeleted {
+                    server: hex(&b.log),
+                    name,
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Acabo de entrar: a los que ya estaban conectados, qué tengo, y así cada
+    /// uno pide o manda lo que falte. A quien me está mandando el historial
+    /// desde que saludó, cuando acabe: ahora empezaría otra vez.
+    fn tell_inside(&self, log: &Id32, source: Option<DeviceId>) -> Result<()> {
+        let (clock, people) = {
+            let store = self.store();
+            (store.clock(log)?, store.recipients(log, &self.me)?)
+        };
+        for device in people.iter().flat_map(|p| self.online_devices(p)) {
+            if Some(device) == source {
+                continue;
+            }
+            if self.busy_giving(&device) {
+                let mut late = self.late.lock().unwrap();
+                late.entry((device, *log)).or_default().insert(AuthorId(self.device.0), u64::MAX);
+                self.late_kick.notify_one();
+            } else {
+                self.send_device(&device, Msg::Summary { full: false, logs: vec![clock.clone()] });
+            }
+        }
+        Ok(())
+    }
+
+    /// Lo que hago cuando cambia quién está o qué vale en un servidor, lo
+    /// cambie el evento que sea. `source`: quién me lo trajo, si no es mío.
+    fn after_changes(&self, log: Id32, changes: &Changes, source: Option<DeviceId>) -> Result<()> {
+        let inside = self.store().is_member(&log, &self.me)?;
+        for member in &changes.joined {
+            // Puede que ya estuviéramos conectados antes de saber que era
+            // miembro: le digo qué tengo para ponernos al día mutuamente. Si
+            // estoy leyendo el historial, al entrar.
+            if inside && changes.me != Some(true) {
+                let clock = self.store().clock(&log)?;
+                self.send_to(member, Msg::Summary { full: false, logs: vec![clock] });
+            }
+            for device in self.online_devices(member) {
+                self.voice_hello(&Peer { device, person: *member })?;
+            }
+        }
+        for member in &changes.left {
+            self.voice_left(member, &log);
+        }
+        let here = self.voice_place();
+        let out = changes.deleted || changes.me == Some(false);
+        if here.is_some_and(|(s, c)| s == log && (out || changes.channels_gone.contains(&c))) {
+            self.leave_voice()?;
+        }
+        match changes.me {
+            Some(true) => {
+                self.tell_inside(&log, source)?;
+                // Acabo de entrar: digo cuál es mi @.
+                self.bring_handle(log, false);
+            }
+            Some(false) if changes.expelled => {
+                let name = self.store().server_name(&log)?.unwrap_or_default();
+                self.emit(NodeEvent::Expelled { server: hex(&log), name });
+            }
+            _ => {}
+        }
+        // Me lo acaban de ceder: una orden con lista que conozca la cesión
+        // dice desde dónde mando en este equipo. Retirar una propuesta que no
+        // hay no cambia nada más.
+        if changes.owner == Some(self.me) && !changes.deleted {
+            self.publish(log, Payload::OwnerOffer { to: None })?;
+        }
+        // Solo un servidor eliminado de verdad suelta sus adjuntos. Un canal
+        // que deja de valer, o un servidor escondido, puede volver (lo que lo
+        // quitó era provisional): sus adjuntos se quedan en el disco, como
+        // los eventos (ver `kept_files`).
+        if changes.erased {
+            self.gc_files()?;
+        }
+        // Con un canal, un máximo o un permiso nuevos puede valer algo que
+        // esperaba.
+        let waiting = self.store().apply_pending(&log, now_ms())?;
+        let store = self.store();
+        for (id, body) in &waiting {
+            self.notify(&store, &log, id, &body.payload)?;
+        }
+        drop(store);
+        self.emit(NodeEvent::Changed);
+        Ok(())
+    }
+
+    /// Aplica lo que esperaba a su hora (llegó con más de 48 horas de
+    /// adelanto) y ya le ha llegado. Si por estar llena esa espera se rechazó
+    /// algo, ahora hay sitio: se vuelve a pedir a un equipo conectado.
+    /// Devuelve cuándo vence lo siguiente que espera, si hay algo.
+    ///
+    /// Se llama al arrancar y cada vuelta de `connect_loop`, que se despierta
+    /// a esa hora; y al conectar con alguien, por si la pestaña estuvo
+    /// dormida y el temporizador no saltó.
+    fn wake_due(&self) -> Result<Option<u64>> {
+        let now = now_ms();
+        let logs = self.store().due_logs(now)?;
+        for log in logs {
+            let applied = self.store().apply_pending(&log, now)?;
+            {
+                let store = self.store();
+                for (id, body) in &applied {
+                    self.notify(&store, &log, id, &body.payload)?;
+                }
+            }
+            if self.store().take_refused(&log) {
+                let recipients = self.store().recipients(&log, &self.me)?;
+                let one = recipients.iter().flat_map(|p| self.online_devices(p)).next();
+                if let Some(peer) = one {
+                    let clock = self.store().clock(&log)?;
+                    self.send_device(&peer, Msg::Summary { full: false, logs: vec![clock] });
+                }
+            }
+            self.emit(NodeEvent::Changed);
+        }
+        self.store().next_due(now_ms())
+    }
+
+    /// Lo que dejó una tanda: las órdenes que valen y lo que cambió.
+    fn after_batch(&self, done: Vec<BatchDone>, source: DeviceId) -> Result<()> {
+        for d in done {
+            for ev in &d.valid {
+                self.order_applied(ev, Some(source))?;
+            }
+            if let Some(changes) = &d.changes {
+                self.after_changes(d.log, changes, Some(source))?;
             }
         }
         Ok(())
@@ -5083,7 +5270,7 @@ impl Inner {
             for waiter in waiters.into_iter().flatten() {
                 // Desde que la pidió pudo salir del servidor o dejar de hablar
                 // por quien decía ser.
-                if !self.may_read(&waiter, &log)? {
+                if !self.may_read(&waiter, &log)? || !self.keys_for(&log, &waiter)? {
                     continue;
                 }
                 self.send_device(
@@ -5111,7 +5298,7 @@ impl Inner {
 
     /// Primeras tramas de una conexión, tras el `Hello`.
     fn greet(&self, peer: &Peer, out: &Outbox) -> Result<()> {
-        let store = self.store();
+        let mut store = self.store();
         send_profiles(out, store.profiles_for(&peer.person, &self.me)?);
         self.send_addrs(&store, peer, out)?;
         let shared = store.shared_logs(&peer.person)?;
@@ -5122,6 +5309,12 @@ impl Inner {
         let _ = out.send(Msg::Summary { full: true, logs });
         self.given.lock().unwrap().insert(peer.device, Instant::now());
         for (server, token) in store.pending_joins_for(&peer.person, peer.certified())? {
+            // Ya estoy dentro: pedirlo otra vez traería el servidor entero, y
+            // si luego salgo me volvería a meter.
+            if store.is_member(&server, &self.me)? {
+                store.remove_pending_join(&server)?;
+                continue;
+            }
             ask_join(&store, server, token, out)?;
         }
         let missing = store.missing_blobs(&self.me)?;
@@ -5320,6 +5513,9 @@ impl Inner {
                 send_profiles(out, profiles);
             }
             Msg::KeyRequest { log, epochs } => {
+                if !self.keys_for(&log, &peer.device)? {
+                    return Ok(());
+                }
                 // Solo para miembros del registro.
                 let store = self.store();
                 if store.shared_logs(&peer.person)?.contains(&log) {
@@ -5343,6 +5539,9 @@ impl Inner {
                 }
             }
             Msg::SecretRequest { log, ids } => {
+                if !self.keys_for(&log, &peer.device)? {
+                    return Ok(());
+                }
                 // Solo a miembros del registro, y a cada uno solo las de lo
                 // que va dirigido a él.
                 let store = self.store();
@@ -5442,10 +5641,15 @@ impl Inner {
             Msg::Summary { full, logs } => {
                 let mut events = Vec::new();
                 let mut ask_back = Vec::new();
+                // Lo que dice tener de los servidores con los que aún no estoy
+                // al día.
+                let mut told: Vec<(Id32, Vec<(AuthorId, u64)>)> = Vec::new();
                 {
                     let store = self.store();
                     let mut pending: HashSet<Id32> = store.shared_logs(&peer.person)?.into_iter().collect();
                     for theirs in logs {
+                        // Lo tiene: basta con lo que le falte.
+                        self.owed.lock().unwrap().remove(&(peer.device, theirs.log));
                         // Si pide entrar, irá justo detrás (`ask_join`).
                         if !full && store.log_info(&theirs.log)?.is_some() {
                             let key = (peer.device, theirs.log);
@@ -5466,19 +5670,32 @@ impl Inner {
                             let offered = Offered { member: true, clock: store.clock(&theirs.log)?.clock };
                             self.offered.lock().unwrap().insert(key, offered);
                         }
-                        if !full && store.is_behind(&theirs.log, &theirs.clock)? {
+                        let behind = store.is_behind(&theirs.log, &theirs.clock)?;
+                        if !store.is_caught_up(&theirs.log)? {
+                            told.push((theirs.log, theirs.clock.clone()));
+                        }
+                        if !full && behind {
                             ask_back.push(store.clock(&theirs.log)?);
                         }
                     }
                     if full {
-                        // Registros compartidos de los que el otro no sabe nada.
+                        // Registros compartidos de los que el otro no sabe nada:
+                        // no tiene nada que yo no tenga.
                         for log in pending {
+                            if !store.is_caught_up(&log)? {
+                                told.push((log, Vec::new()));
+                            }
                             // De un servidor del que estoy fuera no me lo dice:
                             // lo normal es que lo tenga y sepa que salí.
                             // Mandárselo entero ocupa la conexión minutos.
-                            if store.log_info(&log)?.is_some_and(|i| i.is_server)
-                                && !store.is_member(&log, &self.me)?
-                            {
+                            if store.log_info(&log)?.is_some_and(|i| i.is_server) {
+                                // Y si creo estar dentro, puede que me acabe
+                                // de echar: se le manda si al rato sigo.
+                                if store.is_member(&log, &self.me)? {
+                                    let owed = (peer.person, Instant::now());
+                                    self.owed.lock().unwrap().insert((peer.device, log), owed);
+                                    self.late_kick.notify_one();
+                                }
                                 continue;
                             }
                             events.extend(store.events_after(&log, &[])?);
@@ -5486,6 +5703,18 @@ impl Inner {
                     }
                 }
                 send_events(out, events);
+                if !told.is_empty() {
+                    let logs: Vec<Id32> = told.iter().map(|(log, _)| *log).collect();
+                    {
+                        let mut catching = self.catching.lock().unwrap();
+                        for (log, clock) in told {
+                            catching.entry(log).or_default().insert(peer.device, clock);
+                        }
+                    }
+                    if self.check_caught_up(&logs)? {
+                        self.write_owner_roots()?;
+                    }
+                }
                 if !ask_back.is_empty() {
                     let _ = out.send(Msg::Summary {
                         full: false,
@@ -5507,6 +5736,13 @@ impl Inner {
                 self.given.lock().unwrap().insert(peer.device, Instant::now());
                 self.ingest_all(peer, events, false, out)?;
                 self.given.lock().unwrap().insert(peer.device, Instant::now());
+                // Si ya tengo lo que los equipos conectados me dijeron tener,
+                // me he puesto al día con ese servidor: ya puedo dar órdenes
+                // en él.
+                let logs: Vec<Id32> = self.catching.lock().unwrap().keys().copied().collect();
+                if !logs.is_empty() && self.check_caught_up(&logs)? {
+                    self.write_owner_roots()?;
+                }
             }
             Msg::Push(raw) => self.ingest_all(peer, vec![raw], true, out)?,
             Msg::Join { server, token } => self.handle_join(peer, server, token, out)?,
@@ -5536,6 +5772,24 @@ impl Inner {
     fn knows_claims(&self, device: &DeviceId) -> bool {
         let versions = self.versions.lock().unwrap();
         versions.get(device).is_some_and(|v| *v >= CLAIMS_VERSION)
+    }
+
+    /// Si la versión de ese equipo sirve para recibir claves de ese registro:
+    /// donde alguien ha cambiado de equipos, desde `KEYS_VERSION`. Toma el
+    /// almacén.
+    fn keys_for(&self, log: &Id32, device: &DeviceId) -> Result<bool> {
+        if self.versions.lock().unwrap().get(device).is_some_and(|v| *v >= KEYS_VERSION) {
+            return Ok(true);
+        }
+        let store = self.store();
+        let mut people = store.recipients(log, &self.me)?;
+        people.push(self.me);
+        for person in &people {
+            if store.has_revoked(person)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Guarda lo que otros dicen de qué equipos son de quién, y se lo pasa a
@@ -5736,7 +5990,97 @@ impl Inner {
             Learned::Known => return Ok(()),
             _ => return Err(Error::Forbidden),
         }
-        self.share_claims(&[claim.id()], &[], None)
+        self.share_claims(&[claim.id()], &[], None)?;
+        self.write_owner_roots()
+    }
+
+    /// Mi autor en los registros: el de este equipo.
+    fn author(&self) -> AuthorId {
+        By::new(&self.me, self.device, self.pq.public()).map_or(AuthorId::first_of(&self.me), |by| by.author())
+    }
+
+    /// Marca como al día los servidores de `logs` en los que ya lo estoy:
+    /// todos los equipos conectados que los comparten me han dicho qué
+    /// tienen, ninguno tiene algo que yo no tenga y al menos uno tiene algo.
+    /// Fiarse de uno solo dejaría que uno atrasado, o uno que miente con un
+    /// resumen vacío, me diera por al día: con el paso 7, un equipo nuevo del
+    /// dueño podría dar órdenes sin conocer lo de los demás. Devuelve si marcó
+    /// alguno.
+    fn check_caught_up(&self, logs: &[Id32]) -> Result<bool> {
+        let online: Vec<(DeviceId, Id32)> = {
+            let conns = self.conns.lock().unwrap();
+            conns.iter().filter_map(|(device, links)| links.first().map(|l| (*device, l.person))).collect()
+        };
+        // Los que ya están al día (salen de la lista) y, de ellos, los que
+        // marco ahora.
+        let mut done = Vec::new();
+        let mut marked = false;
+        {
+            let store = self.store();
+            // Qué comparte conmigo cada persona conectada, una vez.
+            let mut shares: HashMap<Id32, Vec<Id32>> = HashMap::new();
+            for (_, person) in &online {
+                if let std::collections::hash_map::Entry::Vacant(slot) = shares.entry(*person) {
+                    slot.insert(store.shared_logs(person)?);
+                }
+            }
+            for log in logs {
+                if store.is_caught_up(log)? {
+                    done.push(*log);
+                    continue;
+                }
+                let told = self.catching.lock().unwrap().get(log).cloned().unwrap_or_default();
+                let mut reports = Vec::new();
+                for (device, person) in &online {
+                    if !shares.get(person).is_some_and(|l| l.contains(log)) {
+                        continue;
+                    }
+                    reports.push(match told.get(device) {
+                        None => None,
+                        Some(clock) => Some((store.is_behind(log, clock)?, !clock.is_empty())),
+                    });
+                }
+                if caught_up_with(&reports) {
+                    store.mark_caught_up(log)?;
+                    done.push(*log);
+                    marked = true;
+                }
+            }
+        }
+        if !done.is_empty() {
+            let mut catching = self.catching.lock().unwrap();
+            for log in &done {
+                catching.remove(log);
+            }
+        }
+        Ok(marked)
+    }
+
+    /// En cada servidor que creé, mi `OwnerRoot`, una vez: desde ahí borrar
+    /// y ceder piden las palabras.
+    fn write_owner_roots(&self) -> Result<()> {
+        let due = self.store().owner_roots_due(&self.device)?;
+        for log in due {
+            self.ensure_owner_root(&log)?;
+        }
+        // Al ponerse al día, también las expulsiones sin lista de la versión
+        // anterior: cuanto antes lleven lista, antes deja de contar lo que el
+        // expulsado firme con la hora atrasada.
+        let stale = self.store().stale_to_resign(&self.me)?;
+        for (log, payload) in stale {
+            if let Err(e) = self.publish(log, payload) {
+                warn!("no se pudo volver a firmar una expulsión de {}: {e}", hex(&log));
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_owner_root(&self, log: &Id32) -> Result<()> {
+        if self.store().has_owner_root(log, &self.me)? {
+            return Ok(());
+        }
+        let claim = self.store().root_claim(&self.me)?.ok_or(Error::Invalid("aún no has apuntado tus 12 palabras"))?;
+        self.publish(*log, Payload::OwnerRoot { claim })
     }
 
     /// Personas con algún equipo conectado.
@@ -5804,6 +6148,21 @@ impl Inner {
                     out.push((device, store.clock(&log)?));
                     break;
                 }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A quién mandar entero un servidor que no mencionó: han pasado `wait`
+    /// desde entonces y los dos seguimos dentro.
+    fn owed_due(&self, wait: Duration) -> Result<Vec<(DeviceId, Vec<SignedEvent>)>> {
+        let due: Vec<_> = self.owed.lock().unwrap().extract_if(|_, (_, since)| since.elapsed() >= wait).collect();
+        let store = self.store();
+        let mut out = Vec::new();
+        for ((device, log), (person, _)) in due {
+            let both = store.is_member(&log, &self.me)? && store.is_member(&log, &person)?;
+            if both && store.speaks_for(&device, &person)? {
+                out.push((device, store.events_after(&log, &[])?));
             }
         }
         Ok(out)
@@ -5944,9 +6303,14 @@ impl Inner {
         out: &Outbox,
     ) -> Result<()> {
         let mut met = Vec::new();
+        // Las órdenes de la tanda se recalculan una vez, al acabarla.
+        self.store().begin_batch();
         let done = events
             .into_iter()
             .try_for_each(|raw| self.ingest_remote(peer, raw, live, &mut met, out));
+        let batch = self.store().end_batch(&self.me);
+        self.after_batch(batch, peer.device)?;
+        met.retain(|who| self.store().related(who, &self.me).unwrap_or(false));
         self.ask_met(&met, peer, out);
         // Donde se hizo sitio y antes no cupo algo, se le vuelve a pedir.
         let room: Vec<Id32> = self.room.lock().unwrap().drain().collect();
@@ -6035,8 +6399,10 @@ impl Inner {
             Ingest::Applied(applied) => {
                 self.after_applied(&event, &applied, Some(peer.device))?;
                 // También al ponerme al día: sus declaraciones llegan antes
-                // que los eventos, cuando aún no la conocía.
-                if stranger && !met.contains(&who) && self.store().related(&who, &self.me)? {
+                // que los eventos, cuando aún no la conocía. Si ya tengo
+                // relación se mira al acabar la tanda, con las órdenes ya
+                // recalculadas.
+                if stranger && !met.contains(&who) {
                     met.push(who);
                 }
             }
@@ -6142,6 +6508,9 @@ impl Inner {
         let theirs = self.offered.lock().unwrap().remove(&(peer.device, server));
         let theirs = theirs.filter(|o| is_member || !o.member).map(|o| o.clock).unwrap_or_default();
         send_events(out, store.events_after(&server, &theirs)?);
+        // Detrás, lo que tengo: al recibirlo con todo lo anterior ya
+        // guardado, quien entra sabe que se ha puesto al día.
+        let _ = out.send(Msg::Summary { full: false, logs: vec![store.clock(&server)?] });
         Ok(())
     }
 
@@ -6230,6 +6599,11 @@ impl Inner {
     /// Lo que apunté de un equipo mientras estaba conectado.
     fn forget_device(&self, device: &DeviceId) {
         self.versions.lock().unwrap().remove(device);
+        // Lo que me dijo tener ya no cuenta para saber si estoy al día.
+        self.catching.lock().unwrap().retain(|_, told| {
+            told.remove(device);
+            !told.is_empty()
+        });
         self.held.lock().unwrap().retain(|(from, ..), _| from != device);
         self.told.lock().unwrap().retain(|(to, _), _| to != device);
         // Si vuelve, quizá sea en nombre de otro: que pida otra vez.
@@ -6248,6 +6622,7 @@ impl Inner {
         self.offered.lock().unwrap().retain(|(p, _), _| p != device);
         self.given.lock().unwrap().remove(device);
         self.late.lock().unwrap().retain(|(p, _), _| p != device);
+        self.owed.lock().unwrap().retain(|(p, _), _| p != device);
     }
 }
 
@@ -6296,6 +6671,14 @@ fn ask_join(store: &Store, server: Id32, token: [u8; 16], out: &Outbox) -> Resul
 }
 
 /// Envía eventos troceados en lotes de tamaño razonable.
+/// Si estoy al día con un servidor según lo que me han dicho los equipos
+/// conectados que lo comparten. De cada uno: `None` si aún no me ha dicho
+/// nada; si no, si va por delante de mí y si tiene algo. Hace falta que todos
+/// lo hayan dicho, que ninguno vaya por delante y que alguno tenga algo.
+fn caught_up_with(reports: &[Option<(bool, bool)>]) -> bool {
+    reports.iter().all(|r| matches!(r, Some((false, _)))) && reports.iter().any(|r| matches!(r, Some((_, true))))
+}
+
 fn send_events(out: &Outbox, events: Vec<SignedEvent>) {
     let mut batch = Vec::new();
     let mut size = 0;
@@ -6405,10 +6788,35 @@ async fn games_loop(inner: Arc<Inner>) {
     }
 }
 
-/// Pide lo que falta a quien ya acabó de mandarme lo anterior.
+/// Tras actualizar, rehace el contenido de antes con la regla nueva, por
+/// tandas y soltando el almacén entre una y otra.
+async fn redo_loop(inner: Arc<Inner>) {
+    // Que antes se vea la lista: compiten por el mismo almacén.
+    rt::sleep(Duration::from_secs(3)).await;
+    let mut skip = HashSet::new();
+    let mut some = false;
+    while !inner.endpoint.is_closed() {
+        let more = inner.store().redo_step(&mut skip);
+        match more {
+            Ok(true) => some = true,
+            Ok(false) => break,
+            Err(e) => {
+                warn!("no se pudo rehacer el contenido de antes: {e}");
+                break;
+            }
+        }
+        rt::sleep(Duration::from_millis(50)).await;
+    }
+    if some {
+        inner.emit(NodeEvent::Changed);
+    }
+}
+
+/// Pide lo que falta a quien ya acabó de mandarme lo anterior, y manda los
+/// servidores enteros que se dejaron para cuando se supiera si sigo en ellos.
 async fn late_loop(inner: Arc<Inner>) {
     while !inner.endpoint.is_closed() {
-        let waiting = !inner.late.lock().unwrap().is_empty();
+        let waiting = !inner.late.lock().unwrap().is_empty() || !inner.owed.lock().unwrap().is_empty();
         if waiting {
             rt::sleep(Duration::from_secs(1)).await;
             match inner.late_due(QUIET) {
@@ -6419,6 +6827,17 @@ async fn late_loop(inner: Arc<Inner>) {
                     }
                 }
                 Err(e) => warn!("no se pudo mirar qué falta por llegar: {e}"),
+            }
+            match inner.owed_due(OWED_WAIT) {
+                Ok(due) => {
+                    for (device, events) in due {
+                        let link = inner.conns.lock().unwrap().get(&device).and_then(|c| c.first().cloned());
+                        if let Some(link) = link {
+                            send_events(&link.out, events);
+                        }
+                    }
+                }
+                Err(e) => warn!("no se pudo mandar un servidor que faltaba: {e}"),
             }
         } else {
             tokio::select! {
@@ -6464,9 +6883,22 @@ async fn connect_loop(inner: Arc<Inner>) {
             }
             Err(e) => warn!("no se pudo mirar qué perfiles toca enseñar: {e}"),
         }
+        // Lo que esperaba a su hora y ya le ha llegado. Si lo siguiente
+        // vence antes de la próxima vuelta, se despierta entonces.
+        let wait = match inner.wake_due() {
+            Ok(Some(due)) => {
+                // Al menos un segundo: no da vueltas sin parar.
+                Duration::from_millis(due.saturating_sub(now_ms())).clamp(Duration::from_secs(1), RECONNECT_EVERY)
+            }
+            Ok(None) => RECONNECT_EVERY,
+            Err(e) => {
+                warn!("no se pudo aplicar lo que esperaba a su hora: {e}");
+                RECONNECT_EVERY
+            }
+        };
         tokio::select! {
             _ = inner.kick.notified() => {}
-            _ = rt::sleep(RECONNECT_EVERY) => {}
+            _ = rt::sleep(wait) => {}
         }
     }
 }
@@ -6678,6 +7110,11 @@ async fn run_conn(inner: Arc<Inner>, conn: Connection, expected: Option<Vec<Id32
     {
         warn!("no se pudo poner al día mi perfil: {e}");
     }
+    // Al volver a conectar, lo que esperaba a su hora y ya le llegó: la
+    // pestaña pudo estar dormida y el temporizador no saltar.
+    if let Err(e) = inner.wake_due() {
+        warn!("no se pudo aplicar lo que esperaba a su hora: {e}");
+    }
     // Su versión va delante: con ella salen las cuentas que le interesan,
     // sin las que no entendería lo demás.
     for msg in msgs.iter().filter(|m| matches!(m, Msg::Hello { .. } | Msg::Version(_))) {
@@ -6864,6 +7301,52 @@ mod baja_tests {
             rt::sleep(Duration::from_millis(50)).await;
         }
         panic!("no se cumplió a tiempo: {what}");
+    }
+
+    /// Versiones mezcladas: Carla sale con la nueva y Beto, con la
+    /// publicada, la readmite sin lista después: vuelve para todos. Y puede
+    /// salir y volver otra vez.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn vuelve_con_un_alta_de_la_publicada() {
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let c = start(&dirs[2], "Carla").await;
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        for n in [&b, &c] {
+            n.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        }
+        let carla = c.inner.me;
+        let inside = |n: &Node| n.inner.store().is_member(&log, &carla).unwrap();
+        eventually("todos ven a Carla", || [&a, &b, &c].iter().all(|n| inside(n))).await;
+        c.leave_server(&server).unwrap();
+        eventually("Carla sale", || [&a, &b, &c].iter().all(|n| !inside(n))).await;
+
+        // El alta de la publicada: sin lista, como la firmaba.
+        let author = AuthorId(b.inner.me);
+        let seq = b.inner.store().author_seq(&log, &author).unwrap() + 1;
+        let body = EventBody { log, author, seq, ts: now_ms(), payload: Payload::MemberAdd { member: carla } };
+        let old = Event::create(&b.inner.sk, &b.inner.pq, None, body);
+        c.inner
+            .store()
+            .add_pending_join(&log, &[0; 16], &b.inner.me, true, &[b.inner.device])
+            .unwrap();
+        for n in [&b, &a, &c] {
+            let me = n.inner.me;
+            n.inner.store().ingest(&old, &me, now_ms()).unwrap();
+        }
+        assert!([&a, &b, &c].iter().all(|n| inside(n)), "el alta sin lista cuenta para todos");
+        assert_eq!(c.servers().unwrap().len(), 1);
+
+        // Ya con todos en la nueva, sale y vuelve otra vez.
+        c.leave_server(&server).unwrap();
+        eventually("Carla sale otra vez", || [&a, &b, &c].iter().all(|n| !inside(n))).await;
+        c.join_server(&b.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        eventually("Carla vuelve para todos", || [&a, &b, &c].iter().all(|n| inside(n))).await;
+        for n in [a, b, c] {
+            n.shutdown().await;
+        }
     }
 
     /// Lo que me escriben en vivo estando dentro cuenta como no leído aunque su
@@ -7089,17 +7572,62 @@ mod baja_tests {
         let clock = b.inner.store().clock(&log).unwrap();
         assert_eq!(sent(&a, &beto, vec![hello(vec![clock.clone()]), join()]), 0, "ya lo tiene");
         assert!(sent(&a, &beto, vec![hello(vec![]), join()]) > 50, "no tiene nada: todo");
-        assert!(sent(&b, &ana, vec![hello(vec![])]) > 50, "dentro, a quien no lo tiene, todo");
+        // Dentro, a quien no lo menciona, todo, pero no en el acto. Aquí, con
+        // su equipo de verdad: a uno que no es suyo no se le debe nada.
+        let real = Peer { device: a.inner.device, person: a.inner.me };
+        let owed = || b.inner.owed_due(Duration::ZERO).unwrap().iter().map(|(_, e)| e.len()).sum::<usize>();
+        assert_eq!(sent(&b, &real, vec![hello(vec![])]), 0, "puede que me acabe de echar");
+        assert!(b.inner.owed_due(OWED_WAIT).unwrap().is_empty(), "aún no toca");
+        assert!(owed() > 50, "sigue dentro: no lo tenía");
+        assert_eq!(owed(), 0, "una sola vez");
+        sent(&b, &real, vec![hello(vec![])]);
+        let same = a.inner.store().clock(&log).unwrap();
+        assert_eq!(sent(&b, &real, vec![Msg::Summary { full: false, logs: vec![same] }]), 0);
+        assert_eq!(owed(), 0, "al final sí lo tenía");
 
         // Lo que dijo como miembro no vale si salió y vuelve a pedirlo.
         sent(&a, &beto, vec![hello(vec![clock.clone()])]);
+        sent(&b, &real, vec![hello(vec![])]);
         b.leave_server(&server).unwrap();
+        assert_eq!(owed(), 0, "dejó de estar dentro mientras esperaba");
         eventually("Ana lo ve salir", || !a.inner.store().is_member(&log, &b.inner.me).unwrap()).await;
         assert_eq!(sent(&b, &ana, vec![hello(vec![])]), 0, "fuera, a quien no se lo dice, nada");
         let left = sent(&b, &ana, vec![hello(vec![clock])]);
         assert!((1..10).contains(&left), "a quien aún lo cree dentro, su salida: {left}");
         assert!(sent(&a, &beto, vec![join()]) > 50);
         for n in [a, b] {
+            n.shutdown().await;
+        }
+    }
+
+    /// A quien está dentro y no tiene nada del servidor le llega entero de
+    /// otro miembro, aunque quien lo metió no esté.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_quien_no_tiene_el_servidor_le_llega_de_otro() {
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let c = start(&dirs[2], "Carla").await;
+        let log = parse_id(&a.create_server("Amikos").unwrap()).unwrap();
+        for member in [b.inner.me, c.inner.me] {
+            a.inner.publish(log, Payload::MemberAdd { member }).unwrap();
+        }
+        let ana = Peer { device: a.inner.device, person: a.inner.me };
+        let events = a.inner.store().events_after(&log, &[]).unwrap();
+        let profiles = a.inner.store().profiles_for(&b.inner.me, &a.inner.me).unwrap();
+        let out = mpsc::unbounded_channel().0;
+        for n in [&b, &c] {
+            n.inner.store().add_pending_join(&log, &[1; 16], &ana.person, true, &[ana.device]).unwrap();
+            n.inner.handle(&ana, Msg::Profiles(profiles.clone()), &out).unwrap();
+        }
+        a.shutdown().await;
+        b.inner.handle(&ana, Msg::Events(events), &out).unwrap();
+        assert!(b.inner.store().is_member(&log, &c.inner.me).unwrap());
+        assert!(c.inner.store().clock(&log).unwrap().clock.is_empty());
+        b.add_contact(&c.friend_code().await).unwrap();
+        c.add_contact(&b.friend_code().await).unwrap();
+        eventually("a Carla le llega el servidor", || c.inner.store().is_member(&log, &c.inner.me).unwrap()).await;
+        for n in [b, c] {
             n.shutdown().await;
         }
     }
@@ -7180,7 +7708,12 @@ mod baja_tests {
         let count = |n: &Node| {
             n.messages(&server, Some(&channel), None, 100).map_or(0, |m| m.len())
         };
-        eventually("Beto entra", || b.channels(&server).is_ok_and(|c| !c.is_empty())).await;
+        // Los canales llegan antes que su alta, y sin ella no puede escribir.
+        eventually("Beto entra", || {
+            b.inner.store().is_member(&log, &b.inner.me).unwrap()
+                && b.channels(&server).is_ok_and(|c| !c.is_empty())
+        })
+        .await;
         for n in 0..5 {
             b.send_message(&server, Some(&channel), &format!("bueno {n}"), None).unwrap();
         }
@@ -7684,7 +8217,6 @@ mod baja_tests {
     /// después lo ve igual, con su foto.
     #[tokio::test]
     async fn el_perfil_se_cambia_desde_cualquier_equipo() {
-        let _libre = crate::store::SinFreno::new();
         let foto = |n: u8| {
             let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
             png.extend([n; 40]);
@@ -7763,7 +8295,6 @@ mod baja_tests {
     /// la que hace después sí vale.
     #[tokio::test]
     async fn la_baja_del_que_aloja_anula_las_de_los_miembros() {
-        let _libre = crate::store::SinFreno::new();
         for beto_apagado in [false, true] {
             let dirs: Vec<_> = (0..4).map(|_| tempfile::TempDir::new().unwrap()).collect();
             let a = start(&dirs[0], "Ana").await;
@@ -8080,6 +8611,104 @@ mod baja_tests {
         a.shutdown().await;
     }
 
+    /// Qué versiones reciben claves, por todos los caminos: la recién creada,
+    /// la que se pidió antes de tenerla, la que se pide teniéndola ya, y las de
+    /// lo reservado, al crearlo y al pedirlas.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn las_claves_van_a_versiones_que_las_reciben() {
+        for (version, changed, gets) in
+            [(KEYS_VERSION - 1, false, true), (KEYS_VERSION - 1, true, false), (KEYS_VERSION, true, true)]
+        {
+            claves_segun_version(version, changed, gets).await;
+        }
+    }
+
+    async fn claves_segun_version(version: u32, changed: bool, gets: bool) {
+        use crate::event::epoch_id;
+        let case = format!("versión {version}, con cambios {changed}");
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = start(&dir, "Ana").await;
+        let (sk, pq) = (SecretKey::from_bytes(&[21; 32]), PqSigner::from_seed(&[21; 32]));
+        let (sk2, pq2) = (SecretKey::from_bytes(&[23; 32]), PqSigner::from_seed(&[23; 32]));
+        let beto = *sk.public().as_bytes();
+        let carla = DeviceId(*SecretKey::from_bytes(&[31; 32]).public().as_bytes());
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        let channel = a.channels(&server).unwrap()[0].id.clone();
+        let other = *SecretKey::from_bytes(&[41; 32]).public().as_bytes();
+        for member in [beto, carla.0, other] {
+            a.inner.publish(log, Payload::MemberAdd { member }).unwrap();
+        }
+        let key: crate::crypto::Key = [77; 32];
+        let ask = Msg::KeyRequest { log, epochs: vec![epoch_id(&key)] };
+        let (_e1, _c1, mut rx) = llama_y_oye(&a, 31, &[Msg::Version(version), ask.clone()]).await;
+        eventually("apunta la petición", || {
+            a.inner.key_waiting.lock().unwrap().contains_key(&(log, epoch_id(&key)))
+        })
+        .await;
+        if changed {
+            let root = Root::from_seed(&[8; 64]);
+            let device = DeviceId(*sk2.public().as_bytes());
+            let claims = vec![
+                SignedClaim::root(Signer { sk: &sk, pq: &pq }, &root),
+                SignedClaim::device(&beto, root.signer(), Signer { sk: &sk2, pq: &pq2 }, 1),
+                SignedClaim::revoke(&beto, root.signer(), device, None, 9),
+            ];
+            let from = Peer { device: DeviceId([1; 32]), person: beto };
+            a.inner.learn_claims(&from, claims, &mpsc::unbounded_channel().0).unwrap();
+            assert!(a.inner.store().has_revoked(&beto).unwrap());
+        }
+
+        // Al salir alguien, lo siguiente que escriba Ana estrena clave.
+        a.inner.publish(log, Payload::MemberRemove { member: other }).unwrap();
+
+        // Lo que llega hasta el siguiente evento: las claves van delante.
+        async fn keys_before(
+            rx: &mut mpsc::UnboundedReceiver<Msg>,
+            end: impl Fn(&Msg) -> bool,
+        ) -> Vec<crate::crypto::Key> {
+            rt::timeout(Duration::from_secs(20), async {
+                let mut all = Vec::new();
+                while let Some(msg) = rx.recv().await {
+                    if end(&msg) {
+                        return all;
+                    }
+                    if let Msg::Keys { keys, .. } | Msg::Secrets { keys, .. } = msg {
+                        all.extend(keys);
+                    }
+                }
+                panic!("se cortó la conexión");
+            })
+            .await
+            .expect("no llega el evento")
+        }
+        // Lo último que ha escrito Ana: delante puede ir su @, sin clave.
+        let last = || {
+            let clock = a.inner.store().clock(&log).unwrap().clock;
+            let seq = clock.iter().find(|(author, _)| author.0 == a.inner.me).unwrap().1;
+            move |m: &Msg| matches!(m, Msg::Push(raw) if Event::verify(raw.clone()).unwrap().body.seq == seq)
+        };
+        a.send_message(&server, Some(&channel), "uno", None).unwrap();
+        assert_eq!(!keys_before(&mut rx, last()).await.is_empty(), gets, "recién creada: {case}");
+        a.inner.learn_keys(log, vec![key]).unwrap();
+        a.send_message(&server, Some(&channel), "dos", None).unwrap();
+        assert_eq!(keys_before(&mut rx, last()).await.contains(&key), gets, "pedida antes: {case}");
+        let who = [hex(&carla.0)];
+        let id = a.calendar_put(&server, Some(&channel), None, "cita", "", 1_000, 2_000, false, 2, &who).unwrap();
+        let secret = a.inner.store().calendar_event(&log, &parse_id(&id).unwrap()).unwrap().unwrap().secret.unwrap();
+        let reserved = a.inner.store().private_key(&log, &secret).unwrap().unwrap();
+        assert_eq!(keys_before(&mut rx, last()).await.contains(&reserved), gets, "reservada al crearla: {case}");
+
+        let all = Msg::Summary { full: false, logs: vec![crate::proto::LogClock { log, clock: vec![] }] };
+        let ask_reserved = Msg::SecretRequest { log, ids: vec![secret] };
+        let (_e2, _c2, mut rx) = llama_y_oye(&a, 31, &[Msg::Version(version), ask, ask_reserved, all]).await;
+        let events = |m: &Msg| matches!(m, Msg::Events(_));
+        let got = keys_before(&mut rx, events).await;
+        assert_eq!(got.contains(&key), gets, "pedida después: {case}");
+        assert_eq!(got.contains(&reserved), gets, "reservada al pedirla: {case}");
+        a.shutdown().await;
+    }
+
     /// El código demuestra que el primer equipo está de baja. Un tercer equipo
     /// de Beto que estuvo apagado y no lo sabe conecta antes: no basta para
     /// volver a fiarse del robado. Sin prueba, o con una falsa, sí.
@@ -8334,5 +8963,72 @@ mod baja_tests {
         for n in [a, b] {
             n.shutdown().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod arreglo_e_tests {
+    use super::caught_up_with;
+
+    /// Un solo compañero no basta si hay otros conectados que aún no han
+    /// dicho qué tienen, o si alguno va por delante; un resumen vacío no da
+    /// a nadie por al día.
+    #[test]
+    fn al_dia_con_todos_los_conectados() {
+        // Nadie conectado comparte el servidor: no hay con quién comparar.
+        assert!(!caught_up_with(&[]));
+        // Uno con algo y no va por delante: al día.
+        assert!(caught_up_with(&[Some((false, true))]));
+        // Uno solo, con un resumen vacío: no basta.
+        assert!(!caught_up_with(&[Some((false, false))]));
+        // Otro conectado aún no ha dicho nada.
+        assert!(!caught_up_with(&[Some((false, true)), None]));
+        // Otro va por delante, aunque el primero no.
+        assert!(!caught_up_with(&[Some((false, true)), Some((true, true))]));
+        // Uno vacío y otro con algo, ninguno por delante: al día.
+        assert!(caught_up_with(&[Some((false, false)), Some((false, true))]));
+    }
+}
+
+/// Los perfiles de `REABRE_DIR`, hechos y cortados con la versión de antes: al
+/// abrirlos con esta se ve lo que esperaba. Lo pasa `reabre.mjs`.
+#[cfg(test)]
+mod reabre_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mide_reabrir() {
+        let Ok(dir) = std::env::var("REABRE_DIR") else { return };
+        let mut mal = Vec::new();
+        for caso in ["canal", "clave"] {
+            let dir = std::path::Path::new(&dir).join(caso);
+            let sitio = std::fs::read_to_string(dir.join("sitio")).unwrap();
+            let (server, canal) = sitio.split_once(' ').unwrap();
+            for vez in 1..=2 {
+                let n = Node::start(Config {
+                    data_dir: dir.clone(),
+                    network: Network::Local,
+                    db_key: None,
+                    audio: Some(Arc::new(crate::voice::SilentHost)),
+                    games: false,
+                })
+                .await
+                .unwrap();
+                let ve = || -> Vec<String> {
+                    n.messages(server, Some(canal), None, 200).unwrap().into_iter().map(|m| m.text).collect()
+                };
+                let nada_mas = ve();
+                rt::sleep(Duration::from_secs(5)).await;
+                let luego = ve();
+                println!("caso {caso}, apertura {vez}: {nada_mas:?}, a los 5 s {luego:?}");
+                if nada_mas != ["uno"] || luego != ["uno"] {
+                    mal.push(format!("caso {caso}, apertura {vez}"));
+                }
+                n.shutdown().await;
+                drop(n);
+                rt::sleep(Duration::from_millis(300)).await;
+            }
+        }
+        assert!(mal.is_empty(), "no se ve: {mal:?}");
     }
 }

@@ -21,13 +21,14 @@ export async function until(what, test, seconds = 20) {
   throw new Error(`no llegó a pasar: ${what} (${JSON.stringify(last)})`);
 }
 
-/** Arranca Chrome con un perfil vacío que se borra al salir. */
-export async function launch() {
+/** Arranca Chrome con un perfil vacío que se borra al salir, o con el de `dir` para volver a abrirlo. */
+export async function launch(dir = mkdtempSync(join(tmpdir(), 'friendzz-recorrido-')), extra = []) {
   const path = [process.env.CHROME, '/usr/bin/google-chrome', '/usr/bin/chromium']
     .filter(Boolean)
     .find(existsSync);
   if (!path) throw new Error('no encuentro Chrome: di dónde está con la variable CHROME');
-  const dir = mkdtempSync(join(tmpdir(), 'friendzz-recorrido-'));
+  // De una vez anterior quedaría el puerto viejo.
+  rmSync(join(dir, 'DevToolsActivePort'), { force: true });
   const child = spawn(
     path,
     [
@@ -42,6 +43,7 @@ export async function launch() {
       '--disable-background-timer-throttling',
       '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows',
+      ...extra,
       'about:blank',
     ],
     { stdio: 'ignore' },
@@ -87,7 +89,7 @@ export async function launch() {
       waiting.set(next, [end(ok), end(no)]);
       ws.send(JSON.stringify({ id: next++, method, params, sessionId }));
     });
-  return { send, on: (f) => listeners.push(f) };
+  return { send, on: (f) => listeners.push(f), dir, child };
 }
 
 const KEYS = { Escape: 27, Enter: 13, Tab: 9, ArrowRight: 39, ArrowLeft: 37, ' ': 32 };

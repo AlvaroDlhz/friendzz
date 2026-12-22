@@ -1685,6 +1685,7 @@ const messages: Messages = {
     'La première fois prend un peu plus de temps.',
   'Está tardando más de lo normal. Si tu conexión es lenta, espera un poco más. Si no avanza, reintenta: no se borra nada.':
     'Cela prend plus de temps que d’habitude. Si votre connexion est lente, attendez encore un peu. Si rien n’avance, réessayez : rien n’est supprimé.',
+  'Lleva un rato sin avanzar. Puedes esperar o reintentar: seguirá donde iba y no se borra nada.': 'Ça n’avance plus depuis un moment. Tu peux attendre ou réessayer : ça reprendra où ça en était et rien n’est supprimé.',
   'La descarga no se completó. Mira si tienes conexión y reintenta: no se borra nada.':
     'Le téléchargement est resté incomplet. Vérifiez votre connexion et réessayez : rien n’est supprimé.',
   'Si sigue igual, haz una captura de esta pantalla.':
@@ -1695,6 +1696,17 @@ const messages: Messages = {
   'Dibujar también con el dedo': 'Dessiner aussi avec le doigt',
   'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Désormais, le stylet dessine et le doigt déplace la vue.',
 
+  // Arranque y cuenta
+  'Estamos preparando tus datos para la versión nueva': 'Nous préparons tes données pour la nouvelle version',
+  'Solo pasa una vez. Es mejor no cerrar esta pestaña; si la cierras, seguirá donde iba al volver.': 'Cela n’arrive qu’une fois. Mieux vaut garder cet onglet ouvert ; si tu le fermes, tout reprendra là où ça s’était arrêté à ton retour.',
+  'Últimos pasos…': 'Dernières étapes…',
+  'aún no ha aceptado': 'il n’a pas encore accepté',
+  'aún no has apuntado tus 12 palabras': 'vous n’avez pas encore noté vos 12 mots',
+  'antes de aceptar, apunta tus 12 palabras': 'avant d’accepter, notez vos 12 mots',
+  'esas no son tus 12 palabras': 'ce ne sont pas vos 12 mots',
+  'este equipo aún no se ha puesto al día con el servidor': 'cet appareil n’est pas encore à jour avec le serveur',
+  'hazlo desde el equipo con el que tienes el servidor': 'faites-le depuis l’appareil avec lequel vous avez le serveur',
+  'para eliminarlo hacen falta tus 12 palabras': 'pour le supprimer, il faut vos 12 mots',
   // Teléfono
   'Sin conexión a internet. Lo que escribas se guarda aquí y saldrá cuando vuelva.': 'Pas de connexion à Internet. Ce que vous écrivez est gardé ici et partira à son retour.',
   'friendzz estaba en pausa. Los mensajes pendientes pueden tardar unos segundos en llegar.': 'friendzz était en pause. Les messages en attente peuvent mettre quelques secondes à arriver.',

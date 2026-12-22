@@ -1687,6 +1687,7 @@ const messages: Messages = {
     'Beim ersten Mal dauert es etwas länger.',
   'Está tardando más de lo normal. Si tu conexión es lenta, espera un poco más. Si no avanza, reintenta: no se borra nada.':
     'Das dauert länger als sonst. Wenn deine Verbindung langsam ist, warte noch etwas. Wenn es nicht weitergeht, versuch es erneut: Es wird nichts gelöscht.',
+  'Lleva un rato sin avanzar. Puedes esperar o reintentar: seguirá donde iba y no se borra nada.': 'Seit einer Weile geht es nicht voran. Du kannst warten oder es erneut versuchen: Es geht dort weiter, wo es war, und nichts wird gelöscht.',
   'La descarga no se completó. Mira si tienes conexión y reintenta: no se borra nada.':
     'Es konnte nicht vollständig geladen werden. Prüfe deine Verbindung und versuche es erneut: Es wird nichts gelöscht.',
   'Si sigue igual, haz una captura de esta pantalla.':
@@ -1697,6 +1698,17 @@ const messages: Messages = {
   'Dibujar también con el dedo': 'Auch mit dem Finger zeichnen',
   'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Jetzt zeichnet der Stift, und der Finger bewegt die Ansicht.',
 
+  // Arranque y cuenta
+  'Estamos preparando tus datos para la versión nueva': 'Wir bereiten deine Daten für die neue Version vor',
+  'Solo pasa una vez. Es mejor no cerrar esta pestaña; si la cierras, seguirá donde iba al volver.': 'Das passiert nur einmal. Lass diesen Tab am besten offen; wenn du ihn schließt, geht es beim nächsten Öffnen an derselben Stelle weiter.',
+  'Últimos pasos…': 'Letzte Schritte…',
+  'aún no ha aceptado': 'es hat noch nicht angenommen',
+  'aún no has apuntado tus 12 palabras': 'du hast deine 12 Wörter noch nicht aufgeschrieben',
+  'antes de aceptar, apunta tus 12 palabras': 'schreib vor dem Annehmen deine 12 Wörter auf',
+  'esas no son tus 12 palabras': 'das sind nicht deine 12 Wörter',
+  'este equipo aún no se ha puesto al día con el servidor': 'dieses Gerät ist mit dem Server noch nicht auf dem neuesten Stand',
+  'hazlo desde el equipo con el que tienes el servidor': 'mach das auf dem Gerät, mit dem du den Server hast',
+  'para eliminarlo hacen falta tus 12 palabras': 'zum Löschen brauchst du deine 12 Wörter',
   // Teléfono
   'Sin conexión a internet. Lo que escribas se guarda aquí y saldrá cuando vuelva.': 'Keine Internetverbindung. Was du schreibst, bleibt hier gespeichert und geht raus, sobald sie zurück ist.',
   'friendzz estaba en pausa. Los mensajes pendientes pueden tardar unos segundos en llegar.': 'friendzz war pausiert. Ausstehende Nachrichten können ein paar Sekunden brauchen.',

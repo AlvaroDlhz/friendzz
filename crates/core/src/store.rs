@@ -1,13 +1,14 @@
 //! Almacenamiento local en SQLite y reglas de validación de eventos.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
 };
 
 use data_encoding::BASE64;
 use iroh::SecretKey;
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
+use tracing::warn;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -18,17 +19,17 @@ use crate::{
     crypto::{self, Key, PqSigner},
     error::{Error, Result},
     event::{
-        AuthorId, By, DeviceId, DeviceProfile, pq_pin,
+        AuthorId, By, DeviceId, DeviceProfile, Known, MAX_KNOWN, chain_next, known_of, pq_pin,
         BoardItemId, ChannelId, DM_CHANNEL, EpochId, Event, EventBody, Id32,
         MAX_BOARD_ITEMS,
         Payload, STATUS_INVISIBLE, SignedEvent, SignedProfile, decode_body, dm_log_id, epoch_id,
         hex, open_payload, pq_sign_event, seal_payload, server_log_id, status_name, valid_artifact,
-        valid_board_put, valid_description, valid_emoji, valid_name, valid_poll,
-        valid_poll_vote, valid_text, MAX_CHANNELS, handle_from_name, handle_suffix, valid_handle,
+        valid_board_put, valid_emoji, valid_name, valid_poll,
+        valid_poll_vote, valid_text, handle_from_name, handle_suffix, valid_handle,
         valid_mentions, valid_task, valid_skill_edges, valid_wiki, wiki_votes_needed, now_ms, open_private, valid_calendar,
     },
     files::{
-        DEFAULT_FILE_LIMIT, FILE_LIMITS, FileRef, FileStore, PackRef, thumb_mime, valid_sticker,
+        DEFAULT_FILE_LIMIT, FileRef, FileStore, PackRef, thumb_mime, valid_sticker,
     },
     links::{self, LinkPreview},
     proto::LogClock,
@@ -40,6 +41,9 @@ use crate::{
         StickerRefView, StickerView, MentionView, PersonView, ThreadView, HostView,
     },
 };
+
+mod content;
+mod orders;
 
 /// Ajuste: de quién se descargan solas las imágenes.
 pub const AUTO_IMAGES: &str = "auto_images";
@@ -119,6 +123,116 @@ CREATE TABLE IF NOT EXISTS events(
     pq_sig BLOB,
     UNIQUE(log, author, seq)
 );
+-- Lo que se apunta de cada evento al guardarlo (`n` es el de `events`). Va
+-- aparte para no reescribir cada evento, con sus firmas, al actualizar una
+-- base anterior.
+CREATE TABLE IF NOT EXISTS arrivals(
+    n INTEGER PRIMARY KEY,
+    -- Huella de la historia de su autor hasta este evento.
+    chain BLOB NOT NULL,
+    -- Cuándo llegó: lo que se enseña es su hora o esta, si es anterior.
+    llegada INTEGER
+);
+-- Solo al actualizar una base anterior: los eventos que son órdenes, según
+-- se van recorriendo, para no recorrerlos todos otra vez al pasarlas a
+-- `orders`. Después queda vacía.
+CREATE TABLE IF NOT EXISTS orders_found(n INTEGER PRIMARY KEY, log BLOB NOT NULL);
+-- Lo que conocía quien firmó cada orden, alta o salida (`Known`): de cada
+-- autor, hasta qué número y con qué huella. Solo cuenta lo comprobado: tener
+-- ese evento con esa misma huella.
+CREATE TABLE IF NOT EXISTS known(
+    log BLOB NOT NULL,
+    signer BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    author BLOB NOT NULL,
+    upto INTEGER NOT NULL,
+    chain BLOB NOT NULL,
+    PRIMARY KEY(log, signer, seq, author)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS known_author ON known(log, author, upto);
+-- Autores con dos historias distintas, o de los que alguien dijo una huella
+-- que no es la suya. No se sabe cuál de los dos miente.
+CREATE TABLE IF NOT EXISTS forks(
+    log BLOB NOT NULL,
+    author BLOB NOT NULL,
+    signer BLOB NOT NULL,
+    PRIMARY KEY(log, author, signer)
+) WITHOUT ROWID;
+-- Las órdenes de cada servidor (también altas y salidas), aparte del
+-- contenido: de ellas sale quién manda, quién está y qué vale. `list`: si
+-- lleva detrás lo que conocía quien la firmó.
+CREATE TABLE IF NOT EXISTS orders(
+    n INTEGER PRIMARY KEY,
+    log BLOB NOT NULL,
+    author BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    list INTEGER NOT NULL,
+    -- A quién da de alta, si es un alta.
+    added BLOB
+);
+CREATE INDEX IF NOT EXISTS orders_log ON orders(log, author);
+CREATE INDEX IF NOT EXISTS orders_added ON orders(log, added) WHERE added IS NOT NULL;
+-- Quién es administrador ahora, según las órdenes.
+-- Qué cambia cada contenido (el cuerpo va cifrado): un mensaje, tarea,
+-- artículo o evento del calendario, un elemento del tablero, el @ de
+-- alguien. `child` si es una conversación colgada de `target`; `channel`, el
+-- canal en que crea algo; `kind`, de qué depende además (ver `content`).
+CREATE TABLE IF NOT EXISTS targets(
+    n INTEGER NOT NULL,
+    log BLOB NOT NULL,
+    target BLOB NOT NULL,
+    child INTEGER NOT NULL DEFAULT 0,
+    channel BLOB,
+    kind INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(n, target)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS targets_target ON targets(log, target);
+CREATE INDEX IF NOT EXISTS targets_channel ON targets(log, channel) WHERE channel IS NOT NULL;
+CREATE INDEX IF NOT EXISTS targets_kind ON targets(log, kind) WHERE kind != 0;
+-- De quien ya no está en un servidor, hasta qué número de cada autor suyo
+-- cuenta lo que firmó. Lo de quien no está ni aquí ni dentro no cuenta.
+CREATE TABLE IF NOT EXISTS reach(
+    log BLOB NOT NULL,
+    author BLOB NOT NULL,
+    upto INTEGER NOT NULL,
+    PRIMARY KEY(log, author)
+) WITHOUT ROWID;
+-- Quien está fuera de un servidor por una orden sin lista (expulsión, veto
+-- o salida de antes de las listas): de lo suyo cuenta lo firmado antes de
+-- `before_ts`, la hora de esa orden. En el equipo con que salió, si lo
+-- dice `reach`, manda `reach`.
+CREATE TABLE IF NOT EXISTS kept(
+    log BLOB NOT NULL,
+    person BLOB NOT NULL,
+    before_ts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(log, person)
+) WITHOUT ROWID;
+-- Si cada persona era administradora en cada evento suyo: con `author` a
+-- ceros, en lo que ninguna decisión conoce; con un autor, desde qué número
+-- de los suyos.
+CREATE TABLE IF NOT EXISTS admin_at(
+    log BLOB NOT NULL,
+    person BLOB NOT NULL,
+    author BLOB NOT NULL,
+    from_seq INTEGER NOT NULL,
+    admin INTEGER NOT NULL,
+    PRIMARY KEY(log, person, author, from_seq)
+) WITHOUT ROWID;
+-- Quién era dueño en cada evento suyo: de `from_seq` a `to_seq` de ese
+-- autor, o de cualquiera con `author` a ceros.
+CREATE TABLE IF NOT EXISTS owner_at(
+    log BLOB NOT NULL,
+    person BLOB NOT NULL,
+    author BLOB NOT NULL,
+    from_seq INTEGER NOT NULL,
+    to_seq INTEGER NOT NULL,
+    PRIMARY KEY(log, person, author, from_seq)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS admins(
+    log BLOB NOT NULL,
+    member BLOB NOT NULL,
+    PRIMARY KEY(log, member)
+) WITHOUT ROWID;
 -- Lo que llegó a un servidor cuando ya estaba en él, aunque su hora diga que
 -- es de antes de entrar: cuenta como no leído. Ver `note_late`.
 CREATE TABLE IF NOT EXISTS late(
@@ -469,11 +583,24 @@ CREATE TABLE IF NOT EXISTS epochs(
 ) WITHOUT ROWID;
 -- Eventos guardados cuyo contenido aún no se pudo aplicar: falta la clave
 -- de su época (epoch) o dependen de otro que está en esa situación.
+-- `due`: si espera a su hora (llegó con mucho adelanto), desde cuándo vale.
+-- Hasta entonces no se vuelve a mirar.
 CREATE TABLE IF NOT EXISTS pending(
     n INTEGER PRIMARY KEY,
     log BLOB NOT NULL,
-    epoch BLOB
+    epoch BLOB,
+    due INTEGER
 );
+-- Adjuntos de mensajes que siguen guardados, aunque ahora no se vean (su
+-- canal dejó de valer, por ejemplo): no se borran del disco. Solo salen al
+-- borrar de verdad el mensaje o el servidor.
+CREATE TABLE IF NOT EXISTS kept_files(
+    file_id BLOB NOT NULL,
+    log BLOB NOT NULL,
+    message BLOB NOT NULL,
+    PRIMARY KEY(file_id, message)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS kept_files_message ON kept_files(message);
 -- De lo que está en `pending`, lo que espera a un canal que aún no tengo: así
 -- solo se reintenta cuando ese canal llega.
 CREATE TABLE IF NOT EXISTS pending_channels(
@@ -672,6 +799,18 @@ const MAX_WAITING: i64 = 500;
 /// Lo mismo, de cada autor: que uno solo no ocupe el hueco de todos.
 const MAX_WAITING_AUTHOR: i64 = 50;
 
+/// Cuántos eventos de cada autor pueden esperar a la vez a su hora en un
+/// servidor o conversación (llegan con más de 48 horas de adelanto). Lo que
+/// no cabe no se guarda: se vuelve a pedir cuando venza lo que espera. Así
+/// nadie llena la espera con cosas fechadas dentro de un año.
+///
+/// No hay tope de todos juntos: unos pocos equipos con la hora adelantada a
+/// propósito lo llenarían, y entonces se rechazaría lo de cualquiera con el
+/// reloj algo adelantado. Con el tope de cada autor, lo de uno no quita sitio
+/// a los demás. Lo que se guarda de más crece con los autores, no sin límite:
+/// para tener más sitio hay que tener más equipos dentro.
+const MAX_EARLY_AUTHOR: i64 = 50;
+
 /// Cada cuánto cambia un autor la clave con la que cifra en un registro.
 const EPOCH_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const EPOCH_MAX_USES: i64 = 1000;
@@ -727,6 +866,49 @@ pub struct Applied {
     /// Clave de una época recién creada al escribir este evento; hay que
     /// dársela a los demás miembros.
     pub new_epoch: Option<Key>,
+    /// Qué cambió, si se recalculó con este evento. En una caja: casi
+    /// nunca hay.
+    pub changes: Option<Box<Changes>>,
+    /// Sus órdenes se recalculan al acabar la tanda.
+    pub deferred: bool,
+    /// Su número en `events`.
+    pub n: i64,
+}
+
+/// Lo que dejó una tanda en un servidor.
+#[derive(Debug, Clone)]
+pub struct BatchDone {
+    pub log: Id32,
+    /// Qué cambió, si cambió algo.
+    pub changes: Option<Changes>,
+    /// Las órdenes de la tanda que valen, en orden de llegada.
+    pub valid: Vec<Event>,
+}
+
+/// Lo que cambió al recalcular las órdenes de un servidor. Lo que hace el
+/// nodo (avisos, llamadas, archivos) depende de esto, no del evento que
+/// llegó: el estado puede cambiar por otro evento.
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    /// Quién ha entrado, sin contarme a mí.
+    pub joined: Vec<Id32>,
+    /// Quién ha quedado fuera, sin contarme a mí.
+    pub left: Vec<Id32>,
+    /// Si yo he entrado (`Some(true)`) o he quedado fuera (`Some(false)`).
+    pub me: Option<bool>,
+    /// Si quedé fuera por una expulsión o un veto, no por salir yo.
+    pub expelled: bool,
+    /// Canales que han dejado de valer.
+    pub channels_gone: Vec<ChannelId>,
+    /// Si algún canal ha empezado a valer.
+    pub channels_new: bool,
+    /// Si el servidor se ha eliminado o escondido.
+    pub deleted: bool,
+    /// Si el dueño lo ha eliminado de verdad, que no tiene vuelta atrás: lo
+    /// suyo ya no está guardado y sus adjuntos pueden irse del disco.
+    pub erased: bool,
+    /// El dueño nuevo, si ha cambiado.
+    pub owner: Option<Id32>,
 }
 
 /// Desde cuándo cuenta un @ que nadie eligió: después de cualquier fecha.
@@ -807,6 +989,9 @@ enum Step {
     },
     /// Se guarda, pero su contenido queda a la espera.
     Pending(Option<EpochId>),
+    /// Llega con mucho adelanto: se guarda y espera hasta esa hora, si su
+    /// autor no tiene ya demasiado esperando (ver `MAX_EARLY_AUTHOR`).
+    Early(u64),
     /// Se guarda sin leer: es de una versión más nueva.
     Unknown,
     /// Le falta el canal, si se sabe cuál.
@@ -869,6 +1054,9 @@ pub struct Store {
     /// Servidores de los que rechacé algo porque la espera estaba llena. Al
     /// hacerse sitio hay que volver a pedirlo: quien lo mandó no lo sabe.
     refused: HashSet<Id32>,
+    /// Mientras se recibe una tanda: servidores con órdenes nuevas, que se
+    /// recalculan una vez al acabarla.
+    batch: Option<BTreeMap<Id32, Vec<(i64, Event)>>>,
 }
 
 /// Clave en el formato de SQLCipher para claves ya derivadas.
@@ -981,6 +1169,12 @@ impl Store {
             if cfg!(target_family = "wasm") { "TRUNCATE" } else { "WAL" },
         )?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        if to_update(&db)? {
+            crate::progress::report(0, 0);
+        }
+        // De una vez: cada cambio por su cuenta espera al disco.
+        // Y si se corta, la base queda como estaba.
+        let up = db.unchecked_transaction()?;
         db.execute_batch(SCHEMA)?;
         // Lo que dejó una versión anterior que no conocía `pending_channels`:
         // filas de eventos que ya no esperan, y que ocuparían la espera.
@@ -1102,10 +1296,9 @@ impl Store {
         )?;
         if !has_file_kinds {
             db.execute_batch("ALTER TABLE messages ADD COLUMN file_kind INTEGER;")?;
-            let tx = db.unchecked_transaction()?;
             {
-                let mut q = tx.prepare("SELECT id, file FROM messages WHERE file IS NOT NULL")?;
-                let mut set = tx.prepare("UPDATE messages SET file_kind = ?2 WHERE id = ?1")?;
+                let mut q = db.prepare("SELECT id, file FROM messages WHERE file IS NOT NULL")?;
+                let mut set = db.prepare("UPDATE messages SET file_kind = ?2 WHERE id = ?1")?;
                 let mut rows = q.query([])?;
                 while let Some(r) = rows.next()? {
                     let (id, raw): (Id32, Vec<u8>) = (r.get(0)?, r.get(1)?);
@@ -1114,7 +1307,6 @@ impl Store {
                     }
                 }
             }
-            tx.commit()?;
         }
         // Bases creadas antes de los ajustes de servidor.
         for (table, column, decl) in [
@@ -1127,6 +1319,8 @@ impl Store {
             ("logs", "invites_ts", "INTEGER NOT NULL DEFAULT 0"),
             // El dueño eliminó el servidor.
             ("logs", "deleted", "INTEGER NOT NULL DEFAULT 0"),
+            // Desde cuándo lo escondió un borrado sin palabras.
+            ("logs", "hidden", "INTEGER NOT NULL DEFAULT 0"),
             // Cuándo se vetó a alguien y cuándo se le levantó el veto.
             ("member_times", "ban", "INTEGER NOT NULL DEFAULT 0"),
             ("member_times", "unban", "INTEGER NOT NULL DEFAULT 0"),
@@ -1134,6 +1328,11 @@ impl Store {
             ("invites", "expires", "INTEGER"),
             ("invites", "max_uses", "INTEGER"),
             ("invites", "uses", "INTEGER NOT NULL DEFAULT 0"),
+            // Bases de pruebas de este paso, de antes de mirar la hora en las
+            // órdenes sin lista. Se rellena al recalcular.
+            ("kept", "before_ts", "INTEGER NOT NULL DEFAULT 0"),
+            // Lo que espera a su hora, y hasta cuándo.
+            ("pending", "due", "INTEGER"),
         ] {
             let has: bool = db.query_row(
                 &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"),
@@ -1144,6 +1343,10 @@ impl Store {
                 db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
             }
         }
+        // Va después de añadir la columna a las bases anteriores.
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS pending_due ON pending(log, due) WHERE due IS NOT NULL;",
+        )?;
         // Bases creadas antes de los stickers.
         let has_packs: bool = db.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'pack_id'",
@@ -1165,10 +1368,9 @@ impl Store {
         )?;
         if !has_gifs {
             db.execute_batch("ALTER TABLE messages ADD COLUMN gif INTEGER;")?;
-            let tx = db.unchecked_transaction()?;
             {
-                let mut q = tx.prepare("SELECT id, file FROM messages WHERE file_kind = ?1")?;
-                let mut set = tx.prepare("UPDATE messages SET gif = 1 WHERE id = ?1")?;
+                let mut q = db.prepare("SELECT id, file FROM messages WHERE file_kind = ?1")?;
+                let mut set = db.prepare("UPDATE messages SET gif = 1 WHERE id = ?1")?;
                 let mut rows = q.query([FILE_IMAGE])?;
                 while let Some(r) = rows.next()? {
                     let (id, raw): (Id32, Vec<u8>) = (r.get(0)?, r.get(1)?);
@@ -1177,7 +1379,6 @@ impl Store {
                     }
                 }
             }
-            tx.commit()?;
         }
         // Bases creadas antes de las encuestas.
         let has_polls: bool = db.query_row(
@@ -1255,9 +1456,24 @@ impl Store {
              CREATE INDEX IF NOT EXISTS messages_pack ON messages(pack_id) WHERE pack_id IS NOT NULL;
              CREATE INDEX IF NOT EXISTS messages_gif ON messages(ts) WHERE gif = 1;",
         )?;
+        up.commit()?;
+        // Bases de antes de las huellas y de la hora de llegada: se apuntan una
+        // vez.
+        fill_arrivals(&db)?;
+        // Una base nueva no tiene órdenes ni contenido que recoger.
+        db.execute(
+            "INSERT OR IGNORE INTO meta(key, value)
+             SELECT 'orders_filled', X'31' WHERE NOT EXISTS(SELECT 1 FROM events)",
+            [],
+        )?;
+        db.execute(
+            "INSERT OR IGNORE INTO meta(key, value)
+             SELECT 'targets_filled', X'31' WHERE NOT EXISTS(SELECT 1 FROM events)",
+            [],
+        )?;
+        let store = Store { db, files: None, refused: HashSet::new(), batch: None };
         // Bases creadas antes de la pestaña de enlaces: los de los mensajes
         // ya guardados se recogen una vez.
-        let store = Store { db, files: None, refused: HashSet::new() };
         if !store.flag(LINKS_INDEXED)? {
             let tx = store.db.unchecked_transaction()?;
             {
@@ -1274,6 +1490,17 @@ impl Store {
             }
             tx.commit()?;
             store.set_flag(LINKS_INDEXED, true)?;
+        }
+        // Bases de antes de guardar aparte los adjuntos: los de los mensajes
+        // que hay se apuntan una vez.
+        if !store.flag(FILES_KEPT)? {
+            store.db.execute_batch(
+                "INSERT OR IGNORE INTO kept_files(file_id, log, message)
+                     SELECT file_id, log, id FROM messages WHERE file_id IS NOT NULL;
+                 INSERT OR IGNORE INTO kept_files(file_id, log, message)
+                     SELECT pack_id, log, id FROM messages WHERE pack_id IS NOT NULL;",
+            )?;
+            store.set_flag(FILES_KEPT, true)?;
         }
         // Bases de antes de que se guardara lo leído: lo que ya había se da
         // por leído, en vez de avisar de todo el historial.
@@ -1584,6 +1811,7 @@ impl Store {
         let mut q = self.db.prepare(
             "SELECT file_id FROM messages WHERE file_id IS NOT NULL
              UNION SELECT pack_id FROM messages WHERE pack_id IS NOT NULL
+             UNION SELECT file_id FROM kept_files
              UNION SELECT id FROM packs
              UNION SELECT file_id FROM gif_favs
              UNION SELECT file_id FROM pack_files",
@@ -1727,12 +1955,21 @@ impl Store {
     /// Añade la firma post-cuántica a mis eventos anteriores a que
     /// existiera, para que los demás los sigan aceptando.
     pub fn resign_own(&mut self, me: &DeviceId, pq: &PqSigner) -> Result<()> {
+        // Hasta dónde ya se miró: lo que se guarda después casi siempre la
+        // trae, y mirarlo todo en cada arranque tarda con mucho historial.
+        let from: i64 = self
+            .db
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![PQ_SIGNED], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0);
+        let last: i64 = self.db.query_row("SELECT COALESCE(MAX(n), 0) FROM events", [], |r| r.get(0))?;
         let tx = self.db.transaction()?;
         {
+            // `+author`: por número, no por el índice del autor.
             let mut q =
-                tx.prepare("SELECT n, body FROM events WHERE author = ?1 AND pq_sig IS NULL")?;
+                tx.prepare("SELECT n, body FROM events WHERE n > ?2 AND +author = ?1 AND pq_sig IS NULL")?;
             let rows: Vec<(i64, Vec<u8>)> = q
-                .query_map(params![me.0], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map(params![me.0, from], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             for (n, body) in rows {
                 tx.execute(
@@ -1740,6 +1977,10 @@ impl Store {
                     params![pq_sign_event(pq, &body), n],
                 )?;
             }
+        }
+        // De vez en cuando, para no escribir en cada arranque.
+        if last - from > 500 {
+            set_pq_signed(&tx, last)?;
         }
         tx.commit()?;
         Ok(())
@@ -3090,6 +3331,208 @@ impl Store {
     }
 
     /// Indica si `theirs` contiene eventos que yo no tengo.
+    /// Este equipo ya tiene todo lo que otro le dijo tener de ese servidor:
+    /// desde aquí puede dar órdenes en él.
+    pub fn mark_caught_up(&self, log: &Id32) -> Result<()> {
+        mark_caught_up(&self.db, log)
+    }
+
+    /// Si este equipo ya se puso al día con ese servidor alguna vez.
+    pub fn is_caught_up(&self, log: &Id32) -> Result<bool> {
+        caught_up(&self.db, log)
+    }
+
+    // ── Borrar y ceder con las palabras (apartado 6) ────────────────────
+
+    /// Mi declaración `Root`, tal como se guarda, si es la que vale.
+    pub fn root_claim(&self, person: &Id32) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT c.data FROM claims c JOIN accounts a ON a.person = c.person AND a.root = c.root
+                 WHERE c.person = ?1 AND c.kind = 0 LIMIT 1",
+                params![person],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Mis servidores, de los que estoy al día, donde aún no he escrito mi
+    /// `OwnerRoot`. Solo los escribe el primer equipo, en los que creó él.
+    pub fn owner_roots_due(&self, device: &DeviceId) -> Result<Vec<Id32>> {
+        let me = self.own_person(device)?;
+        if device.0 != me || self.root_claim(&me)?.is_none() {
+            return Ok(Vec::new());
+        }
+        let servers: Vec<Id32> = {
+            let mut q = self.db.prepare(
+                "SELECT id FROM logs WHERE kind = ?1 AND owner = ?2 AND gone = 0 AND deleted = 0",
+            )?;
+            q.query_map(params![KIND_SERVER, me], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let mut out = Vec::new();
+        for log in servers {
+            if !caught_up(&self.db, &log)? {
+                continue;
+            }
+            let orders = load_orders(&self.db, &log)?;
+            let mine = orders.iter().any(|o| o.person == me && matches!(o.payload, Payload::OwnerRoot { .. }));
+            let created = orders.iter().any(|o| {
+                o.person == me && o.seq == 1 && o.author == AuthorId::first_of(&me)
+                    && matches!(o.payload, Payload::ServerCreate { .. })
+            });
+            if created && !mine {
+                out.push(log);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Si ya escribí mi `OwnerRoot` en ese servidor: desde ahí borrarlo pide
+    /// las palabras.
+    pub fn has_owner_root(&self, log: &Id32, person: &Id32) -> Result<bool> {
+        Ok(load_orders(&self.db, log)?
+            .iter()
+            .any(|o| &o.person == person && matches!(o.payload, Payload::OwnerRoot { .. })))
+    }
+
+    /// El dueño de ahora: `(turno, equipo con la pluma, huella anterior)`.
+    pub fn owner_turn(&self, log: &Id32) -> Result<Option<(u32, AuthorId, Id32)>> {
+        let st = orders::compute(log, load_orders(&self.db, log)?);
+        Ok(st.turns.last().map(|t| ((st.turns.len() - 1) as u32, t.pen, t.prev)))
+    }
+
+    /// La última propuesta del dueño de ahora, a quién y su identificador.
+    pub fn owner_offer(&self, log: &Id32) -> Result<Option<(Id32, Id32)>> {
+        let st = orders::compute(log, load_orders(&self.db, log)?);
+        let orders = load_orders(&self.db, log)?;
+        let last = orders
+            .iter()
+            .filter(|o| o.person == st.owner && st.owner_at(&o.person, &o.author, o.seq))
+            .filter_map(|o| match &o.payload {
+                Payload::OwnerOffer { to } => Some((o.mts, o.author, o.seq, o.id, *to)),
+                _ => None,
+            })
+            .max_by_key(|(mts, author, seq, ..)| (*mts, *author, *seq));
+        Ok(last.and_then(|(.., id, to)| to.map(|to| (id, to))))
+    }
+
+    /// La respuesta con que `person` aceptó esa propuesta, si no se retiró
+    /// después.
+    pub fn owner_answer(&self, log: &Id32, offer: &Id32, person: &Id32) -> Result<Option<Id32>> {
+        let orders = load_orders(&self.db, log)?;
+        let last = orders
+            .iter()
+            .filter(|o| &o.person == person)
+            .filter_map(|o| match &o.payload {
+                Payload::OwnerAnswer { offer: x, claim } if x == offer => Some((o.mts, o.author, o.seq, o.id, claim.is_some())),
+                _ => None,
+            })
+            .max_by_key(|(mts, author, seq, ..)| (*mts, *author, *seq));
+        Ok(last.filter(|x| x.4).map(|x| x.3))
+    }
+
+    /// Hasta dónde llega cada equipo de una persona en un registro, con la
+    /// huella de su cadena.
+    pub fn last_of(&self, log: &Id32, person: &Id32) -> Result<Vec<(AuthorId, u64, Id32)>> {
+        let rows: Vec<(AuthorId, u64)> = {
+            let mut q = self.db.prepare(
+                "SELECT e.author, MAX(e.seq) FROM events e LEFT JOIN authors a ON a.author = e.author
+                 WHERE e.log = ?1 AND COALESCE(a.person, e.author) = ?2 GROUP BY e.author",
+            )?;
+            q.query_map(params![log, person], |r| Ok((AuthorId(r.get(0)?), r.get::<_, i64>(1)? as u64)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut out = Vec::new();
+        for (author, seq) in rows {
+            if let Some(chain) = chain_at(&self.db, log, &author, seq)? {
+                out.push((author, seq, chain));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Los servidores escondidos por un borrado sin palabras hace más de 30
+    /// días se borran de verdad.
+    pub fn purge_hidden(&mut self, now: u64) -> Result<usize> {
+        const KEEP_MS: u64 = 30 * 24 * 3600 * 1000;
+        let logs: Vec<Id32> = {
+            let mut q = self.db.prepare("SELECT id FROM logs WHERE hidden != 0 AND deleted = 0 AND hidden < ?1")?;
+            q.query_map(params![now.saturating_sub(KEEP_MS).min(i64::MAX as u64) as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let tx = self.db.transaction()?;
+        for log in &logs {
+            delete_server(&tx, log)?;
+        }
+        tx.commit()?;
+        Ok(logs.len())
+    }
+
+    /// Fija, con lo que conozco, lo que deja a alguien fuera de un servidor
+    /// mío por una orden sin lista, con un sello que no saca a nadie
+    /// (`stale_payloads`). Una vez por persona: lo nuevo ya lleva lista. La
+    /// lista solo conoce de esa persona lo de antes de la orden vieja
+    /// (`sealed_upto`): lo que escribió después no pasa a contar.
+    ///
+    /// Sirve desde cualquier equipo del dueño que esté al día; el nodo lo
+    /// repite al ponerse al día (`stale_to_resign`). Si falla un servidor,
+    /// se apunta y se sigue con los demás.
+    pub fn resign_stale(&mut self, sk: &SecretKey, pq: &PqSigner, now: u64) -> Result<usize> {
+        let device = DeviceId(*sk.public().as_bytes());
+        let me = self.own_person(&device)?;
+        let servers: Vec<Id32> = {
+            let mut q = self.db.prepare(
+                "SELECT id FROM logs WHERE kind = ?1 AND owner = ?2 AND gone = 0 AND deleted = 0",
+            )?;
+            q.query_map(params![KIND_SERVER, me], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let mut done = 0;
+        for log in servers {
+            match self.resign_stale_in(sk, pq, log, now) {
+                Ok(n) => done += n,
+                Err(e) => warn!("no se pudieron volver a firmar las expulsiones de {}: {e}", hex(&log)),
+            }
+        }
+        Ok(done)
+    }
+
+    /// Las expulsiones y vetos sin lista que tendría que volver a firmar,
+    /// por servidor mío con el que estoy al día. Es lo que hace
+    /// `resign_stale` al arrancar, para el nodo al ponerse al día: así no
+    /// espera a la siguiente recarga ni al primer equipo del dueño.
+    pub fn stale_to_resign(&self, me: &Id32) -> Result<Vec<(Id32, Payload)>> {
+        let servers: Vec<Id32> = {
+            let mut q = self.db.prepare_cached(
+                "SELECT id FROM logs WHERE kind = ?1 AND owner = ?2 AND gone = 0 AND deleted = 0",
+            )?;
+            q.query_map(params![KIND_SERVER, me], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        let mut out = Vec::new();
+        for log in servers {
+            if !caught_up(&self.db, &log)? {
+                continue;
+            }
+            let st = orders::compute(&log, load_orders(&self.db, &log)?);
+            out.extend(stale_payloads(st).into_iter().map(|p| (log, p)));
+        }
+        Ok(out)
+    }
+
+    /// `resign_stale` en un servidor: cuántas volvió a firmar.
+    fn resign_stale_in(&mut self, sk: &SecretKey, pq: &PqSigner, log: Id32, now: u64) -> Result<usize> {
+        if !caught_up(&self.db, &log)? {
+            return Ok(0);
+        }
+        let st = orders::compute(&log, load_orders(&self.db, &log)?);
+        let mut done = 0;
+        for payload in stale_payloads(st) {
+            self.append(sk, pq, log, payload, now)?;
+            done += 1;
+        }
+        Ok(done)
+    }
+
     pub fn is_behind(&self, log: &Id32, theirs: &[(AuthorId, u64)]) -> Result<bool> {
         let mine: HashMap<AuthorId, u64> = self.clock(log)?.clock.into_iter().collect();
         Ok(theirs
@@ -3102,10 +3545,22 @@ impl Store {
     /// Todo lo que tengo a medio escribir.
     pub fn drafts(&self) -> Result<Vec<DraftView>> {
         let some_hex = |raw: Vec<u8>| (!raw.is_empty()).then(|| hex(&raw));
+        // Los de un sitio que ya no está no se enseñan, pero se guardan: si
+        // lo que lo quitó era provisional, vuelven con él.
         let mut q = self.db.prepare(
-            "SELECT log, channel, thread, kind, text, caret, reply_to FROM drafts ORDER BY rowid",
+            "SELECT d.log, d.channel, d.thread, d.kind, d.text, d.caret, d.reply_to FROM drafts d
+             WHERE NOT EXISTS(SELECT 1 FROM logs l WHERE l.id = d.log AND l.gone != 0)
+               AND NOT EXISTS(SELECT 1 FROM meta WHERE key = 'hidden:' || hex(d.log))
+               AND (length(d.channel) = 0
+                    OR NOT EXISTS(SELECT 1 FROM logs l WHERE l.id = d.log AND l.kind = ?1)
+                    OR EXISTS(SELECT 1 FROM channels c WHERE c.log = d.log AND c.id = d.channel AND c.deleted = 0))
+               AND (length(d.thread) = 0
+                    OR EXISTS(SELECT 1 FROM messages m WHERE m.id = d.thread AND m.log = d.log)
+                    OR EXISTS(SELECT 1 FROM tasks t WHERE t.id = d.thread AND t.log = d.log)
+                    OR EXISTS(SELECT 1 FROM wiki w WHERE w.id = d.thread AND w.log = d.log))
+             ORDER BY d.rowid",
         )?;
-        let rows = q.query_map([], |r| {
+        let rows = q.query_map(params![KIND_SERVER], |r| {
             let kind: String = r.get(3)?;
             Ok(DraftView {
                 chat: some_hex(r.get(0)?),
@@ -3171,6 +3626,11 @@ impl Store {
         let author = by.map_or(AuthorId::first_of(&me), |by| by.author());
         let seq = max_seq(&self.db, &log, &author)? + 1;
         let mut new_epoch = None;
+        let ts = if payload.is_content() {
+            content::sign_ts(&self.db, &log, &payload, &me, now)?
+        } else {
+            now
+        };
         let payload = if payload.is_content() {
             let (key, new) = self.current_epoch(&log, now)?;
             new_epoch = new.then_some(key);
@@ -3178,7 +3638,28 @@ impl Store {
         } else {
             payload
         };
-        let event = Event::create(
+        let is_server = log_info(&self.db, &log)?.is_some_and(|i| i.is_server)
+            || matches!(payload, Payload::ServerCreate { .. });
+        // Desde fuera no se escribe: se guardaría sin contar.
+        if is_server && !is_order(&payload) && !is_member(&self.db, &log, &me)? {
+            return Err(Error::Forbidden);
+        }
+        // Sin haberse puesto al día, una orden no conocería lo de los demás:
+        // un cese desde un equipo recién añadido anularía todo lo del cesado.
+        // Salir vale siempre.
+        if is_server
+            && is_order(&payload)
+            && !matches!(payload, Payload::ServerCreate { .. } | Payload::MemberLeave)
+            && !caught_up(&self.db, &log)?
+        {
+            return Err(Error::Invalid("este equipo aún no se ha puesto al día con el servidor"));
+        }
+        let known = if is_server && is_order(&payload) {
+            Some(build_known(&self.db, &log, &author, &payload)?)
+        } else {
+            None
+        };
+        let event = Event::create_with(
             sk,
             pq,
             by,
@@ -3186,11 +3667,13 @@ impl Store {
                 log,
                 author,
                 seq,
-                ts: now,
+                ts,
                 payload,
             },
+            known.as_ref(),
         );
-        match self.ingest(&event, &me, now)? {
+        // Lo mío vale ya, aunque haya una tanda abierta.
+        match self.ingest_now(&event, &me, now, false)? {
             Ingest::Applied(mut a) => {
                 a.new_epoch = new_epoch;
                 Ok((event, a))
@@ -3267,39 +3750,43 @@ impl Store {
         let Some(info) = log_info(&tx, log)? else {
             return Ok(Vec::new());
         };
-        // Lo que espera a un canal que sigue sin llegar no se mira.
-        let rows: Vec<(i64, Id32, Vec<u8>)> = {
+        // Solo se mira lo que puede haber cambiado: no lo que espera a un
+        // canal que sigue sin llegar, ni a una clave que sigue sin estar, ni
+        // a una hora que aún no ha llegado.
+        let rows: Vec<(i64, Id32, Vec<u8>, Option<i64>, Option<i64>)> = {
             let mut q = tx.prepare(
-                "SELECT p.n, e.id, e.body FROM pending p JOIN events e ON e.n = p.n
+                "SELECT p.n, e.id, e.body, a.llegada, p.due FROM pending p JOIN events e ON e.n = p.n
+                 LEFT JOIN arrivals a ON a.n = p.n
                  LEFT JOIN pending_channels w ON w.n = p.n
                  WHERE p.log = ?1 AND (w.channel IS NULL OR EXISTS(
                      SELECT 1 FROM channels c WHERE c.log = ?1 AND c.id = w.channel))
+                 AND (p.epoch IS NULL OR EXISTS(
+                     SELECT 1 FROM epochs k WHERE k.log = ?1 AND k.id = p.epoch))
+                 AND (p.due IS NULL OR p.due <= ?2)
                  ORDER BY p.n",
             )?;
-            q.query_map(params![log], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<rusqlite::Result<_>>()?
+            q.query_map(params![log, sql_time(now)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
         };
         let mut out = Vec::new();
-        // Mientras quede alguno anterior sin clave, sin poder leerse o sin su
-        // canal, los que dependan de un mensaje que no está siguen esperando.
-        let skipped: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_channels w WHERE w.log = ?1 AND NOT EXISTS(
-                 SELECT 1 FROM channels c WHERE c.log = ?1 AND c.id = w.channel))",
-            params![log],
-            |r| r.get(0),
-        )?;
-        let mut blocked = skipped || has_unknown(&tx, log)?;
-        for (n, id, body) in rows {
+        // Lo que no encuentra su mensaje no espera: queda apuntado a qué se
+        // refiere y se aplica cuando ese mensaje llegue.
+        for (n, id, body, llegada, due) in rows {
             let mut done = true;
+            // Su hora ya llegó: si sigue esperando, es por otra cosa, y no
+            // debe volver a salir como vencido. Si aún es por la hora, se
+            // vuelve a apuntar abajo.
+            if due.is_some() {
+                tx.execute("UPDATE pending SET due = NULL WHERE n = ?1", params![n])?;
+            }
             if let Some(mut b) = decode_body(&body) {
                 let author = person_of(&tx, &b.author)?;
                 let content = match &b.payload {
                     Payload::Sealed { epoch, data } => match epoch_key(&tx, log, epoch)? {
                         Some(key) => open_payload(&key, &b.log, &b.author, b.seq, data),
-                        None => {
-                            blocked = true;
-                            continue;
-                        }
+                        None => continue,
                     },
                     p if p.is_content() => Some(p.clone()),
                     _ => None,
@@ -3309,31 +3796,35 @@ impl Store {
                         "INSERT OR IGNORE INTO unknown(n, log) VALUES(?1, ?2)",
                         params![n, log],
                     )?;
-                    blocked = true;
                 } else if let Some(content) = content {
-                    let ts = b.ts.min(now);
-                    if info.is_server
-                        && !matches!(content, Payload::Delete { .. })
-                        && silenced_until(&tx, &b.log, &author, ts)?.is_some()
-                    {
-                        unpend(&tx, n)?;
-                        continue;
-                    }
-                    match apply_content(&tx, &b.log, &author, &id, &content, info.is_server, ts)?
-                    {
+                    let stored = content::Stored {
+                        n,
+                        id: &id,
+                        log: &b.log,
+                        author: &b.author,
+                        person: &author,
+                        seq: b.seq,
+                        ts: b.ts,
+                        shown: b.ts.min(llegada.map_or(now, |l| l as u64)),
+                        now,
+                    };
+                    match content::touch(&tx, &stored, &content, info.is_server)? {
                         Outcome::Applied => {
                             b.payload = content;
                             out.push((id, b));
                         }
-                        Outcome::NoTarget if blocked => done = false,
-                        // Lo que va detrás y no encuentra su mensaje puede
-                        // depender de este: también espera.
                         Outcome::TooBig => {
                             done = false;
-                            blocked = true;
+                            // Si sigue siendo por la hora, se apunta cuándo
+                            // vence: hasta entonces no se vuelve a mirar. Así
+                            // también se apuntan los que esperaban de antes
+                            // de esta columna.
+                            tx.execute(
+                                "UPDATE pending SET due = ?1 WHERE n = ?2",
+                                params![content::due_at(b.ts, now).map(sql_time), n],
+                            )?;
                         }
                         Outcome::NotReady => {
-                            blocked = true;
                             done = false;
                             if let Some(channel) = waits_for(&content) {
                                 wait_for_channel(&tx, n, log, &channel)?;
@@ -3351,6 +3842,27 @@ impl Store {
         Ok(out)
     }
 
+    /// Servidores y conversaciones con algo que esperaba a su hora y ya le
+    /// ha llegado: hay que llamar a `apply_pending` en cada uno.
+    pub fn due_logs(&self, now: u64) -> Result<Vec<Id32>> {
+        let mut q = self
+            .db
+            .prepare("SELECT DISTINCT log FROM pending WHERE due IS NOT NULL AND due <= ?1")?;
+        let rows = q.query_map(params![sql_time(now)], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Cuándo vence lo próximo que espera a su hora, después de `now`, si
+    /// hay algo.
+    pub fn next_due(&self, now: u64) -> Result<Option<u64>> {
+        let due: Option<i64> = self.db.query_row(
+            "SELECT MIN(due) FROM pending WHERE due IS NOT NULL AND due > ?1",
+            params![sql_time(now)],
+            |r| r.get(0),
+        )?;
+        Ok(due.map(|d| d.max(0) as u64))
+    }
+
     /// Hay eventos guardados que esta versión no sabe leer.
     pub fn has_unknown(&self) -> Result<bool> {
         Ok(self
@@ -3360,10 +3872,33 @@ impl Store {
             .is_some())
     }
 
+    /// Rehace una tanda del contenido de antes de actualizar. Devuelve si
+    /// queda más. `skip`: los registros que han fallado, hasta volver a abrir.
+    pub fn redo_step(&mut self, skip: &mut HashSet<Id32>) -> Result<bool> {
+        content::redo_step(&self.db, skip, content::REDO_LIVE)
+    }
+
     /// Vuelve a intentar los eventos que una versión anterior guardó sin
     /// entender. Se llama al arrancar: tras actualizar, lo que ahora sí se
     /// sabe leer se aplica, por orden de llegada.
     pub fn retry_unknown(&mut self, me: &Id32, now: u64) -> Result<()> {
+        // Preparar una base de una versión anterior no debe impedir abrir:
+        // si algo falla se apunta y se reintenta al volver a abrir.
+        if let Err(e) = content::fill_targets(&self.db, now) {
+            warn!("no se pudo apuntar el contenido de antes: {e}");
+        }
+        // Con las órdenes ya al día se sabe qué cuenta: el contenido de antes
+        // se rehace con la regla nueva con la app ya abierta (`redo_step`).
+        // Si alguna no se pudo preparar, no se rehace nada: se haría con lo
+        // que cuenta mal y se borrarían las marcas. Se deja para el siguiente
+        // arranque.
+        match fill_orders(&self.db, me) {
+            Ok(true) => {}
+            Ok(false) => {
+                warn!("faltan órdenes de antes por preparar: el contenido se rehará al volver a abrir")
+            }
+            Err(e) => warn!("no se pudieron preparar las órdenes de antes: {e}"),
+        }
         let tx = self.db.transaction()?;
         let rows: Vec<(i64, Id32, Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = {
             let mut q = tx.prepare(
@@ -3393,7 +3928,7 @@ impl Store {
             let info = log_info(&tx, &b.log)?;
             let is_server = info.as_ref().is_some_and(|i| i.is_server);
             let step = match &info {
-                Some(info) => match apply_event(&tx, &ev, info, false, me, b.ts.min(now))? {
+                Some(info) => match apply_event(&tx, &ev, info, false, me, n, now)? {
                     Effect::Go { step, .. } => step,
                     Effect::Stop(_) => None,
                 },
@@ -3409,6 +3944,31 @@ impl Store {
                 Some(Step::Unknown) => continue,
                 Some(Step::Pending(epoch)) => {
                     pend(epoch)?;
+                }
+                // Ya está guardado: espera a su hora aunque su autor tenga
+                // mucho esperando, o se perdería.
+                Some(Step::Early(due)) => {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO pending(n, log, epoch, due) VALUES(?1, ?2, NULL, ?3)",
+                        params![n, b.log, sql_time(due)],
+                    )?;
+                }
+                // Una orden que antes no se entendía cuenta con las demás.
+                None if is_server && is_order(&b.payload) => {
+                    let known = known_of(&ev.raw.body);
+                    let added = match &b.payload {
+                        Payload::MemberAdd { member } => Some(*member),
+                        _ => None,
+                    };
+                    tx.execute(
+                        "INSERT OR IGNORE INTO orders(n, log, author, seq, list, added)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![n, b.log, b.author.0, b.seq as i64, known.is_some(), added],
+                    )?;
+                    if let Some(known) = known {
+                        store_known(&tx, &ev, &known)?;
+                    }
+                    recompute(&tx, &b.log, me)?;
                 }
                 // Le falta su canal: espera como si acabara de llegar. Ya está
                 // guardado, así que aunque la espera esté llena no se rechaza:
@@ -3436,17 +3996,60 @@ impl Store {
 
     /// Valida un evento con la firma ya comprobada y lo incorpora.
     pub fn ingest(&mut self, ev: &Event, me: &Id32, now: u64) -> Result<Ingest> {
+        let defer = self.batch.is_some();
+        self.ingest_now(ev, me, now, defer)
+    }
+
+    fn ingest_now(&mut self, ev: &Event, me: &Id32, now: u64, defer: bool) -> Result<Ingest> {
         note_host(&self.db, ev)?;
         let tx = self.db.transaction()?;
         let mut full = false;
-        let out = ingest_tx(&tx, ev, me, now, &mut full)?;
-        if matches!(out, Ingest::Applied(_)) {
+        let out = ingest_tx(&tx, ev, me, now, &mut full, defer)?;
+        if let Ingest::Applied(a) = &out {
             tx.commit()?;
+            if a.deferred
+                && let Some(batch) = &mut self.batch
+            {
+                let orders = batch.entry(ev.body.log).or_default();
+                if is_order(&ev.body.payload) {
+                    orders.push((a.n, ev.clone()));
+                }
+            }
         }
         if full {
             self.refused.insert(ev.body.log);
         }
         Ok(out)
+    }
+
+    /// Empieza una tanda: las órdenes que lleguen se recalculan una sola vez
+    /// por servidor, en `end_batch`.
+    pub fn begin_batch(&mut self) {
+        self.batch.get_or_insert_with(BTreeMap::new);
+    }
+
+    /// Acaba la tanda: recalcula cada servidor que recibió órdenes y dice qué
+    /// cambió en cada uno. Si uno falla, sigue con los demás.
+    pub fn end_batch(&mut self, me: &Id32) -> Vec<BatchDone> {
+        let logs = self.batch.take().unwrap_or_default();
+        let mut out = Vec::new();
+        for (log, orders) in logs {
+            let done = (|| -> Result<(Option<Changes>, HashSet<i64>)> {
+                let tx = self.db.transaction()?;
+                let done = recompute(&tx, &log, me)?;
+                tx.commit()?;
+                Ok(done)
+            })();
+            match done {
+                Ok((changes, valid)) => out.push(BatchDone {
+                    log,
+                    changes,
+                    valid: orders.into_iter().filter(|(n, _)| valid.contains(n)).map(|(_, ev)| ev).collect(),
+                }),
+                Err(e) => warn!("no se pudieron recalcular las órdenes de {}: {e}", hex(&log)),
+            }
+        }
+        out
     }
 
     /// Si de ese servidor se rechazó algo por tener la espera llena desde
@@ -4373,10 +4976,12 @@ impl Store {
     }
 
     /// Si el dueño eliminó ese servidor.
+    /// Si se eliminó o se escondió sin palabras: para entrar y para la
+    /// pantalla es lo mismo.
     pub fn server_deleted(&self, log: &Id32) -> Result<bool> {
         Ok(self
             .db
-            .query_row("SELECT deleted FROM logs WHERE id = ?1", params![log], |r| {
+            .query_row("SELECT deleted OR hidden != 0 FROM logs WHERE id = ?1", params![log], |r| {
                 r.get::<_, i64>(0)
             })
             .optional()?
@@ -5080,12 +5685,13 @@ impl Store {
                 if let Some(Payload::Private { secret: s, data }) = &content
                     && *s == secret
                 {
-                    let ts = b.ts.min(now);
-                    let author = person_of(&tx, &b.author)?;
-                    match apply_private(&tx, log, &author, &event, s, data, info.is_server, ts)? {
-                        Outcome::Applied => out.push(event),
-                        // Falta el canal: sigue esperando.
-                        Outcome::NotReady => keep = true,
+                    let _ = data;
+                    // Se aplica como lo demás (con su hora firmada y su
+                    // destino), para que al rehacerlo no se pierda.
+                    match content::retouch(&tx, &event, info.is_server, now)? {
+                        Some(Outcome::Applied) => out.push(event),
+                        // Falta el canal o aún no es su hora: sigue esperando.
+                        Some(Outcome::NotReady | Outcome::TooBig) => keep = true,
                         _ => {}
                     }
                 }
@@ -5788,6 +6394,9 @@ struct PollDef {
 const LINKS_INDEXED: &str = "links_indexed_2";
 /// Marca de que lo que había antes de guardar lo leído ya se dio por leído.
 const READS_STARTED: &str = "reads_started";
+/// Marca de que los adjuntos de los mensajes ya guardados están en
+/// `kept_files`.
+const FILES_KEPT: &str = "files_kept";
 
 fn link_view(
     url: String,
@@ -6115,7 +6724,7 @@ fn log_info(db: &Connection, log: &Id32) -> Result<Option<LogInfo>> {
         .optional()?)
 }
 
-fn is_member(db: &Connection, log: &Id32, id: &Id32) -> Result<bool> {
+pub(crate) fn is_member(db: &Connection, log: &Id32, id: &Id32) -> Result<bool> {
     Ok(db
         .query_row(
             "SELECT 1 FROM members WHERE log = ?1 AND member = ?2",
@@ -6209,8 +6818,6 @@ fn note_host(db: &Connection, ev: &Event) -> Result<()> {
     if !matches!(ev.body.payload, Payload::ServerHost { host: Some(host) } if host == device)
         || log_info(db, log)?.is_none_or(|i| i.owner != Some(owner))
         || (device != DeviceId::first_of(&owner) && !certificate(db, &owner, &device)?)
-        // Con el freno nadie se lo cree, así que nadie le cuenta nada.
-        || (ev.by.is_some() && braked())
     {
         return Ok(());
     }
@@ -6421,7 +7028,1172 @@ fn max_seq(db: &Connection, log: &Id32, author: &AuthorId) -> Result<u64> {
     Ok(n.unwrap_or(0) as u64)
 }
 
-fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64, full: &mut bool) -> Result<Ingest> {
+/// El último número de ese autor antes del primero suyo firmado a la hora
+/// `before` o después: hasta ahí cuenta lo de quien está fuera por una orden
+/// sin lista.
+///
+/// Se corta en el primero firmado a esa hora o después, aunque detrás haya
+/// otros firmados antes (su reloj fue hacia atrás). Antes se miraba evento a
+/// evento, pero una lista solo puede decir «hasta el número N»: si llegara a
+/// uno de después, daría por bueno lo escrito tras la expulsión. Se acepta
+/// perder esos pocos, que solo existen si el reloj del expulsado retrocedió,
+/// a cambio de no legitimar nada de después. El resultado depende solo de los
+/// eventos que se tienen, no del orden en que llegaron, y el hueco corta por
+/// lo mismo: sin el que falta no se sabe su hora.
+fn seq_before(db: &Connection, log: &Id32, author: &AuthorId, before: u64) -> Result<u64> {
+    let mut q = db.prepare_cached("SELECT seq, body FROM events WHERE log = ?1 AND author = ?2 ORDER BY seq")?;
+    let mut rows = q.query(params![log, author.0])?;
+    let mut upto = 0;
+    while let Some(r) = rows.next()? {
+        let (seq, body): (i64, Vec<u8>) = (r.get(0)?, r.get(1)?);
+        // Con un hueco no se puede saber qué falta: hasta ahí.
+        if seq as u64 != upto + 1 || decode_body(&body).is_none_or(|b| b.ts >= before) {
+            break;
+        }
+        upto = seq as u64;
+    }
+    Ok(upto)
+}
+
+/// Hasta qué número de `author`, de quien está fuera por la orden sin lista
+/// `order`, cuenta lo suyo al fijarla con un sello.
+///
+/// - Una salida: en el equipo con que salió, lo anterior a ella.
+/// - Una expulsión o un veto que firmó este mismo equipo (`me`): lo que ya
+///   tenía al firmarla, por orden de llegada, como diría su lista. También lo
+///   firmado antes por la hora (`seq_before`), aunque llegara después.
+/// - Lo demás, solo por la hora: el orden de llegada de otro equipo no dice
+///   qué conocía quien la firmó. Ahí un mensaje con el reloj adelantado sí
+///   corta lo que esa persona escribió detrás.
+fn sealed_upto(db: &Connection, log: &Id32, me: &AuthorId, order: &Id32, author: &AuthorId) -> Result<u64> {
+    let found: Option<(i64, Vec<u8>)> = db
+        .prepare_cached("SELECT n, body FROM events WHERE log = ?1 AND id = ?2")?
+        .query_row(params![log, order], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((n, out)) = found.and_then(|(n, body)| Some((n, decode_body(&body)?))) else { return Ok(0) };
+    if matches!(out.payload, Payload::MemberLeave) && out.author == *author {
+        return Ok(out.seq.saturating_sub(1));
+    }
+    let by_time = seq_before(db, log, author, out.ts)?;
+    if out.author != *me || matches!(out.payload, Payload::MemberLeave) {
+        return Ok(by_time);
+    }
+    let had: Option<i64> = db
+        .prepare_cached("SELECT MAX(seq) FROM events WHERE log = ?1 AND author = ?2 AND n < ?3")?
+        .query_row(params![log, author.0, n], |r| r.get(0))?;
+    Ok(by_time.max(had.unwrap_or(0).max(0) as u64))
+}
+
+/// Huella de la historia de un autor hasta su número `seq` (ceros en el 0).
+/// `None` si no tengo ese evento.
+fn chain_at(db: &Connection, log: &Id32, author: &AuthorId, seq: u64) -> Result<Option<[u8; 32]>> {
+    if seq == 0 {
+        return Ok(Some([0; 32]));
+    }
+    Ok(db
+        .prepare_cached(
+            "SELECT a.chain FROM events e JOIN arrivals a ON a.n = e.n
+             WHERE e.log = ?1 AND e.author = ?2 AND e.seq = ?3",
+        )?
+        .query_row(params![log, author.0, seq as i64], |r| r.get::<_, Option<[u8; 32]>>(0))
+        .optional()?
+        .flatten())
+}
+
+/// Si es una base con eventos de una versión anterior, sin acabar de poner al
+/// día. Se mira antes de tocar nada.
+fn to_update(db: &Connection) -> Result<bool> {
+    let has = |table: &str| -> Result<bool> {
+        Ok(db
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
+            .exists(params![table])?)
+    };
+    if !has("events")? || !has("meta")? || !db.prepare("SELECT 1 FROM events")?.exists([])? {
+        return Ok(false);
+    }
+    // La marca que se pone al final de todo.
+    Ok(!db.prepare("SELECT 1 FROM meta WHERE key = 'orders_filled' AND value = X'31'")?.exists([])?
+        || !has("arrivals")?)
+}
+
+/// Hasta qué evento se sabe que los míos llevan la firma post-cuántica.
+const PQ_SIGNED: &str = "pq_signed_to";
+
+fn set_pq_signed(db: &Connection, n: i64) -> Result<()> {
+    db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)", params![PQ_SIGNED, n])?;
+    Ok(())
+}
+
+/// Cuántos eventos se apuntan en `arrivals` en cada tanda.
+const ARRIVALS_BATCH: i64 = 5_000;
+/// Cada cuántos se avisa de por dónde va.
+const REPORT_EVERY: u64 = 500;
+
+/// Apunta en `arrivals` los eventos de una base anterior: la huella de cada
+/// uno y, si es un mensaje, la hora con que se enseñaba.
+///
+/// Va por orden de guardado y por tandas, cada una en su transacción: si se
+/// corta, al volver a abrir sigue desde lo último apuntado. No reescribe
+/// `events`, que lleva varios KB de firmas por evento.
+///
+/// De paso apunta qué cambia cada uno (`content::fill_targets`), para leer
+/// una sola vez los eventos. Si eso falla, se queda para `fill_targets`.
+fn fill_arrivals(db: &Connection) -> Result<()> {
+    let top = |table: &str| -> Result<i64> {
+        Ok(db.query_row(&format!("SELECT COALESCE(MAX(n), 0) FROM {table}"), [], |r| r.get(0))?)
+    };
+    let last = top("events")?;
+    let mut from = top("arrivals")?;
+    if from >= last {
+        return Ok(());
+    }
+    // Bases de pruebas de antes de esta tabla, con la hora en `events`.
+    let in_events: bool = db.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('events') WHERE name = 'llegada'",
+        [],
+        |r| Ok(r.get::<_, i64>(0)? > 0),
+    )?;
+    let shown = if in_events { "COALESCE(e.llegada, m.ts)" } else { "m.ts" };
+    // Hasta dónde va cada autor: lo de cada uno se guardó en orden.
+    let mut heads: HashMap<(Id32, AuthorId), (u64, [u8; 32])> = HashMap::new();
+    let start = from;
+    let count = |n: i64| (n - start).max(0) as u64;
+    let mut seen = 0;
+    let mut index = content::index_from(db)? == Some(from);
+    // Si todos llevan la firma post-cuántica, `resign_own` no los vuelve a mirar.
+    let mut signed = start == 0;
+    while from < last {
+        crate::progress::report(count(from), count(last));
+        let tx = db.unchecked_transaction()?;
+        {
+            let mut q = tx.prepare(&format!(
+                "SELECT e.n, e.log, e.author, e.seq, e.id, {shown}, e.body, e.pq_sig IS NULL FROM events e
+                 LEFT JOIN messages m ON m.id = e.id
+                 WHERE e.n > ?1 ORDER BY e.n LIMIT ?2"
+            ))?;
+            let mut put = tx.prepare("INSERT INTO arrivals(n, chain, llegada) VALUES(?1, ?2, ?3)")?;
+            let mut rows = q.query(params![from, ARRIVALS_BATCH])?;
+            while let Some(r) = rows.next()? {
+                let (n, log, author, seq): (i64, Id32, AuthorId, u64) =
+                    (r.get(0)?, r.get(1)?, AuthorId(r.get(2)?), r.get::<_, i64>(3)? as u64);
+                let (id, llegada): (Id32, Option<i64>) = (r.get(4)?, r.get(5)?);
+                let before = seq.saturating_sub(1);
+                let prev = match heads.get(&(log, author)) {
+                    Some((s, chain)) if *s == before => *chain,
+                    _ => chain_at(&tx, &log, &author, before)?.unwrap_or([0; 32]),
+                };
+                let chain = chain_next(&prev, &id);
+                put.execute(params![n, chain, llegada])?;
+                heads.insert((log, author), (seq, chain));
+                if index {
+                    let body: Vec<u8> = r.get(6)?;
+                    if let Err(e) = content::index_event(&tx, n, &id, &log, &body) {
+                        warn!("no se pudo apuntar qué cambia el evento {n}: {e}");
+                        index = false;
+                    }
+                }
+                signed &= !r.get::<_, bool>(7)?;
+                from = n;
+                // Por leídos y no por su número: con huecos en los números
+                // pasarían miles sin avisar.
+                seen += 1;
+                if seen % REPORT_EVERY == 0 {
+                    crate::progress::report(count(n), count(last));
+                }
+            }
+        }
+        // Si no se pudo, se repite entera desde donde iba la marca.
+        if index {
+            content::set_index_from(&tx, from)?;
+        }
+        if signed && from >= last {
+            set_pq_signed(&tx, from)?;
+        }
+        tx.commit()?;
+    }
+    // Lo que queda (órdenes, firmas) no tiene cifra.
+    crate::progress::report(count(last), count(last));
+    Ok(())
+}
+
+/// Si el evento cuenta como orden: lo que cambia las reglas o la gente del
+/// servidor, también altas y salidas.
+pub(crate) fn is_order(payload: &Payload) -> bool {
+    rules(payload)
+        || matches!(
+            payload,
+            Payload::ServerCreate { .. } | Payload::MemberAdd { .. } | Payload::MemberLeave
+        )
+}
+
+/// Cuántos autores de la lista de una orden se guardan, contando desde el
+/// principio. En la red caben `MAX_KNOWN` (256), pero guardar tantos por
+/// cada orden deja a un miembro llenar la tabla `known` firmando órdenes.
+/// Las listas propias se hacen con este mismo tope y en orden de
+/// importancia (la respuesta de quien recibe el servidor al cederlo, el
+/// afectado, quien dio órdenes sobre lo mismo, el dueño, los
+/// administradores y el resto), y lo que no cabe va en las siguientes, así
+/// que 64 da de sobra para el afectado y quienes deciden; el resto se
+/// conoce una orden más tarde.
+const MAX_KNOWN_KEPT: usize = 64;
+const _: () = assert!(MAX_KNOWN_KEPT <= MAX_KNOWN);
+
+/// Sobre qué es una orden: una persona o un canal.
+#[derive(PartialEq, Eq)]
+enum Subject {
+    Person(Id32),
+    Channel(ChannelId),
+}
+
+/// Sobre qué es una orden, para poner antes en su lista a quien dio otras
+/// sobre lo mismo.
+fn subject(payload: &Payload) -> Option<Subject> {
+    if let Some(person) = affected(payload) {
+        return Some(Subject::Person(person));
+    }
+    match payload {
+        Payload::ChannelCreate { channel, .. }
+        | Payload::VoiceChannelCreate { channel, .. }
+        | Payload::ChannelRename { channel, .. }
+        | Payload::ChannelDelete { channel }
+        | Payload::ChannelVideo { channel } => Some(Subject::Channel(*channel)),
+        _ => None,
+    }
+}
+
+/// A quién afecta una orden, además de a quien la firma.
+fn affected(payload: &Payload) -> Option<Id32> {
+    match payload {
+        Payload::MemberAdd { member }
+        | Payload::MemberRemove { member }
+        | Payload::MemberBan { member, .. }
+        | Payload::MemberSeal { member, .. }
+        | Payload::MemberRole { member, .. }
+        | Payload::MemberMute { member, .. }
+        | Payload::MemberHandle { member, .. } => Some(*member),
+        _ => None,
+    }
+}
+
+/// Guarda lo que dice conocer quien firma `ev`, y apunta las huellas que no
+/// coinciden con lo que ya tengo.
+/// Si esa persona es la dueña o alguna orden la dio de alta, valga o no.
+fn ever_admitted(db: &Connection, log: &Id32, person: &Id32) -> Result<bool> {
+    Ok(db
+        .prepare_cached(
+            "SELECT 1 FROM orders WHERE log = ?1 AND added = ?2
+             UNION ALL SELECT 1 FROM logs WHERE id = ?1 AND owner = ?2 LIMIT 1",
+        )?
+        .exists(params![log, person])?)
+}
+
+fn store_known(tx: &Transaction, ev: &Event, known: &Known) -> Result<()> {
+    let b = &ev.body;
+    // Solo las primeras filas, por posición: lo que ya ha llegado no cuenta,
+    // así todos los equipos guardan lo mismo de la misma orden. (Antes había
+    // además un tope de autores sin nada en el servidor, pero dependía de lo
+    // ya llegado y dos equipos podían acabar con listas distintas.)
+    for (author, upto, chain) in known.authors.iter().take(MAX_KNOWN_KEPT) {
+        if *upto == 0 || *upto > i64::MAX as u64 {
+            continue;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO known(log, signer, seq, author, upto, chain)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![b.log, b.author.0, b.seq as i64, author.0, *upto as i64, chain],
+        )?;
+        if let Some(mine) = chain_at(tx, &b.log, author, *upto)?
+            && &mine != chain
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO forks(log, author, signer) VALUES(?1, ?2, ?3)",
+                params![b.log, author.0, b.author.0],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Lo que pongo detrás de una orden mía: de los autores que han dado
+/// órdenes en el servidor y de los del afectado, lo que ha cambiado desde
+/// mi lista anterior. Lo que no cabe entra en las siguientes, porque sigue
+/// contando como cambiado.
+fn build_known(db: &Connection, log: &Id32, me: &AuthorId, payload: &Payload) -> Result<Known> {
+    let mut who: HashSet<AuthorId> = HashSet::new();
+    {
+        let mut q = db.prepare_cached("SELECT DISTINCT author FROM orders WHERE log = ?1")?;
+        for a in q.query_map(params![log], |r| r.get::<_, [u8; 32]>(0))? {
+            who.insert(AuthorId(a?));
+        }
+    }
+    // Al ceder, la respuesta de quien recibe el servidor: va la primera, para
+    // que la orden la cite y todos la guarden aunque esa persona esté fuera.
+    // La cesión es mía, así que basta con leerla, sin comprobar la firma.
+    let pass_to: Option<(Id32, Id32)> = match payload {
+        Payload::ServerAct { body, .. } => postcard::from_bytes::<crate::account::ServerAct>(body)
+            .ok()
+            .and_then(|act| match act.act {
+                crate::account::Act::Pass { to, answer, .. } => Some((to, answer)),
+                crate::account::Act::Delete => None,
+            }),
+        _ => None,
+    };
+    let answer: Option<(AuthorId, u64)> = match &pass_to {
+        Some((_, id)) => db
+            .prepare_cached("SELECT author, seq FROM events WHERE log = ?1 AND id = ?2")?
+            .query_row(params![log, id], |r| Ok((AuthorId(r.get::<_, [u8; 32]>(0)?), r.get::<_, i64>(1)?)))
+            .optional()?
+            .map(|(a, n)| (a, n.max(0) as u64)),
+        None => None,
+    };
+    // Al salir, el afectado soy yo: van todos mis equipos, para que cuente
+    // lo que escribí desde cualquiera. Al ceder, quien recibe el servidor.
+    let target = match payload {
+        Payload::MemberLeave => Some(person_of(db, me)?),
+        Payload::ServerAct { .. } => pass_to.map(|(to, _)| to),
+        _ => affected(payload),
+    };
+    let mut first: HashSet<AuthorId> = HashSet::new();
+    if let Some(person) = target {
+        first.insert(AuthorId::first_of(&person));
+        let mut q = db.prepare_cached(
+            "SELECT DISTINCT e.author FROM events e
+             LEFT JOIN authors a ON a.author = e.author
+             WHERE e.log = ?1 AND (e.author = ?2 OR a.person = ?2)",
+        )?;
+        for a in q.query_map(params![log, person], |r| r.get::<_, [u8; 32]>(0))? {
+            first.insert(AuthorId(a?));
+        }
+    }
+    who.extend(first.iter().copied());
+    if let Some((author, _)) = answer {
+        who.insert(author);
+    }
+    who.remove(me);
+    // Quien dio otras órdenes sobre lo mismo va justo detrás del afectado.
+    let mut same: HashSet<AuthorId> = HashSet::new();
+    if let Some(about) = subject(payload) {
+        let mut q = db.prepare_cached(
+            "SELECT o.author, e.body FROM orders o JOIN events e ON e.n = o.n WHERE o.log = ?1",
+        )?;
+        let rows = q.query_map(params![log], |r| Ok((r.get::<_, [u8; 32]>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+        for row in rows {
+            let (author, body) = row?;
+            if decode_body(&body).and_then(|b| subject(&b.payload)).is_some_and(|s| s == about) {
+                same.insert(AuthorId(author));
+            }
+        }
+    }
+    // Lo que ya dije en listas anteriores.
+    let mut said: HashMap<AuthorId, u64> = HashMap::new();
+    {
+        let mut q = db.prepare_cached(
+            "SELECT author, MAX(upto) FROM known WHERE log = ?1 AND signer = ?2 GROUP BY author",
+        )?;
+        for row in q.query_map(params![log, me.0], |r| Ok((r.get::<_, [u8; 32]>(0)?, r.get::<_, i64>(1)?)))? {
+            let (a, n) = row?;
+            said.insert(AuthorId(a), n as u64);
+        }
+    }
+    let owner = log_info(db, log)?.and_then(|i| i.owner);
+    // Prioridad: la respuesta a una cesión, el afectado, quien dio órdenes
+    // sobre lo mismo, el dueño, los administradores y el resto por lo más
+    // reciente.
+    // Si el afectado está fuera por una orden sin lista, de lo suyo solo
+    // cuenta lo firmado antes de ella: la lista no conoce más, para no
+    // legitimar lo que escribió después.
+    // Un alta sí conoce lo de después: si no, no conocería la salida y no
+    // haría volver a nadie. Lo que firmó fuera cuenta igual al volver.
+    let mut before: Option<u64> = match target {
+        // Un sello, según la orden que fija (`sealed_upto`).
+        Some(_) if matches!(payload, Payload::MemberAdd { .. } | Payload::MemberSeal { .. }) => None,
+        Some(person) => db
+            .prepare_cached("SELECT before_ts FROM kept WHERE log = ?1 AND person = ?2")?
+            .query_row(params![log, person], |r| r.get::<_, i64>(0))
+            .optional()?
+            .map(|t| t.max(0) as u64),
+        None => None,
+    };
+    // El cese automático de un administrador readmitido tras una expulsión
+    // sin lista (`stale_roles`): tampoco conoce lo que firmó después de
+    // ella. Es raro: calcular las órdenes aquí no pesa.
+    //
+    // Lo de antes y lo de después se separa por la hora que firmó la
+    // expulsada (`seq_before`): podría haber firmado con la hora atrasada
+    // para que algo suyo pase por anterior. Es la misma debilidad que ya se
+    // acepta con `Keep` en las órdenes sin lista.
+    if before.is_none()
+        && let Payload::MemberRole { member, admin: false, seq: orders::AUTO_CEASE } = payload
+    {
+        let st = orders::compute(log, load_orders(db, log)?);
+        before = st.stale_roles.get(member).copied();
+    }
+    let mut entries = Vec::new();
+    for author in who {
+        let mut seq = max_seq(db, log, &author)?;
+        if let Some(before) = before
+            && first.contains(&author)
+        {
+            seq = seq.min(seq_before(db, log, &author, before)?);
+        }
+        if let Payload::MemberSeal { order, .. } = payload
+            && first.contains(&author)
+        {
+            seq = seq.min(sealed_upto(db, log, me, order, &author)?);
+        }
+        // La respuesta a la cesión se cita siempre, aunque quien la firmó
+        // esté fuera desde antes.
+        let is_answer = answer.is_some_and(|(a, _)| a == author);
+        if let Some((a, n)) = answer
+            && a == author
+        {
+            seq = seq.max(n);
+        }
+        if seq == 0 || said.get(&author).is_some_and(|n| *n >= seq) {
+            continue;
+        }
+        let Some(chain) = chain_at(db, log, &author, seq)? else { continue };
+        let person = person_of(db, &author)?;
+        let rank = if is_answer {
+            0
+        } else if first.contains(&author) {
+            1
+        } else if same.contains(&author) {
+            2
+        } else if Some(person) == owner {
+            3
+        } else if is_admin(db, log, &person)? {
+            4
+        } else {
+            5
+        };
+        let latest: i64 = db.query_row(
+            "SELECT MAX(n) FROM events WHERE log = ?1 AND author = ?2",
+            params![log, author.0],
+            |r| r.get(0),
+        )?;
+        entries.push((rank, -latest, author, seq, chain));
+    }
+    entries.sort();
+    Ok(Known {
+        authors: entries.into_iter().take(MAX_KNOWN_KEPT).map(|(_, _, a, n, c)| (a, n, c)).collect(),
+    })
+}
+
+/// Las órdenes guardadas de un servidor, con lo que conocía cada una.
+fn load_orders(db: &Connection, log: &Id32) -> Result<Vec<orders::Order>> {
+    let mut q = db.prepare_cached(
+        "SELECT o.n, o.list, e.id, e.body, e.sig FROM orders o JOIN events e ON e.n = o.n
+         WHERE o.log = ?1 ORDER BY o.n",
+    )?;
+    let rows = q.query_map(params![log], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?, r.get::<_, Id32>(2)?, r.get::<_, Vec<u8>>(3)?, r.get::<_, Vec<u8>>(4)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (n, list, id, body, sig) = row?;
+        let Some(b) = decode_body(&body) else { continue };
+        let ev = Event::stored(id, b, SignedEvent { body: Vec::new(), sig, pq_sig: Vec::new() });
+        let (person, device, b) = (ev.person(), ev.device(), ev.body);
+        // Solo crea el servidor quien lo creó de verdad: su registro sale de
+        // su clave y de esa semilla.
+        if let Payload::ServerCreate { nonce, .. } = &b.payload
+            && server_log_id(&person, nonce) != *log
+        {
+            continue;
+        }
+        let mut knows = HashMap::from([(b.author, b.seq.saturating_sub(1))]);
+        // Un nombramiento de la versión publicada dice hasta qué número del
+        // primer equipo del afectado conocía.
+        if !list && let Payload::MemberRole { member, seq, .. } = &b.payload {
+            let first = AuthorId::first_of(member);
+            let e = knows.entry(first).or_insert(0);
+            *e = (*e).max(*seq);
+        }
+        out.push(orders::Order {
+            n,
+            id,
+            author: b.author,
+            person,
+            device,
+            seq: b.seq,
+            ts: b.ts,
+            mts: b.ts,
+            payload: b.payload,
+            list,
+            knows,
+        });
+    }
+    // Lo que conocía cada orden con lista: lo comprobado de las listas de su
+    // firmante hasta ella. Una pasada por firmante, en orden de número.
+    let mut lists: HashMap<AuthorId, Vec<(u64, AuthorId, u64)>> = HashMap::new();
+    {
+        let mut q = db.prepare_cached(
+            "SELECT k.signer, k.seq, k.author, k.upto FROM known k
+             JOIN events e ON e.log = k.log AND e.author = k.author AND e.seq = k.upto
+             JOIN arrivals a ON a.n = e.n AND a.chain = k.chain
+             WHERE k.log = ?1",
+        )?;
+        let rows = q.query_map(params![log], |r| {
+            Ok((AuthorId(r.get(0)?), r.get::<_, i64>(1)? as u64, AuthorId(r.get(2)?), r.get::<_, i64>(3)? as u64))
+        })?;
+        for row in rows {
+            let (signer, seq, author, upto) = row?;
+            lists.entry(signer).or_default().push((seq, author, upto));
+        }
+    }
+    let mut by_signer: HashMap<AuthorId, Vec<usize>> = HashMap::new();
+    for (i, o) in out.iter().enumerate() {
+        by_signer.entry(o.author).or_default().push(i);
+    }
+    for (signer, mut idx) in by_signer {
+        idx.sort_by_key(|i| out[*i].seq);
+        let mut rows = lists.remove(&signer).unwrap_or_default();
+        rows.sort_by_key(|r| r.0);
+        let mut seen: HashMap<AuthorId, u64> = HashMap::new();
+        let mut next = 0;
+        // La hora de cada orden sin bajar nunca: de dos órdenes sin lista
+        // decide la hora, y así no se forman corros con relojes atrasados.
+        let mut mts = 0;
+        for i in idx {
+            let o = &mut out[i];
+            while next < rows.len() && rows[next].0 <= o.seq {
+                let (_, author, upto) = rows[next];
+                let e = seen.entry(author).or_insert(0);
+                *e = (*e).max(upto);
+                next += 1;
+            }
+            mts = mts.max(o.ts);
+            o.mts = mts;
+            if o.list {
+                for (author, upto) in &seen {
+                    let e = o.knows.entry(*author).or_insert(0);
+                    *e = (*e).max(*upto);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Vuelve a calcular lo que dicen las órdenes de un servidor y lo deja en
+/// las tablas. Devuelve si algo cambió y qué órdenes valen.
+fn recompute(tx: &Transaction, log: &Id32, me: &Id32) -> Result<(Option<Changes>, HashSet<i64>)> {
+    let st = orders::compute(log, load_orders(tx, log)?);
+    if st.owner == [0; 32] {
+        return Ok((None, st.valid));
+    }
+    let mut cuts: Vec<(Id32, Vec<(AuthorId, u64)>)> = st
+        .cuts
+        .iter()
+        .map(|(p, c)| {
+            let mut c: Vec<_> = c.iter().map(|(a, n)| (*a, *n)).collect();
+            c.sort();
+            (*p, c)
+        })
+        .collect();
+    cuts.sort();
+    // En la huella va todo lo que `materialize` deja en las tablas, también
+    // desde qué número era cada uno administrador o dueño: si cambia solo
+    // eso (llega lo que citaba un cese), hay que volver a escribirlo.
+    let print = format!(
+        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+        st.turns,
+        st.admin_spans(),
+        owner_spans(&st.turns),
+        st.hidden,
+        st.admins,
+        st.members,
+        cuts,
+        st.keeps,
+        st.times,
+        st.channels,
+        st.name,
+        st.icon,
+        st.description,
+        (st.invites_closed, st.invites_ts),
+        st.host,
+        st.file_limits,
+        st.file_policies,
+        st.mutes,
+        st.handles,
+        st.removed,
+        st.deleted,
+    );
+    let print = *blake3::hash(print.as_bytes()).as_bytes();
+    let key = format!("orders:{}", hex(log));
+    let before: Option<Vec<u8>> = tx
+        .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
+        .optional()?;
+    if before.as_deref() == Some(&print[..]) {
+        return Ok((None, st.valid));
+    }
+    tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)", params![key, &print[..]])?;
+    let changes = materialize(tx, log, &st, me)?;
+    Ok((Some(changes), st.valid))
+}
+
+/// Deja en las tablas lo que dicen las órdenes.
+fn materialize(tx: &Transaction, log: &Id32, st: &orders::State, me: &Id32) -> Result<Changes> {
+    let mut changes = Changes::default();
+    if st.deleted {
+        let deleted: bool = tx.query_row("SELECT deleted FROM logs WHERE id = ?1", params![log], |r| r.get(0))?;
+        if !deleted {
+            delete_server(tx, log)?;
+            changes.deleted = true;
+            changes.erased = true;
+        }
+        return Ok(changes);
+    }
+    tx.execute(
+        "UPDATE logs SET name = COALESCE(?1, name), icon = ?2, description = ?3,
+             invites_closed = ?4, invites_ts = ?5, host = ?6
+         WHERE id = ?7",
+        params![
+            st.name,
+            st.icon,
+            st.description,
+            st.invites_closed,
+            st.invites_ts as i64,
+            st.host.map(|d| d.0),
+            log
+        ],
+    )?;
+    // Lo que había, para rehacer el contenido que dependa de lo que cambie.
+    let old_kept: BTreeMap<Id32, u64> = {
+        let mut q = tx.prepare_cached("SELECT person, before_ts FROM kept WHERE log = ?1")?;
+        q.query_map(params![log], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let old_reach: HashMap<AuthorId, u64> = {
+        let mut q = tx.prepare_cached("SELECT author, upto FROM reach WHERE log = ?1")?;
+        q.query_map(params![log], |r| Ok((AuthorId(r.get(0)?), r.get::<_, i64>(1)? as u64)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let old_mutes: BTreeSet<(Id32, i64, i64)> = {
+        let mut q = tx.prepare_cached("SELECT member, at, until FROM mutes WHERE log = ?1")?;
+        q.query_map(params![log], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let old_removed: BTreeMap<Id32, bool> = {
+        let mut q = tx.prepare_cached("SELECT message, by_owner FROM removed WHERE log = ?1")?;
+        q.query_map(params![log], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let old_files: (Vec<(i64, i64)>, Vec<(i64, bool)>) = (
+        {
+            let mut q = tx.prepare_cached("SELECT at, bytes FROM file_limits WHERE log = ?1 ORDER BY at")?;
+            q.query_map(params![log], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        },
+        {
+            let mut q = tx.prepare_cached("SELECT at, open FROM file_policies WHERE log = ?1 ORDER BY at")?;
+            q.query_map(params![log], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        },
+    );
+    let mut redo: BTreeSet<content::Key> = BTreeSet::new();
+    // Quién está dentro.
+    let old: BTreeSet<Id32> = {
+        let mut q = tx.prepare_cached("SELECT member FROM members WHERE log = ?1")?;
+        q.query_map(params![log], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
+    for gone in old.difference(&st.members) {
+        tx.execute("DELETE FROM members WHERE log = ?1 AND member = ?2", params![log, gone])?;
+        // Quien se va conocía mi clave: lo siguiente que escriba irá con
+        // una nueva, que ya no recibe.
+        tx.execute(
+            "UPDATE epochs SET uses = ?1 WHERE log = ?2 AND mine = 1",
+            params![EPOCH_MAX_USES, log],
+        )?;
+        let kicked = st.times.get(gone).is_some_and(|t| t.kick.is_some());
+        if kicked {
+            drop_waiting(tx, log, gone)?;
+        }
+        if gone == me {
+            leave_log(tx, log)?;
+            changes.me = Some(false);
+            changes.expelled = kicked;
+        } else {
+            changes.left.push(*gone);
+        }
+    }
+    // Si vuelvo a estar dentro (lo que me dejó fuera era provisional, o me
+    // han vuelto a admitir), el servidor vuelve.
+    if (st.members.contains(me) || st.owner == *me) && !old.contains(me) {
+        tx.execute("UPDATE logs SET gone = 0 WHERE id = ?1 AND deleted = 0 AND hidden = 0", params![log])?;
+        changes.me = Some(true);
+    }
+    // Esconder sin palabras se deshace si deja de valer.
+    let was_hidden: i64 = tx.query_row("SELECT hidden FROM logs WHERE id = ?1", params![log], |r| r.get(0))?;
+    match st.hidden {
+        Some(at) if was_hidden == 0 => {
+            tx.execute("UPDATE logs SET hidden = ?1, gone = 1 WHERE id = ?2", params![at as i64, log])?;
+            changes.deleted = true;
+        }
+        None if was_hidden != 0 => {
+            tx.execute("UPDATE logs SET hidden = 0 WHERE id = ?1", params![log])?;
+            if st.members.contains(me) || st.owner == *me {
+                tx.execute("UPDATE logs SET gone = 0 WHERE id = ?1 AND deleted = 0", params![log])?;
+                changes.me = Some(true);
+            }
+        }
+        _ => {}
+    }
+    // El dueño de ahora y quién lo era en cada evento.
+    let old_owner: Option<Id32> = tx.query_row("SELECT owner FROM logs WHERE id = ?1", params![log], |r| r.get(0))?;
+    if old_owner != Some(st.owner) {
+        tx.execute("UPDATE logs SET owner = ?1 WHERE id = ?2", params![st.owner, log])?;
+        changes.owner = Some(st.owner);
+    }
+    let old_owners: BTreeSet<(Id32, AuthorId, i64, i64)> = {
+        let mut q = tx.prepare_cached("SELECT person, author, from_seq, to_seq FROM owner_at WHERE log = ?1")?;
+        q.query_map(params![log], |r| Ok((r.get(0)?, AuthorId(r.get(1)?), r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let new_owners = owner_spans(&st.turns);
+    if old_owners != new_owners {
+        tx.execute("DELETE FROM owner_at WHERE log = ?1", params![log])?;
+        for (person, author, from, to) in &new_owners {
+            tx.execute(
+                "INSERT INTO owner_at(log, person, author, from_seq, to_seq) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![log, person, author.0, from, to],
+            )?;
+        }
+        // Cambia muy poco (al ceder): se rehace todo el contenido.
+        if !old_owners.is_empty() {
+            redo.extend(content::keys_of_log(tx, log)?);
+        }
+    }
+    for new in st.members.difference(&old) {
+        if new != me {
+            changes.joined.push(*new);
+        }
+        ensure_peer(tx, new)?;
+        tx.execute("INSERT OR IGNORE INTO members(log, member) VALUES(?1, ?2)", params![log, new])?;
+    }
+    // Quien fue expulsado o vetado deja de esperar, aunque ya no estuviera.
+    for (person, t) in &st.times {
+        if t.kick.is_some() && !st.members.contains(person) {
+            drop_waiting(tx, log, person)?;
+        }
+    }
+    // Hasta dónde cuenta lo de cada autor: rehago lo que pasa a contar o
+    // deja de hacerlo.
+    tx.execute("DELETE FROM reach WHERE log = ?1", params![log])?;
+    tx.execute("DELETE FROM kept WHERE log = ?1", params![log])?;
+    for (person, keep) in &st.keeps {
+        tx.execute(
+            "INSERT INTO kept(log, person, before_ts) VALUES(?1, ?2, ?3)",
+            params![log, person, keep.ts.min(i64::MAX as u64) as i64],
+        )?;
+    }
+    for (person, cut) in &st.cuts {
+        for (author, upto) in cut {
+            // Lo que conocía quien la sacó incluye a otros: solo cuentan sus
+            // autores.
+            if person_of(tx, author)? != *person {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO reach(log, author, upto) VALUES(?1, ?2, ?3)",
+                params![log, author.0, (*upto).min(i64::MAX as u64) as i64],
+            )?;
+        }
+    }
+    {
+        // De quien está fuera por una orden sin lista cuenta lo de antes de
+        // una hora, no de un número: si cambia algo suyo se rehace todo lo
+        // suyo.
+        let mut whole: BTreeSet<Id32> = BTreeSet::new();
+        for person in old_kept.keys().chain(st.keeps.keys()) {
+            if old_kept.get(person).copied() != st.keeps.get(person).map(|k| k.ts) {
+                whole.insert(*person);
+            }
+        }
+        let authors: Vec<AuthorId> = {
+            let mut q = tx.prepare_cached("SELECT DISTINCT author FROM events WHERE log = ?1")?;
+            q.query_map(params![log], |r| Ok(AuthorId(r.get(0)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for author in authors {
+            let person = person_of(tx, &author)?;
+            let before = if old.contains(&person) {
+                u64::MAX
+            } else {
+                old_reach.get(&author).copied().unwrap_or(0)
+            };
+            let after = if person == st.owner || st.members.contains(&person) {
+                u64::MAX
+            } else {
+                st.cuts.get(&person).and_then(|c| c.get(&author)).copied().unwrap_or(0)
+            };
+            if before != after {
+                if old_kept.contains_key(&person) || st.keeps.contains_key(&person) {
+                    whole.insert(person);
+                } else {
+                    redo.extend(content::keys_of_range(tx, log, &author, before.min(after), before.max(after))?);
+                }
+            }
+        }
+        for person in &whole {
+            redo.extend(content::keys_of_person(tx, log, person, None)?);
+        }
+    }
+    tx.execute("DELETE FROM admins WHERE log = ?1", params![log])?;
+    for admin in &st.admins {
+        tx.execute("INSERT INTO admins(log, member) VALUES(?1, ?2)", params![log, admin])?;
+    }
+    // Lo que depende de si su autor era administrador al escribirlo.
+    let old_spans: BTreeSet<(Id32, AuthorId, u64, bool)> = {
+        let mut q = tx.prepare_cached("SELECT person, author, from_seq, admin FROM admin_at WHERE log = ?1")?;
+        q.query_map(params![log], |r| Ok((r.get(0)?, AuthorId(r.get(1)?), r.get::<_, i64>(2)? as u64, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let new_spans = st.admin_spans().clone();
+    if old_spans != new_spans {
+        tx.execute("DELETE FROM admin_at WHERE log = ?1", params![log])?;
+        for (person, author, from, admin) in &new_spans {
+            tx.execute(
+                "INSERT INTO admin_at(log, person, author, from_seq, admin) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![log, person, author.0, (*from).min(i64::MAX as u64) as i64, admin],
+            )?;
+        }
+        let changed: BTreeSet<Id32> = old_spans.symmetric_difference(&new_spans).map(|s| s.0).collect();
+        for person in changed {
+            redo.extend(content::keys_of_person(tx, log, &person, Some(content::KIND_ADMIN))?);
+            redo.extend(content::keys_of_person(tx, log, &person, Some(content::KIND_FILE))?);
+        }
+    }
+
+    tx.execute("DELETE FROM member_times WHERE log = ?1", params![log])?;
+    for (person, t) in &st.times {
+        ensure_peer(tx, person)?;
+        tx.execute(
+            "INSERT INTO member_times(log, member, added, gone, ban, unban, kick)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![log, person, t.added as i64, t.gone as i64, t.ban as i64, t.unban as i64, t.kick],
+        )?;
+    }
+    // Canales. Lo que había en uno que deja de valer se va.
+    let old: HashMap<ChannelId, bool> = {
+        let mut q = tx.prepare_cached("SELECT id, deleted FROM channels WHERE log = ?1")?;
+        q.query_map(params![log], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, was_deleted) in &old {
+        let now_deleted = st.channels.get(id).is_none_or(|c| c.deleted);
+        // Lo suyo se esconde rehaciéndolo con el canal ya sin valer: los
+        // eventos siguen guardados, y sale otra vez si vuelve a valer.
+        if now_deleted && !was_deleted {
+            redo.extend(content::keys_of_channel(tx, log, id)?);
+            changes.channels_gone.push(*id);
+        }
+        // Ninguna creación vale: como si no hubiera llegado. Lo que se
+        // escriba en él espera, por si vuelve a valer.
+        if !st.channels.contains_key(id) {
+            tx.execute("DELETE FROM channels WHERE log = ?1 AND id = ?2", params![log, id])?;
+        }
+    }
+    for (id, c) in &st.channels {
+        // Lo escrito en un canal que vuelve a valer sale otra vez.
+        if !c.deleted && old.get(id).is_none_or(|was_deleted| *was_deleted) {
+            redo.extend(content::keys_of_channel(tx, log, id)?);
+            changes.channels_new = true;
+        }
+        tx.execute(
+            "INSERT INTO channels(log, id, name, created, kind, video, pos, deleted)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(log, id) DO UPDATE SET name = excluded.name, created = excluded.created,
+                 kind = excluded.kind, video = excluded.video, pos = excluded.pos,
+                 deleted = excluded.deleted",
+            params![log, id, c.name, c.created as i64, c.kind, c.video, c.pos, c.deleted],
+        )?;
+    }
+    tx.execute("DELETE FROM file_limits WHERE log = ?1", params![log])?;
+    for (at, bytes) in &st.file_limits {
+        tx.execute(
+            "INSERT INTO file_limits(log, at, bytes) VALUES(?1, ?2, ?3)",
+            params![log, *at as i64, *bytes as i64],
+        )?;
+    }
+    tx.execute("DELETE FROM file_policies WHERE log = ?1", params![log])?;
+    for (at, open) in &st.file_policies {
+        tx.execute(
+            "INSERT INTO file_policies(log, at, open) VALUES(?1, ?2, ?3)",
+            params![log, *at as i64, open],
+        )?;
+    }
+    tx.execute("DELETE FROM mutes WHERE log = ?1", params![log])?;
+    for ((member, at), until) in &st.mutes {
+        tx.execute(
+            "INSERT INTO mutes(log, member, at, until) VALUES(?1, ?2, ?3, ?4)",
+            params![log, member, (*at).min(i64::MAX as u64) as i64, *until as i64],
+        )?;
+    }
+    // Lo de quien gana o pierde un silencio se rehace.
+    let new_mutes: BTreeSet<(Id32, i64, i64)> = st
+        .mutes
+        .iter()
+        .map(|((m, at), until)| (*m, (*at).min(i64::MAX as u64) as i64, *until as i64))
+        .collect();
+    let muted: BTreeSet<Id32> = old_mutes.symmetric_difference(&new_mutes).map(|(m, _, _)| *m).collect();
+    for person in muted {
+        redo.extend(content::keys_of_person(tx, log, &person, None)?);
+    }
+    let new_files: (Vec<(i64, i64)>, Vec<(i64, bool)>) = (
+        st.file_limits.iter().map(|(at, b)| (*at as i64, *b as i64)).collect(),
+        st.file_policies.iter().map(|(at, o)| (*at as i64, *o)).collect(),
+    );
+    if new_files != old_files {
+        redo.extend(content::keys_of_kind(tx, log, content::KIND_FILE)?);
+    }
+    tx.execute("DELETE FROM handle_fixes WHERE log = ?1", params![log])?;
+    for (member, (handle, ts)) in &st.handles {
+        tx.execute(
+            "INSERT INTO handle_fixes(log, member, handle, ts) VALUES(?1, ?2, ?3, ?4)",
+            params![log, member, handle, *ts as i64],
+        )?;
+    }
+    tx.execute("DELETE FROM removed WHERE log = ?1", params![log])?;
+    for (message, by_owner) in &st.removed {
+        tx.execute(
+            "INSERT INTO removed(log, message, by_owner) VALUES(?1, ?2, ?3)",
+            params![log, message, by_owner],
+        )?;
+        if old_removed.get(message) != Some(by_owner) {
+            redo.insert(content::message_key(message));
+        }
+    }
+    for message in old_removed.keys().filter(|m| !st.removed.contains_key(*m)) {
+        redo.insert(content::message_key(message));
+    }
+    if !redo.is_empty() {
+        let redo: Vec<content::Key> = redo.into_iter().collect();
+        content::rederive_many(tx, log, &redo)?;
+    }
+    Ok(changes)
+}
+
+fn mark_caught_up(db: &Connection, log: &Id32) -> Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO meta(key, value) VALUES('caught:' || hex(?1), X'31')",
+        params![log],
+    )?;
+    Ok(())
+}
+
+fn caught_up(db: &Connection, log: &Id32) -> Result<bool> {
+    Ok(db
+        .prepare_cached("SELECT 1 FROM meta WHERE key = 'caught:' || hex(?1)")?
+        .exists(params![log])?)
+}
+
+/// Quién cuenta ahora entero en un servidor, como condición de SQL sobre
+/// una persona `{p}`, con el servidor en `?1`: la dueña, los miembros y
+/// quien está fuera por una expulsión sin lista.
+fn counting_sql(p: &str) -> String {
+    format!(
+        "({p} = (SELECT owner FROM logs WHERE id = ?1)
+          OR {p} IN (SELECT member FROM members WHERE log = ?1)
+          OR {p} IN (SELECT person FROM kept WHERE log = ?1))"
+    )
+}
+
+/// Si lo de `person` cuenta ahora entero: es la dueña, es miembro o está
+/// fuera por una expulsión sin lista.
+fn counts_now(db: &Connection, log: &Id32, person: &Id32, info: &LogInfo) -> Result<bool> {
+    if info.owner.as_ref() == Some(person) || is_member(db, log, person)? {
+        return Ok(true);
+    }
+    Ok(db
+        .prepare_cached("SELECT 1 FROM kept WHERE log = ?1 AND person = ?2")?
+        .exists(params![log, person])?)
+}
+
+/// Si alguien ha tenido un alta en ese servidor que pueda valer: lo suyo se
+/// guarda (con tope si ya no cuenta, ver `beyond_limit`) y cuenta o no
+/// según las órdenes. Vale un alta firmada por quien cuenta ahora, o citada
+/// en la lista de alguien que cuenta ahora. Un alta cualquiera no: un
+/// expulsado podría firmar mil para identidades inventadas.
+fn ever_added(db: &Connection, log: &Id32, person: &Id32, info: &LogInfo) -> Result<bool> {
+    if counts_now(db, log, person, info)? {
+        return Ok(true);
+    }
+    let sql = format!(
+        "SELECT 1 FROM orders o LEFT JOIN authors a ON a.author = o.author
+         WHERE o.log = ?1 AND o.added = ?2
+           AND ({signer}
+                OR EXISTS(SELECT 1 FROM known k LEFT JOIN authors ka ON ka.author = k.signer
+                          WHERE k.log = ?1 AND k.author = o.author AND k.upto >= o.seq
+                            AND {citer}))
+         LIMIT 1",
+        signer = counting_sql("COALESCE(a.person, o.author)"),
+        citer = counting_sql("COALESCE(ka.person, k.signer)"),
+    );
+    Ok(db.prepare_cached(&sql)?.exists(params![log, person])?)
+}
+
+/// Cuántos números más allá de lo que se sabe se guardan de quien ahora no
+/// cuenta. Da para lo que escribió mientras le llegaba la expulsión, y no
+/// para llenar el almacenamiento de nadie.
+const BEYOND: u64 = 64;
+
+/// Si el número `seq` de `author` (de `person`) pasa de lo que se guarda.
+/// De quien cuenta ahora se guarda todo. De quien consta que salió
+/// (expulsado, vetado o que se fue), hasta el mayor de: su corte, o lo más
+/// alto que cita de ese autor la lista de alguien que cuenta (lo citado
+/// puede llegar tarde); más `BEYOND`. Lo demás no se guarda y se vuelve a
+/// pedir si algún día cuenta.
+///
+/// De quien no consta que saliera no hay tope: puede ser un alta que aún no
+/// se ha calculado, porque en una tanda las órdenes se recalculan al final.
+/// Si no, al entrar en un servidor solo se guardarían 64 eventos de cada
+/// miembro en la primera tanda. Lo suyo pasa además por `ever_added`.
+///
+/// Lo más alto que ya tengo de ese autor no sube el tope: con cada evento
+/// guardado subiría uno, y no habría tope.
+fn beyond_limit(
+    db: &Connection,
+    log: &Id32,
+    person: &Id32,
+    author: &AuthorId,
+    seq: u64,
+    info: &LogInfo,
+) -> Result<bool> {
+    if counts_now(db, log, person, info)? {
+        return Ok(false);
+    }
+    let out = db
+        .prepare_cached("SELECT 1 FROM member_times WHERE log = ?1 AND member = ?2 AND gone > 0")?
+        .exists(params![log, person])?;
+    if !out {
+        return Ok(false);
+    }
+    let reach: i64 = db
+        .prepare_cached("SELECT COALESCE(MAX(upto), 0) FROM reach WHERE log = ?1 AND author = ?2")?
+        .query_row(params![log, author.0], |r| r.get(0))?;
+    let sql = format!(
+        "SELECT COALESCE(MAX(k.upto), 0) FROM known k LEFT JOIN authors a ON a.author = k.signer
+         WHERE k.log = ?1 AND k.author = ?2 AND {}",
+        counting_sql("COALESCE(a.person, k.signer)"),
+    );
+    let cited: i64 = db.prepare_cached(&sql)?.query_row(params![log, author.0], |r| r.get(0))?;
+    let limit = (reach.max(cited).max(0) as u64).saturating_add(BEYOND);
+    Ok(seq > limit)
+}
+
+/// Lo que el dueño tiene que firmar en un servidor: un sello de lo que deja
+/// a alguien fuera sin lista (`Payload::MemberSeal`), y un cese para quien
+/// fue administrador, tuvo una de esas expulsiones y ha vuelto a entrar
+/// (decisión de Alvaro, 21-12-2026). El cese solo conoce lo que firmó antes
+/// de la expulsión (`build_known`).
+fn stale_payloads(st: orders::State) -> Vec<Payload> {
+    let mut out: Vec<Payload> = st.stale.into_values().collect();
+    // Marcado como automático: pierde ante un nombramiento del dueño a la
+    // vez desde otro equipo suyo (`rank_of_role`). El cese solo conoce lo de
+    // antes por su lista (`build_known`).
+    for member in st.stale_roles.into_keys() {
+        out.push(Payload::MemberRole { member, admin: false, seq: orders::AUTO_CEASE });
+    }
+    out
+}
+
+/// Llena `orders` y `known` con los eventos de una base anterior a este
+/// paso, y calcula cada servidor una vez. Dice si quedaron todos listos.
+fn fill_orders(db: &Connection, me: &Id32) -> Result<bool> {
+    const FLAG: &str = "orders_filled";
+    let done: bool = db
+        .query_row("SELECT value = X'31' FROM meta WHERE key = ?1", params![FLAG], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false);
+    if done {
+        return Ok(true);
+    }
+    let servers: Vec<Id32> = {
+        let mut q = db.prepare("SELECT id FROM logs WHERE kind = ?1")?;
+        q.query_map(params![KIND_SERVER], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
+    // Cada servidor en su transacción y con su marca: si uno falla, se
+    // apunta y se sigue; se reintenta al volver a abrir.
+    let mut all = true;
+    for log in &servers {
+        if let Err(e) = fill_orders_of(db, log, me) {
+            warn!("no se pudieron preparar las órdenes de {}: {e}", hex(log));
+            all = false;
+        }
+    }
+    if all {
+        let tx = db.unchecked_transaction()?;
+        tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?1, X'31')", params![FLAG])?;
+        tx.execute("DELETE FROM orders_found", [])?;
+        tx.execute("DELETE FROM meta WHERE key = ?1", params![content::ORDERS_FOUND])?;
+        tx.commit()?;
+    }
+    Ok(all)
+}
+
+/// Las órdenes de un servidor de antes del paso 1, a su tabla. Recorre los
+/// eventos de uno en uno, sin firmas, para no cargarlos todos en memoria.
+fn fill_orders_of(db: &Connection, log: &Id32, me: &Id32) -> Result<()> {
+    let key = format!("orders_filled:{}", hex(log));
+    let done = db.prepare_cached("SELECT 1 FROM meta WHERE key = ?1")?.exists(params![key])?;
+    if done {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    // Los tenía de antes, con un solo equipo: ya estaba al día.
+    mark_caught_up(&tx, log)?;
+    {
+        // Si ya se sabe cuáles son, solo esos; si no, se miran todos.
+        let found = tx
+            .prepare(
+                "SELECT 1 FROM meta f JOIN meta t ON t.key = 'targets_filled' AND t.value = X'31'
+                 WHERE f.key = ?1",
+            )?
+            .exists(params![content::ORDERS_FOUND])?;
+        let mut q = tx.prepare(if found {
+            "SELECT e.n, e.id, e.body FROM orders_found f CROSS JOIN events e ON e.n = f.n
+             WHERE f.log = ?1 AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.n = e.n)
+             ORDER BY f.n"
+        } else {
+            "SELECT n, id, body FROM events e
+             WHERE log = ?1 AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.n = e.n)
+             ORDER BY n"
+        })?;
+        let mut rows = q.query(params![log])?;
+        while let Some(r) = rows.next()? {
+            let (n, id, body): (i64, Id32, Vec<u8>) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            let Some(b) = decode_body(&body) else { continue };
+            if !is_order(&b.payload) {
+                continue;
+            }
+            let known = known_of(&body);
+            let added = match &b.payload {
+                Payload::MemberAdd { member } => Some(*member),
+                _ => None,
+            };
+            tx.execute(
+                "INSERT INTO orders(n, log, author, seq, list, added) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![n, log, b.author.0, b.seq as i64, known.is_some(), added],
+            )?;
+            if let Some(known) = known {
+                let ev = Event::stored(id, b, SignedEvent { body: Vec::new(), sig: Vec::new(), pq_sig: Vec::new() });
+                store_known(&tx, &ev, &known)?;
+            }
+        }
+    }
+    recompute(&tx, log, me)?;
+    tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?1, X'31')", params![key])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// `defer`: si las órdenes se recalculan al acabar la tanda, no ya.
+fn ingest_tx(
+    tx: &Transaction,
+    ev: &Event,
+    me: &Id32,
+    now: u64,
+    full: &mut bool,
+    defer: bool,
+) -> Result<Ingest> {
     let b = &ev.body;
     let author = ev.person();
     let mut new_log = false;
@@ -6474,6 +8246,10 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64, full: &mut bool)
                 )?;
                 tx.execute("DELETE FROM pending_joins WHERE log = ?1", params![b.log])?;
                 tx.execute("DELETE FROM join_via WHERE log = ?1", params![b.log])?;
+                // Quien lo crea lo tiene todo.
+                if ev.device().0 == *me || ev.by.is_some_and(|by| by.person == *me) && &author == me {
+                    mark_caught_up(tx, &b.log)?;
+                }
                 new_log = true;
                 LogInfo {
                     is_server: true,
@@ -6502,8 +8278,9 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64, full: &mut bool)
         },
     };
 
-    // De un servidor del que salí no quiero nada más.
-    if &author != me && info.is_server && log_gone(tx, &b.log)? {
+    // De un servidor eliminado no quiero nada más. Del que he quedado fuera
+    // sí: lo que llegue puede volver a dejarme dentro.
+    if &author != me && info.is_server && log_deleted(tx, &b.log)? {
         return Ok(Ingest::Rejected);
     }
 
@@ -6514,18 +8291,53 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64, full: &mut bool)
     if b.seq > have + 1 {
         return Ok(Ingest::NotReady);
     }
+    // De quien ya no cuenta en un servidor, solo hasta su tope, órdenes y
+    // contenido: lo demás no se guarda y se vuelve a pedir si algún día
+    // cuenta. Va aquí, antes de guardar, y no en `apply_event`, que también
+    // rehace lo ya guardado.
+    if info.is_server && !new_log && beyond_limit(tx, &b.log, &author, &b.author, b.seq, &info)? {
+        return Ok(Ingest::NotReady);
+    }
 
     // A partir de aquí el evento se guarda (para que la secuencia del autor
     // avance) aunque su contenido resulte no ser válido; en ese caso
-    // simplemente no tiene efecto.
-    let ts = b.ts.min(now);
-    let (mut effective, step) = match apply_event(tx, ev, &info, new_log, me, ts)? {
+    // simplemente no tiene efecto. Se guarda ya, para que su contenido
+    // pueda apuntar qué cambia; si al final no se guarda, quien llama no
+    // confirma la transacción.
+    let prev = chain_at(tx, &b.log, &b.author, b.seq - 1)?.unwrap_or([0; 32]);
+    let chain = chain_next(&prev, &ev.id);
+    tx.execute(
+        "INSERT INTO events(id, log, author, seq, body, sig, pq_sig)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            ev.id,
+            b.log,
+            b.author.0,
+            b.seq as i64,
+            ev.raw.body,
+            ev.raw.sig,
+            ev.raw.pq_sig,
+        ],
+    )?;
+    let n = tx.last_insert_rowid();
+    tx.prepare_cached("INSERT INTO arrivals(n, chain, llegada) VALUES(?1, ?2, ?3)")?
+        .execute(params![n, chain, now.min(i64::MAX as u64) as i64])?;
+    // De quién es este equipo, antes de nada: lo que se rehaga al aplicarlo
+    // ya tiene que contarlo como suyo.
+    if let Some(by) = &ev.by {
+        tx.execute(
+            "INSERT OR IGNORE INTO authors(author, person, device) VALUES(?1, ?2, ?3)",
+            params![b.author.0, by.person, by.device.0],
+        )?;
+    }
+    let (mut effective, step) = match apply_event(tx, ev, &info, new_log, me, n, now)? {
         Effect::Go { effective, step } => (effective, step),
         Effect::Stop(out) => return Ok(out),
     };
 
     let mut content = None;
     let mut pending = None;
+    let mut due = None;
     let mut channel = None;
     let mut unknown = false;
     match step {
@@ -6537,6 +8349,16 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64, full: &mut bool)
             content = c;
         }
         Some(Step::Pending(epoch)) => pending = Some(epoch),
+        // Lo que espera a su hora tiene tope por autor: lo que no cabe no se
+        // guarda, y se vuelve a pedir cuando se haga sitio.
+        Some(Step::Early(at)) => {
+            if early_full(tx, &b.log, &b.author)? {
+                *full = true;
+                return Ok(Ingest::NotReady);
+            }
+            pending = Some(None);
+            due = Some(at);
+        }
         Some(Step::Unknown) => unknown = true,
         // Aún no tengo el canal: se guarda y espera, para no frenar lo que
         // venga detrás de ese autor. Quizá no llegue nunca (lo creó alguien
@@ -6553,30 +8375,77 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64, full: &mut bool)
         Some(Step::NotReady(_)) | None => {}
     }
 
+    // Quien dijo conocer este número con otra huella tiene otra historia de
+    // este autor, o miente.
     tx.execute(
-        "INSERT INTO events(id, log, author, seq, body, sig, pq_sig)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            ev.id,
-            b.log,
-            b.author.0,
-            b.seq as i64,
-            ev.raw.body,
-            ev.raw.sig,
-            ev.raw.pq_sig
-        ],
+        "INSERT OR IGNORE INTO forks(log, author, signer)
+         SELECT log, author, signer FROM known
+         WHERE log = ?1 AND author = ?2 AND upto = ?3 AND chain != ?4",
+        params![b.log, b.author.0, b.seq as i64, chain],
     )?;
-    let n = tx.last_insert_rowid();
-    if let Some(by) = &ev.by {
+    let mut changes = None;
+    let mut deferred = false;
+    // Si completa algo que citaba una orden, esa orden conoce más.
+    let cited = info.is_server
+        && tx
+            .prepare_cached("SELECT 1 FROM known WHERE log = ?1 AND author = ?2 AND upto = ?3 AND chain = ?4")?
+            .exists(params![b.log, b.author.0, b.seq as i64, chain])?;
+    if info.is_server && is_order(&b.payload) {
+        let known = known_of(&ev.raw.body);
+        let added = match &b.payload {
+            Payload::MemberAdd { member } => Some(*member),
+            _ => None,
+        };
         tx.execute(
-            "INSERT OR IGNORE INTO authors(author, person, device) VALUES(?1, ?2, ?3)",
-            params![b.author.0, by.person, by.device.0],
+            "INSERT INTO orders(n, log, author, seq, list, added) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![n, b.log, b.author.0, b.seq as i64, known.is_some(), added],
         )?;
+        if let Some(known) = known {
+            store_known(tx, ev, &known)?;
+        }
+        // La de quien nunca ha entrado se guarda, pero no cambia nada: no se
+        // recalcula. Su alta, si llega, es otra orden y recalcula por su
+        // cuenta. A quien entró alguna vez no se le aplica: aunque ahora no
+        // cuente, su orden puede valer cuando cambie lo que le dejó fuera.
+        let counts = new_log
+            || cited
+            || matches!(b.payload, Payload::ServerCreate { .. })
+            || ever_admitted(tx, &b.log, &author)?;
+        let (changed, valid) = if defer && !new_log {
+            deferred = true;
+            (None, HashSet::new())
+        } else if !counts {
+            (None, HashSet::new())
+        } else {
+            recompute(tx, &b.log, me)?
+        };
+        let changed = changed.inspect(|c| changes = Some(c.clone())).is_some();
+        // Lo que siempre se aplica al valer, aunque deje lo mismo.
+        let always = matches!(
+            b.payload,
+            Payload::ServerRename { .. }
+                | Payload::ServerIcon { .. }
+                | Payload::ServerDescribe { .. }
+                | Payload::ServerHost { .. }
+                | Payload::ServerFileLimit { .. }
+                | Payload::ServerFilePolicy { .. }
+                | Payload::ServerDelete
+                | Payload::MemberBan { .. }
+        );
+        effective = new_log || (valid.contains(&n) && (changed || always));
+    } else if info.is_server {
+        if cited {
+            if defer {
+                deferred = true;
+            } else {
+                changes = recompute(tx, &b.log, me)?.0;
+            }
+        }
     }
     if let Some(epoch) = pending {
         tx.execute(
-            "INSERT INTO pending(n, log, epoch) VALUES(?1, ?2, ?3)",
-            params![n, b.log, epoch],
+            "INSERT INTO pending(n, log, epoch, due) VALUES(?1, ?2, ?3, ?4)",
+            params![n, b.log, epoch, due.map(sql_time)],
         )?;
     }
     if let Some(channel) = channel {
@@ -6596,6 +8465,9 @@ fn ingest_tx(tx: &Transaction, ev: &Event, me: &Id32, now: u64, full: &mut bool)
         pending_epoch: pending.flatten(),
         unknown,
         new_epoch: None,
+        changes: changes.map(Box::new),
+        deferred,
+        n,
     }))
 }
 
@@ -6624,6 +8496,7 @@ fn rules(payload: &Payload) -> bool {
             | Payload::MemberMute { .. }
             | Payload::MemberRemove { .. }
             | Payload::MemberBan { .. }
+            | Payload::MemberSeal { .. }
             | Payload::MemberRole { .. }
             | Payload::MemberHandle { .. }
             | Payload::ServerRename { .. }
@@ -6633,40 +8506,11 @@ fn rules(payload: &Payload) -> bool {
             | Payload::ServerFileLimit { .. }
             | Payload::ServerFilePolicy { .. }
             | Payload::ServerDelete
+            | Payload::OwnerRoot { .. }
+            | Payload::OwnerOffer { .. }
+            | Payload::OwnerAnswer { .. }
+            | Payload::ServerAct { .. }
     )
-}
-
-#[cfg(not(test))]
-fn braked() -> bool {
-    true
-}
-
-#[cfg(test)]
-thread_local!(static NO_BRAKE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
-
-/// Las pruebas de lo que vendrá lo quitan.
-#[cfg(test)]
-fn braked() -> bool {
-    !NO_BRAKE.get()
-}
-
-/// Quita el freno en este hilo. En las pruebas con nodos tiene que ser uno solo.
-#[cfg(test)]
-pub struct SinFreno;
-
-#[cfg(test)]
-impl SinFreno {
-    pub fn new() -> Self {
-        NO_BRAKE.set(true);
-        SinFreno
-    }
-}
-
-#[cfg(test)]
-impl Drop for SinFreno {
-    fn drop(&mut self) {
-        NO_BRAKE.set(false);
-    }
 }
 
 /// Aplica un evento a su registro, sin guardarlo todavía.
@@ -6676,324 +8520,44 @@ fn apply_event(
     info: &LogInfo,
     new_log: bool,
     me: &Id32,
-    ts: u64,
+    n: i64,
+    now: u64,
 ) -> Result<Effect> {
     let b = &ev.body;
     // Los permisos son de la persona, firme con el equipo que firme.
     let author = ev.person();
-    let mut effective = false;
-    let mut step = None;
+    let step;
     if info.is_server {
-        if !is_member(tx, &b.log, &author)? {
+        if is_order(&b.payload) {
+            // Lo que vale lo deciden todas las órdenes juntas, al guardarla.
+            // Aquí solo se descarta lo de quien nunca ha estado dentro.
+            if !new_log && !ever_added(tx, &b.log, &author, info)? {
+                return Ok(Effect::Stop(Ingest::NotReady));
+            }
+            return Ok(Effect::Go { effective: new_log, step: None });
+        }
+        // Lo de quien ha estado dentro se guarda, y cuenta o no según las
+        // órdenes: si vuelve, cuenta todo. De quien ahora no cuenta, solo
+        // hasta su tope (`beyond_limit`, en `ingest_tx`).
+        if !ever_added(tx, &b.log, &author, info)? {
             return Ok(Effect::Stop(Ingest::NotReady));
         }
-        let owner = info.owner == Some(author);
-        // Por ahora solo se manda desde el primer equipo: falta que el orden
-        // entre dos del dueño sea el mismo para todos. No se guarda: así, la
-        // versión que ya lo permita lo recibe otra vez y lo aplica.
-        if ev.by.is_some() && rules(&b.payload) && braked() {
-            return Ok(Effect::Stop(Ingest::NotReady));
-        }
-        // Canales e invitaciones los gestionan el dueño y los
-        // administradores.
-        let manages = matches!(
-            b.payload,
-            Payload::ChannelCreate { .. }
-                | Payload::VoiceChannelCreate { .. }
-                | Payload::ChannelVideo { .. }
-                | Payload::ChannelRename { .. }
-                | Payload::ChannelOrder { .. }
-                | Payload::ChannelDelete { .. }
-                | Payload::InvitePolicy { .. }
-                | Payload::MessageRemove { .. }
-                | Payload::MemberMute { .. }
-        );
-        let manager = match manages.then(|| may_manage(tx, info, b, &author)).transpose()? {
-            // Aún no me consta su nombramiento: espero a que llegue.
-            Some(None) => return Ok(Effect::Stop(Ingest::NotReady)),
-            Some(Some(allowed)) => allowed,
-            None => false,
-        };
-        match &b.payload {
-            Payload::ServerCreate { .. } => effective = new_log,
-            Payload::ChannelCreate { channel, name }
-            | Payload::VoiceChannelCreate { channel, name } => {
-                let kind = match b.payload {
-                    Payload::VoiceChannelCreate { .. } => CHANNEL_VOICE,
-                    _ => CHANNEL_TEXT,
-                };
-                if manager && valid_name(name) {
-                    effective = tx.execute(
-                        "INSERT OR IGNORE INTO channels(log, id, name, created, kind)
-                         VALUES(?1, ?2, ?3, ?4, ?5)",
-                        params![b.log, channel, name, ts as i64, kind],
-                    )? > 0;
-                }
-            }
-            Payload::ServerRename { name } => {
-                if info.owner == Some(author) && valid_name(name) {
-                    tx.execute(
-                        "UPDATE logs SET name = ?1 WHERE id = ?2",
-                        params![name, b.log],
-                    )?;
-                    effective = true;
-                }
-            }
-            Payload::ServerIcon { icon } => {
-                if info.owner == Some(author) {
-                    tx.execute(
-                        "UPDATE logs SET icon = ?1 WHERE id = ?2",
-                        params![icon, b.log],
-                    )?;
-                    effective = true;
-                }
-            }
-            Payload::MemberAdd { member } => {
-                ensure_peer(tx, member)?;
-                effective = member_change(tx, &b.log, member, true, ts)?;
-            }
-            Payload::MemberLeave => {
-                if info.owner != Some(author) {
-                    effective = member_change(tx, &b.log, &author, false, ts)?;
-                    if effective && &author == me {
-                        leave_log(tx, &b.log)?;
-                    }
-                }
-            }
-            Payload::ServerDescribe { text } => {
-                if info.owner == Some(author) && valid_description(text) {
-                    tx.execute(
-                        "UPDATE logs SET description = ?1 WHERE id = ?2",
-                        params![text, b.log],
-                    )?;
-                    effective = true;
-                }
-            }
-            Payload::ChannelRename { channel, name } => {
-                if manager && valid_name(name) {
-                    effective = tx.execute(
-                        "UPDATE channels SET name = ?1 WHERE log = ?2 AND id = ?3 AND deleted = 0",
-                        params![name, b.log, channel],
-                    )? > 0;
-                }
-            }
-            Payload::ChannelVideo { channel } => {
-                if manager {
-                    effective = tx.execute(
-                        "UPDATE channels SET video = 1
-                         WHERE log = ?1 AND id = ?2 AND kind = ?3 AND video = 0 AND deleted = 0",
-                        params![b.log, channel, CHANNEL_VOICE],
-                    )? > 0;
-                }
-            }
-            Payload::ChannelOrder { channels } => {
-                if manager && channels.len() <= MAX_CHANNELS {
-                    tx.execute("UPDATE channels SET pos = NULL WHERE log = ?1", params![b.log])?;
-                    for (pos, channel) in channels.iter().enumerate() {
-                        tx.execute(
-                            "UPDATE channels SET pos = ?1 WHERE log = ?2 AND id = ?3",
-                            params![pos as i64, b.log, channel],
-                        )?;
-                    }
-                    effective = true;
-                }
-            }
-            Payload::ChannelDelete { channel } => {
-                if manager {
-                    effective = delete_channel(tx, &b.log, channel)?;
-                }
-            }
-            Payload::MemberRemove { member } => {
-                if owner && info.owner != Some(*member) {
-                    effective = member_change(tx, &b.log, member, false, ts)?;
-                    drop_waiting(tx, &b.log, member)?;
-                    // Para poder contárselo si vuelve a conectarse.
-                    tx.execute(
-                        "UPDATE member_times SET kick = ?1
-                         WHERE log = ?2 AND member = ?3 AND gone = ?4",
-                        params![ev.id, b.log, member, (ts as i64).max(1)],
-                    )?;
-                    if effective && member == me {
-                        leave_log(tx, &b.log)?;
-                    }
-                }
-            }
-            Payload::MemberRole { member, admin, seq } => {
-                if owner && info.owner != Some(*member) {
-                    effective = if ev.by.is_none() {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO roles(log, member, at, seq, admin)
-                             VALUES(?1, ?2, ?3, ?4, ?5)",
-                            params![
-                                b.log,
-                                member,
-                                b.seq as i64,
-                                (*seq).min(i64::MAX as u64) as i64,
-                                admin
-                            ],
-                        )? > 0
-                    } else {
-                        let seen = [(AuthorId::first_of(member), *seq)];
-                        add_role(tx, b, member, *admin, &seen, &[])?
-                    };
-                }
-            }
-            Payload::InvitePolicy { open } => {
-                if manager {
-                    // Si dos lo cambian a la vez, queda lo más reciente.
-                    effective = tx.execute(
-                        "UPDATE logs SET invites_closed = ?1, invites_ts = ?2
-                         WHERE id = ?3 AND invites_ts <= ?2",
-                        params![!open, ts as i64, b.log],
-                    )? > 0;
-                }
-            }
-            Payload::ServerFileLimit { bytes } => {
-                if owner && FILE_LIMITS.contains(bytes) {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO file_limits(log, at, bytes) VALUES(?1, ?2, ?3)",
-                        params![b.log, ts as i64, *bytes as i64],
-                    )?;
-                    effective = true;
-                }
-            }
-            Payload::ServerFilePolicy { open } => {
-                if owner {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO file_policies(log, at, open) VALUES(?1, ?2, ?3)",
-                        params![b.log, ts as i64, open],
-                    )?;
-                    effective = true;
-                }
-            }
-            Payload::ServerHost { host } => {
-                // Solo el dueño, y solo en su propio equipo.
-                if owner && host.is_none_or(|host| host == ev.device()) {
-                    tx.execute(
-                        "UPDATE logs SET host = ?1 WHERE id = ?2",
-                        params![host.map(|device| device.0), b.log],
-                    )?;
-                    effective = true;
-                }
-            }
-            Payload::MessageRemove { target } => {
-                if manager {
-                    // Si ya lo quitó el dueño, eso es lo que queda apuntado.
-                    tx.execute(
-                        "INSERT INTO removed(log, message, by_owner) VALUES(?1, ?2, ?3)
-                         ON CONFLICT(log, message) DO UPDATE
-                         SET by_owner = MAX(by_owner, excluded.by_owner)",
-                        params![b.log, target, owner],
-                    )?;
-                    let author: Option<Id32> = tx
-                        .query_row(
-                            "SELECT author FROM messages WHERE id = ?1 AND log = ?2",
-                            params![target, b.log],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    // Lo del dueño solo lo quita él.
-                    if let Some(author) = author
-                        && (owner || info.owner != Some(author))
-                    {
-                        drop_message(tx, target)?;
-                        effective = true;
-                    }
-                }
-            }
-            Payload::MemberBan { member, on } => {
-                if owner && info.owner != Some(*member) {
-                    ensure_peer(tx, member)?;
-                    let column = if *on { "ban" } else { "unban" };
-                    tx.execute(
-                        &format!(
-                            "INSERT INTO member_times(log, member, {column}) VALUES(?1, ?2, ?3)
-                             ON CONFLICT(log, member) DO UPDATE
-                             SET {column} = MAX({column}, excluded.{column})"
-                        ),
-                        params![b.log, member, (ts as i64).max(1)],
-                    )?;
-                    if *on {
-                        // Vetar es también echar, y se le cuenta igual.
-                        let left = member_change(tx, &b.log, member, false, ts)?;
-                        drop_waiting(tx, &b.log, member)?;
-                        tx.execute(
-                            "UPDATE member_times SET kick = ?1
-                             WHERE log = ?2 AND member = ?3 AND gone = ?4",
-                            params![ev.id, b.log, member, (ts as i64).max(1)],
-                        )?;
-                        if left && member == me {
-                            leave_log(tx, &b.log)?;
-                        }
-                    } else {
-                        refresh_member(tx, &b.log, member)?;
-                    }
-                    effective = true;
-                }
-            }
-            Payload::MemberMute { member, until } => {
-                if manager && info.owner != Some(*member) {
-                    effective = tx.execute(
-                        "INSERT OR IGNORE INTO mutes(log, member, at, until)
-                         VALUES(?1, ?2, ?3, ?4)",
-                        params![b.log, member, ts as i64, (*until).min(i64::MAX as u64) as i64],
-                    )? > 0;
-                    if effective {
-                        // Lo que hubiera llegado ya de dentro del silencio
-                        // se quita: así todos acaban viendo lo mismo.
-                        let ids: Vec<Id32> = {
-                            let mut q = tx.prepare(
-                                "SELECT id FROM messages m
-                                 WHERE m.log = ?1 AND m.author = ?2 AND m.ts >= ?3
-                                 AND (SELECT until FROM mutes u
-                                      WHERE u.log = m.log AND u.member = m.author AND u.at <= m.ts
-                                      ORDER BY u.at DESC LIMIT 1) > m.ts",
-                            )?;
-                            q.query_map(params![b.log, member, ts as i64], |r| r.get(0))?
-                                .collect::<rusqlite::Result<_>>()?
-                        };
-                        for id in ids {
-                            drop_message(tx, &id)?;
-                        }
-                    }
-                }
-            }
-            Payload::ServerDelete => {
-                if owner {
-                    delete_server(tx, &b.log)?;
-                    effective = true;
-                }
-            }
-            Payload::MemberHandle { member, handle } => {
-                if owner && valid_handle(handle) {
-                    effective = tx.execute(
-                        "INSERT INTO handle_fixes(log, member, handle, ts) VALUES(?1, ?2, ?3, ?4)
-                         ON CONFLICT(log, member) DO UPDATE
-                         SET handle = excluded.handle, ts = excluded.ts
-                         WHERE excluded.ts >= ts",
-                        params![b.log, member, handle, ts as i64],
-                    )? > 0;
-                }
-            }
-            _ => {
-                let silenced = silenced_until(tx, &b.log, &author, ts)?.is_some();
-                step = Some(content_step(tx, ev, true, silenced, ts)?);
-            }
-        }
+        step = Some(content_step(tx, ev, n, true, now)?);
     } else {
         if &author != me && info.peer != Some(author) {
             return Ok(Effect::Stop(Ingest::Rejected));
         }
-        step = Some(content_step(tx, ev, false, false, ts)?);
+        step = Some(content_step(tx, ev, n, false, now)?);
     }
 
-    Ok(Effect::Go { effective, step })
+    Ok(Effect::Go { effective: false, step })
 }
 
-/// Esconde un servidor del que ya no soy miembro.
+/// Esconde un servidor del que ya no soy miembro. Se deshace si vuelvo a
+/// estar dentro, así que los borradores se quedan: mientras tanto no se ven.
 fn leave_log(tx: &Transaction, log: &Id32) -> Result<()> {
     tx.execute("UPDATE logs SET gone = 1 WHERE id = ?1", params![log])?;
-    drop_drafts(tx, log)
+    Ok(())
 }
 
 /// Quita lo que tenía a medio escribir en una conversación o servidor.
@@ -7022,185 +8586,96 @@ fn draft_place_gone(db: &Connection, place: &DraftPlace) -> Result<bool> {
     )?)
 }
 
-/// Elimina un canal con sus mensajes. No toca el último canal de texto.
-fn delete_channel(tx: &Transaction, log: &Id32, channel: &ChannelId) -> Result<bool> {
-    let kind: Option<i64> = tx
-        .query_row(
-            "SELECT kind FROM channels WHERE log = ?1 AND id = ?2 AND deleted = 0",
-            params![log, channel],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(kind) = kind else {
+/// Si `person` era administradora al firmar su número `seq` desde `author`.
+/// Las filas de `owner_at` de unos turnos.
+fn owner_spans(turns: &[orders::Turn]) -> BTreeSet<(Id32, AuthorId, i64, i64)> {
+    let big = |n: u64| n.min(i64::MAX as u64) as i64;
+    let mut out = BTreeSet::new();
+    for t in turns {
+        match (&t.start, &t.end) {
+            (None, None) => {
+                out.insert((t.owner, AuthorId([0; 32]), 1, i64::MAX));
+            }
+            (None, Some(end)) => {
+                for (author, upto) in end {
+                    out.insert((t.owner, *author, 1, big(*upto)));
+                }
+            }
+            (Some(start), end) => {
+                for (author, from) in start {
+                    let to = match end {
+                        None => i64::MAX,
+                        Some(end) => match end.get(author) {
+                            Some(upto) => big(*upto),
+                            None => continue,
+                        },
+                    };
+                    if big(*from) <= to {
+                        out.insert((t.owner, *author, big(*from), to));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Si `person` era dueña al firmar su número `seq` desde `author`. Sin
+/// filas (bases de antes de calcularlas), el dueño de ahora.
+pub(crate) fn owner_at(db: &Connection, log: &Id32, person: &Id32, author: &AuthorId, seq: u64) -> Result<bool> {
+    let seq = seq.min(i64::MAX as u64) as i64;
+    let row = db
+        .prepare_cached(
+            "SELECT 1 FROM owner_at WHERE log = ?1 AND person = ?2 AND author IN (?3, ?4)
+             AND from_seq <= ?5 AND to_seq >= ?5",
+        )?
+        .exists(params![log, person, author.0, [0u8; 32], seq])?;
+    if row {
+        return Ok(true);
+    }
+    let any = db.prepare_cached("SELECT 1 FROM owner_at WHERE log = ?1")?.exists(params![log])?;
+    if any {
         return Ok(false);
-    };
-    if kind == CHANNEL_TEXT {
-        let texts: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM channels WHERE log = ?1 AND kind = ?2 AND deleted = 0",
-            params![log, CHANNEL_TEXT],
-            |r| r.get(0),
-        )?;
-        if texts <= 1 {
-            return Ok(false);
-        }
     }
-    tx.execute(
-        "UPDATE channels SET deleted = 1 WHERE log = ?1 AND id = ?2",
-        params![log, channel],
-    )?;
-    tx.execute(
-        "DELETE FROM reactions WHERE message IN
-             (SELECT id FROM messages WHERE log = ?1 AND channel = ?2)",
-        params![log, channel],
-    )?;
-    tx.execute(
-        "DELETE FROM mentions WHERE message IN
-             (SELECT id FROM messages WHERE log = ?1 AND channel = ?2)",
-        params![log, channel],
-    )?;
-    tx.execute(
-        "DELETE FROM poll_votes WHERE message IN
-             (SELECT id FROM messages WHERE log = ?1 AND channel = ?2)",
-        params![log, channel],
-    )?;
-    tx.execute(
-        "DELETE FROM wiki_votes WHERE article IN
-             (SELECT id FROM wiki WHERE log = ?1 AND channel = ?2)",
-        params![log, channel],
-    )?;
-    tx.execute(
-        "DELETE FROM task_marks WHERE log = ?1 AND task IN
-             (SELECT id FROM tasks WHERE log = ?1 AND channel = ?2)",
-        params![log, channel],
-    )?;
-    // Los borradores llevan su canal, pero el de una conversación podría
-    // haberse guardado solo con el mensaje del que cuelga.
-    tx.execute(
-        "DELETE FROM drafts WHERE log = ?1 AND thread IN
-             (SELECT id FROM messages WHERE log = ?1 AND channel = ?2
-              UNION ALL SELECT id FROM tasks WHERE log = ?1 AND channel = ?2
-              UNION ALL SELECT id FROM wiki WHERE log = ?1 AND channel = ?2)",
-        params![log, channel],
-    )?;
-    for table in ["messages", "links", "artifacts", "board", "calendar", "tasks", "wiki", "drafts"] {
-        tx.execute(
-            &format!("DELETE FROM {table} WHERE log = ?1 AND channel = ?2"),
-            params![log, channel],
-        )?;
-    }
-    Ok(true)
+    Ok(db
+        .prepare_cached("SELECT 1 FROM logs WHERE id = ?1 AND owner = ?2")?
+        .exists(params![log, person])?)
 }
 
-/// Un nombramiento (`admin`) o un cese.
-struct Role {
-    admin: bool,
-    author: AuthorId,
-    at: u64,
-    /// Hasta qué número de cada autor no le alcanza.
-    seen: Vec<(AuthorId, u64)>,
-    /// Las decisiones que conocía quien la tomó.
-    base: Vec<(AuthorId, u64)>,
-}
-
-fn upto(list: &[(AuthorId, u64)], author: &AuthorId) -> u64 {
-    list.iter().filter(|(a, _)| a == author).map(|(_, n)| *n).max().unwrap_or(0)
-}
-
-impl Role {
-    /// Si se tomó contando con la otra.
-    fn knows(&self, other: &Role) -> bool {
-        (self.author == other.author && self.at > other.at)
-            || upto(&self.base, &other.author) >= other.at
+fn admin_at(db: &Connection, log: &Id32, person: &Id32, author: &AuthorId, seq: u64) -> Result<bool> {
+    let own: Option<bool> = db
+        .prepare_cached(
+            "SELECT admin FROM admin_at WHERE log = ?1 AND person = ?2 AND author = ?3 AND from_seq <= ?4
+             ORDER BY from_seq DESC LIMIT 1",
+        )?
+        .query_row(params![log, person, author.0, seq.min(i64::MAX as u64) as i64], |r| r.get(0))
+        .optional()?;
+    if let Some(admin) = own {
+        return Ok(admin);
     }
-}
-
-/// Qué queda de varias decisiones sobre alguien: la posterior y, entre las que
-/// se tomaron sin conocerse, el cese. Depende de cuáles son, no de en qué
-/// orden llegaron.
-fn settle<'a>(roles: impl Iterator<Item = &'a Role>) -> Option<bool> {
-    let roles: Vec<&Role> = roles.collect();
-    let mut out = None;
-    for role in &roles {
-        // Dos que dicen conocerse una a otra mienten: cuentan como a la vez.
-        let replaced = roles.iter().any(|r| r.knows(role) && !role.knows(r));
-        if !replaced {
-            out = Some(out.unwrap_or(true) && role.admin);
-        }
-    }
-    // Un corro de mentiras, donde todas dicen conocer a la anterior.
-    out.or((!roles.is_empty()).then_some(false))
-}
-
-fn roles_of(db: &Connection, log: &Id32, member: &Id32) -> Result<Vec<Role>> {
-    let mut out = Vec::new();
-    // Las de siempre son del primer equipo del dueño.
-    let owner = log_info(db, log)?.and_then(|i| i.owner).unwrap_or_default();
-    let mut q =
-        db.prepare_cached("SELECT admin, at, seq FROM roles WHERE log = ?1 AND member = ?2")?;
-    let rows = q.query_map(params![log, member], |r| {
-        Ok(Role {
-            admin: r.get(0)?,
-            author: AuthorId::first_of(&owner),
-            at: r.get::<_, i64>(1)? as u64,
-            seen: vec![(AuthorId::first_of(member), r.get::<_, i64>(2)? as u64)],
-            base: Vec::new(),
-        })
-    })?;
-    for role in rows {
-        out.push(role?);
-    }
-    let mut q = db.prepare_cached(
-        "SELECT admin, author, at, seen, base FROM role_sets WHERE log = ?1 AND member = ?2",
-    )?;
-    let list = |data: Vec<u8>| postcard::from_bytes(&data).unwrap_or_default();
-    let rows = q.query_map(params![log, member], |r| {
-        Ok(Role {
-            admin: r.get(0)?,
-            author: AuthorId(r.get(1)?),
-            at: r.get::<_, i64>(2)? as u64,
-            seen: list(r.get(3)?),
-            base: list(r.get(4)?),
-        })
-    })?;
-    for role in rows {
-        out.push(role?);
-    }
-    Ok(out)
-}
-
-fn add_role(
-    tx: &Transaction,
-    b: &EventBody,
-    member: &Id32,
-    admin: bool,
-    seen: &[(AuthorId, u64)],
-    base: &[(AuthorId, u64)],
-) -> Result<bool> {
-    let list = |l: &[(AuthorId, u64)]| postcard::to_stdvec(l).expect("serializar autores");
-    Ok(tx.execute(
-        "INSERT OR IGNORE INTO role_sets(log, member, author, at, admin, seen, base)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![b.log, member, b.author.0, b.seq as i64, admin, list(seen), list(base)],
-    )? > 0)
-}
-
-/// Si el autor de un evento podía gestionar el servidor al firmarlo: el
-/// dueño siempre, y un administrador mientras lo sea. `None` si de ese
-/// autor no me consta todavía ningún nombramiento.
-fn may_manage(tx: &Transaction, info: &LogInfo, b: &EventBody, author: &Id32) -> Result<Option<bool>> {
-    if info.owner.as_ref() == Some(author) {
-        return Ok(Some(true));
-    }
-    let roles = roles_of(tx, &b.log, author)?;
-    if roles.is_empty() {
-        return Ok(None);
-    }
-    let reach = roles.iter().filter(|r| b.seq > upto(&r.seen, &b.author));
-    Ok(Some(settle(reach).unwrap_or(false)))
+    Ok(db
+        .prepare_cached("SELECT admin FROM admin_at WHERE log = ?1 AND person = ?2 AND author = ?3")?
+        .query_row(params![log, person, [0u8; 32]], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false))
 }
 
 fn is_admin(db: &Connection, log: &Id32, id: &Id32) -> Result<bool> {
-    Ok(settle(roles_of(db, log, id)?.iter()).unwrap_or(false))
+    Ok(db
+        .prepare_cached("SELECT 1 FROM admins WHERE log = ?1 AND member = ?2")?
+        .exists(params![log, id])?)
+}
+
+fn message_exists(db: &Connection, log: &Id32, id: &Id32) -> Result<bool> {
+    Ok(db.prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND log = ?2")?.exists(params![id, log])?)
+}
+
+fn log_deleted(db: &Connection, log: &Id32) -> Result<bool> {
+    Ok(db
+        .query_row("SELECT deleted FROM logs WHERE id = ?1", params![log], |r| r.get::<_, i64>(0))
+        .optional()?
+        .unwrap_or(0)
+        != 0)
 }
 
 fn log_gone(db: &Connection, log: &Id32) -> Result<bool> {
@@ -7209,54 +8684,6 @@ fn log_gone(db: &Connection, log: &Id32) -> Result<bool> {
         params![log],
         |r| r.get::<_, i64>(0),
     )? != 0)
-}
-
-/// Apunta un alta (`added`) o una salida de un miembro y deja la lista de
-/// miembros como corresponde a lo más reciente. Devuelve si cambió.
-fn member_change(tx: &Transaction, log: &Id32, member: &Id32, added: bool, ts: u64) -> Result<bool> {
-    let column = if added { "added" } else { "gone" };
-    tx.execute(
-        &format!(
-            "INSERT INTO member_times(log, member, {column}) VALUES(?1, ?2, ?3)
-             ON CONFLICT(log, member) DO UPDATE SET {column} = MAX({column}, excluded.{column})"
-        ),
-        // Un alta en el mismo instante que una salida gana: cuenta desde 1.
-        params![log, member, (ts as i64).max(1)],
-    )?;
-    refresh_member(tx, log, member)
-}
-
-/// Deja la lista de miembros como dicen las altas, salidas y vetos de
-/// alguien. Está dentro si su última alta no es anterior a su última
-/// salida y, de haber estado vetado, es posterior a que se le levantara.
-fn refresh_member(tx: &Transaction, log: &Id32, member: &Id32) -> Result<bool> {
-    let inside: bool = tx.query_row(
-        "SELECT added >= gone AND added > 0 AND (ban = 0 OR (unban > ban AND added > unban))
-         FROM member_times WHERE log = ?1 AND member = ?2",
-        params![log, member],
-        |r| r.get(0),
-    )?;
-    let n = if inside {
-        tx.execute(
-            "INSERT OR IGNORE INTO members(log, member) VALUES(?1, ?2)",
-            params![log, member],
-        )?
-    } else {
-        let n = tx.execute(
-            "DELETE FROM members WHERE log = ?1 AND member = ?2",
-            params![log, member],
-        )?;
-        if n > 0 {
-            // Quien se va conocía mi clave: lo siguiente que escriba irá
-            // con una nueva, que ya no recibe.
-            tx.execute(
-                "UPDATE epochs SET uses = ?1 WHERE log = ?2 AND mine = 1",
-                params![EPOCH_MAX_USES, log],
-            )?;
-        }
-        n
-    };
-    Ok(n > 0)
 }
 
 /// Quita un mensaje y lo que cuelga de él.
@@ -7278,6 +8705,8 @@ fn drop_message(tx: &Transaction, id: &Id32) -> Result<()> {
         ("poll_votes", "message"),
         ("mentions", "message"),
         ("drafts", "thread"),
+        // Borrado de verdad: su adjunto ya puede irse del disco.
+        ("kept_files", "message"),
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE {column} = ?1"),
@@ -7319,11 +8748,29 @@ fn files_open_at(db: &Connection, log: &Id32, ts: u64) -> Result<bool> {
 /// Si `author` podía enviar un archivo a ese servidor en el instante `ts`:
 /// cualquiera mientras esté abierto; si no, el dueño y los administradores.
 fn may_send_files(db: &Connection, log: &Id32, author: &Id32, ts: u64) -> Result<bool> {
+    may_send_files_at(db, log, author, ts, None)
+}
+
+/// Lo mismo para un evento suyo ya firmado: con el cargo que tenía en él.
+fn may_send_files_at(
+    db: &Connection,
+    log: &Id32,
+    author: &Id32,
+    ts: u64,
+    at: Option<(&AuthorId, u64)>,
+) -> Result<bool> {
     if files_open_at(db, log, ts)? {
         return Ok(true);
     }
-    let owner = log_info(db, log)?.and_then(|i| i.owner);
-    Ok(owner.as_ref() == Some(author) || is_admin(db, log, author)?)
+    let owner = match at {
+        Some((device, seq)) => owner_at(db, log, author, device, seq)?,
+        None => log_info(db, log)?.and_then(|i| i.owner).as_ref() == Some(author),
+    };
+    Ok(owner
+        || match at {
+            Some((device, seq)) => admin_at(db, log, author, device, seq)?,
+            None => is_admin(db, log, author)?,
+        })
 }
 
 /// Si `member` está silenciado en el instante `ts`, hasta cuándo.
@@ -7380,6 +8827,7 @@ fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
         "wiki",
         "wiki_votes",
         "drafts",
+        "kept_files",
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), params![log])?;
     }
@@ -7407,16 +8855,6 @@ fn epoch_key(db: &Connection, log: &Id32, epoch: &EpochId) -> Result<Option<Key>
         .optional()?)
 }
 
-fn has_unknown(db: &Connection, log: &Id32) -> Result<bool> {
-    Ok(db
-        .query_row(
-            "SELECT 1 FROM unknown WHERE log = ?1 LIMIT 1",
-            params![log],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
-}
 
 /// Ya no espera.
 fn unpend(tx: &Transaction, n: i64) -> Result<()> {
@@ -7441,6 +8879,24 @@ fn waiting_full(db: &Connection, log: &Id32, author: &AuthorId) -> Result<bool> 
     Ok(all >= MAX_WAITING || mine >= MAX_WAITING_AUTHOR)
 }
 
+/// Si de ese autor ya esperan a su hora tantos eventos en ese servidor o
+/// conversación que no cabe ninguno más: ver `MAX_EARLY_AUTHOR`. Solo cuenta
+/// lo suyo: lo de los demás no le quita sitio.
+fn early_full(db: &Connection, log: &Id32, author: &AuthorId) -> Result<bool> {
+    let mine: i64 = db.query_row(
+        "SELECT COUNT(*) FROM pending p JOIN events e ON e.n = p.n
+         WHERE p.log = ?1 AND p.due IS NOT NULL AND e.author = ?2",
+        params![log, author.0],
+        |r| r.get(0),
+    )?;
+    Ok(mine >= MAX_EARLY_AUTHOR)
+}
+
+/// Una hora en milisegundos tal como se guarda en la base.
+fn sql_time(ms: u64) -> i64 {
+    ms.min(i64::MAX as u64) as i64
+}
+
 /// Apunta que el evento `n` espera a ese canal. Ya cuenta en la espera.
 fn wait_for_channel(tx: &Transaction, n: i64, log: &Id32, channel: &ChannelId) -> Result<()> {
     tx.execute(
@@ -7453,9 +8909,15 @@ fn wait_for_channel(tx: &Transaction, n: i64, log: &Id32, channel: &ChannelId) -
 /// Al expulsar o vetar a alguien, lo suyo que esperaba deja de esperar y
 /// se queda sin efecto: si no, ocuparía la espera para siempre. Lo que espera
 /// a una clave sigue esperando: puede ser de antes de la expulsión.
+///
+/// Lo que espera a su hora también sigue esperando: esa espera se acaba sola
+/// y tiene su propio tope por autor. Si se quitara, este equipo lo enseñaría
+/// antes de su hora y otro al que la expulsión le llegue después no: el
+/// resultado dependería del orden de llegada. A su hora se mira como todo:
+/// si de quien salió ya no cuenta, se descarta.
 fn drop_waiting(tx: &Transaction, log: &Id32, member: &Id32) -> Result<()> {
     let gone = "SELECT p.n FROM pending p JOIN events e ON e.n = p.n
-         WHERE p.log = ?1
+         WHERE p.log = ?1 AND p.due IS NULL
          AND (p.epoch IS NULL OR p.epoch IN (SELECT id FROM epochs WHERE log = ?1))
          AND COALESCE((SELECT a.person FROM authors a WHERE a.author = e.author), e.author) = ?2";
     tx.execute(
@@ -7484,25 +8946,9 @@ fn waits_for(payload: &Payload) -> Option<ChannelId> {
     }
 }
 
-fn has_pending(db: &Connection, log: &Id32) -> Result<bool> {
-    Ok(db
-        .query_row(
-            "SELECT 1 FROM pending WHERE log = ?1 LIMIT 1",
-            params![log],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
-}
 
 /// Descifra (si hace falta) y aplica el contenido de un evento.
-fn content_step(
-    tx: &Transaction,
-    ev: &Event,
-    is_server: bool,
-    silenced: bool,
-    ts: u64,
-) -> Result<Step> {
+fn content_step(tx: &Transaction, ev: &Event, n: i64, is_server: bool, now: u64) -> Result<Step> {
     let b = &ev.body;
     let author = ev.person();
     let ignored = Step::Done {
@@ -7522,12 +8968,19 @@ fn content_step(
         p if p.is_content() => (p.clone(), false),
         _ => return Ok(ignored),
     };
-    // A quien está silenciado solo se le deja borrar lo suyo y decir su @.
-    if silenced && !matches!(payload, Payload::Delete { .. } | Payload::Handle { .. }) {
-        return Ok(ignored);
-    }
+    let stored = content::Stored {
+        n,
+        id: &ev.id,
+        log: &b.log,
+        author: &b.author,
+        person: &author,
+        seq: b.seq,
+        ts: b.ts,
+        shown: b.ts.min(now),
+        now,
+    };
     Ok(
-        match apply_content(tx, &b.log, &author, &ev.id, &payload, is_server, ts)? {
+        match content::touch(tx, &stored, &payload, is_server)? {
             Outcome::Applied => Step::Done {
                 effective: true,
                 content: sealed.then_some(payload),
@@ -7537,11 +8990,13 @@ fn content_step(
                 Step::Full(waits_for(&payload))
             }
             Outcome::NotReady => Step::NotReady(waits_for(&payload)),
-            Outcome::TooBig => Step::Pending(None),
-            // Puede referirse a un mensaje que aún no se pudo descifrar.
-            Outcome::NoTarget if has_pending(tx, &b.log)? || has_unknown(tx, &b.log)? => {
-                Step::Pending(None)
-            }
+            // Por la hora, se sabe cuándo deja de esperar. Si no, es un
+            // archivo que aún no cabe: espera a que cambie lo que lo permite.
+            Outcome::TooBig => match content::due_at(b.ts, now) {
+                Some(due) => Step::Early(due),
+                None => Step::Pending(None),
+            },
+            // Queda apuntado a qué se refiere: se aplica cuando llegue.
             Outcome::NoTarget => ignored,
         },
     )
@@ -7592,8 +9047,7 @@ fn board_set(
          ON CONFLICT(log, channel, id) DO UPDATE SET
              data = excluded.data, ts = excluded.ts,
              author = excluded.author, deleted = excluded.deleted
-         WHERE excluded.ts > board.ts
-            OR (excluded.ts = board.ts AND excluded.author >= board.author)",
+         WHERE excluded.ts >= board.ts",
         params![
             log,
             channel,
@@ -7735,6 +9189,8 @@ fn apply_content(
     payload: &Payload,
     is_server: bool,
     ts: u64,
+    shown: u64,
+    at: (&AuthorId, u64),
 ) -> Result<Outcome> {
     let done = |n: usize| {
         if n > 0 {
@@ -7795,7 +9251,22 @@ fn apply_content(
             if !valid_poll_vote(options) {
                 return Ok(Outcome::Ignored);
             }
-            // Como las reacciones: se guarda aunque la encuesta aún no esté.
+            // Después del cierre no cuenta.
+            let closed: Option<i64> = tx
+                .query_row(
+                    "SELECT poll_closed FROM messages WHERE id = ?1 AND log = ?2",
+                    params![target, log],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if closed.is_some_and(|c| c <= ts as i64) {
+                return Ok(Outcome::Ignored);
+            }
+            // Como las reacciones: sin su encuesta no se guarda.
+            if !message_exists(tx, log, target)? {
+                return Ok(Outcome::NoTarget);
+            }
             tx.execute(
                 "INSERT INTO poll_votes(log, message, author, options, ts)
                  VALUES(?1, ?2, ?3, ?4, ?5)
@@ -7887,6 +9358,11 @@ fn apply_content(
             if !valid_emoji(emoji) {
                 return Ok(Outcome::Ignored);
             }
+            // Sin su mensaje no se guarda: al llegar, o al volver a valer, se
+            // rehace con él.
+            if !message_exists(tx, log, target)? {
+                return Ok(Outcome::NoTarget);
+            }
             let n = if *on {
                 tx.execute(
                     "INSERT OR IGNORE INTO reactions(log, message, author, emoji)
@@ -7911,13 +9387,8 @@ fn apply_content(
             }
             // En un servidor decide su dueño qué hay en cada canal.
             if is_server {
-                let owner: Option<Id32> = tx
-                    .query_row("SELECT owner FROM logs WHERE id = ?1", params![log], |r| {
-                        r.get(0)
-                    })
-                    .optional()?
-                    .flatten();
-                if owner.as_ref() != Some(author) {
+                let owner = owner_at(tx, log, author, at.0, at.1)?;
+                if !owner {
                     return Ok(Outcome::Ignored);
                 }
             }
@@ -7961,9 +9432,10 @@ fn apply_content(
             return calendar_put(tx, log, author, id, put, None, is_server, ts);
         }
         Payload::CalendarDelete { id: target } => {
+            let boss = is_server && owner_at(tx, log, author, at.0, at.1)?;
             let n = tx.execute(
-                "DELETE FROM calendar WHERE id = ?1 AND log = ?2 AND author = ?3",
-                params![target, log, author],
+                "DELETE FROM calendar WHERE id = ?1 AND log = ?2 AND (author = ?3 OR ?4)",
+                params![target, log, author, boss],
             )?;
             return Ok(done(n));
         }
@@ -7996,7 +9468,7 @@ fn apply_content(
             }
             let n = tx.execute(
                 "UPDATE wiki SET title = ?1, body = ?2, edited = ?3
-                 WHERE id = ?4 AND log = ?5 AND author = ?6 AND edited < ?3",
+                 WHERE id = ?4 AND log = ?5 AND author = ?6 AND edited <= ?3",
                 params![title, body, ts as i64, target, log, author],
             )?;
             return Ok(done(n));
@@ -8050,13 +9522,8 @@ fn apply_content(
             let Some(writer) = writer else {
                 return Ok(Outcome::NoTarget);
             };
-            let owner: Option<Id32> = tx
-                .query_row("SELECT owner FROM logs WHERE id = ?1", params![log], |r| {
-                    r.get(0)
-                })
-                .optional()?
-                .flatten();
-            if &writer != author && owner.as_ref() != Some(author) && !is_admin(tx, log, author)? {
+            let owner = owner_at(tx, log, author, at.0, at.1)?;
+            if &writer != author && !owner && !admin_at(tx, log, author, at.0, at.1)? {
                 return Ok(Outcome::Ignored);
             }
             tx.execute("DELETE FROM wiki WHERE id = ?1", params![target])?;
@@ -8078,13 +9545,8 @@ fn apply_content(
             if let Some(early) = board_channel(tx, log, channel, is_server)? {
                 return Ok(early);
             }
-            let owner: Option<Id32> = tx
-                .query_row("SELECT owner FROM logs WHERE id = ?1", params![log], |r| {
-                    r.get(0)
-                })
-                .optional()?
-                .flatten();
-            if owner.as_ref() != Some(author) {
+            let owner = owner_at(tx, log, author, at.0, at.1)?;
+            if !owner {
                 return Ok(Outcome::Ignored);
             }
             let n = tx.execute(
@@ -8102,24 +9564,33 @@ fn apply_content(
             if !valid_task(title, note) {
                 return Ok(Outcome::Ignored);
             }
+            // Las cambia quien las creó o quien sea dueño en ese evento.
+            let boss = is_server && owner_at(tx, log, author, at.0, at.1)?;
             let n = tx.execute(
                 "UPDATE tasks SET title = ?1, note = ?2, edited = ?3
-                 WHERE id = ?4 AND log = ?5 AND author = ?6 AND edited <= ?3",
-                params![title, note, ts as i64, target, log, author],
+                 WHERE id = ?4 AND log = ?5 AND (author = ?6 OR ?7) AND edited <= ?3",
+                params![title, note, ts as i64, target, log, author, boss],
             )?;
             return Ok(done(n));
         }
         Payload::TaskAssign { target, assignee } => {
+            let boss = is_server && owner_at(tx, log, author, at.0, at.1)?;
             let n = tx.execute(
                 "UPDATE tasks SET assignee = ?1, assigned = ?2
-                 WHERE id = ?3 AND log = ?4 AND author = ?5 AND assigned <= ?2",
-                params![assignee, ts as i64, target, log, author],
+                 WHERE id = ?3 AND log = ?4 AND (author = ?5 OR ?6) AND assigned <= ?2",
+                params![assignee, ts as i64, target, log, author, boss],
             )?;
             return Ok(done(n));
         }
         Payload::TaskDone { target, done: on } => {
             if !is_server {
                 return Ok(Outcome::Ignored);
+            }
+            let exists = tx
+                .prepare_cached("SELECT 1 FROM tasks WHERE id = ?1 AND log = ?2")?
+                .exists(params![target, log])?;
+            if !exists {
+                return Ok(Outcome::NoTarget);
             }
             let n = tx.execute(
                 "INSERT INTO task_marks(log, task, author, done, ts) VALUES(?1, ?2, ?3, ?4, ?5)
@@ -8130,9 +9601,10 @@ fn apply_content(
             return Ok(done(n));
         }
         Payload::TaskDelete { target } => {
+            let boss = is_server && owner_at(tx, log, author, at.0, at.1)?;
             let n = tx.execute(
-                "DELETE FROM tasks WHERE id = ?1 AND log = ?2 AND author = ?3",
-                params![target, log, author],
+                "DELETE FROM tasks WHERE id = ?1 AND log = ?2 AND (author = ?3 OR ?4)",
+                params![target, log, author, boss],
             )?;
             if n > 0 {
                 // Con la tarea se va su conversación.
@@ -8172,13 +9644,8 @@ fn apply_content(
             }
             // Mencionar a todos es cosa del dueño y los administradores.
             let everyone = is_server && {
-                let owner: Option<Id32> = tx
-                    .query_row("SELECT owner FROM logs WHERE id = ?1", params![log], |r| {
-                        r.get(0)
-                    })
-                    .optional()?
-                    .flatten();
-                owner.as_ref() == Some(author) || is_admin(tx, log, author)?
+                let owner = owner_at(tx, log, author, at.0, at.1)?;
+                owner || admin_at(tx, log, author, at.0, at.1)?
             };
             tx.execute("DELETE FROM mentions WHERE message = ?1", params![target])?;
             let mut n = 0;
@@ -8280,7 +9747,7 @@ fn apply_content(
     if let Some(file) = file
         && sticker.is_none()
         && (file.size > file_limit_at(tx, log, is_server, ts)?
-            || (is_server && !may_send_files(tx, log, author, ts)?))
+            || (is_server && !may_send_files_at(tx, log, author, ts, Some(at))?))
     {
         return Ok(Outcome::TooBig);
     }
@@ -8293,7 +9760,7 @@ fn apply_content(
             log,
             channel,
             author,
-            ts as i64,
+            shown as i64,
             text,
             reply_to,
             raw,
@@ -8311,7 +9778,14 @@ fn apply_content(
         ],
     )?;
     if tx.changes() > 0 {
-        set_links(tx, id, log, channel, ts as i64, text)?;
+        set_links(tx, id, log, channel, shown as i64, text)?;
+    }
+    // Su adjunto se queda en el disco aunque el mensaje deje de verse.
+    for kept in [file.map(|f| f.id), sticker.map(|p| p.id)].into_iter().flatten() {
+        tx.execute(
+            "INSERT OR IGNORE INTO kept_files(file_id, log, message) VALUES(?1, ?2, ?3)",
+            params![kept, log, id],
+        )?;
     }
     Ok(Outcome::Applied)
 }
@@ -8321,6 +9795,26 @@ mod tests {
     use super::*;
     use crate::account::{Root, Signer};
     use crate::event::ProfileBody;
+
+    mod cinco_equipos;
+    mod listas;
+    mod ordenes;
+    mod contenido;
+    mod revision;
+    mod ceder;
+    mod banco;
+    mod arreglo_a;
+    mod arreglo_b;
+    mod arreglo_c;
+    mod arreglo_d;
+    mod arreglo_e;
+    mod arreglo_f;
+    mod arreglo_g;
+    mod arreglo_h;
+    mod arreglo_i;
+    mod arreglo_j;
+    mod arreglo_k;
+    mod exhaustiva;
 
     struct Peer {
         dir: tempfile::TempDir,
@@ -9135,6 +10629,8 @@ mod tests {
             &skill(article, "", ""),
             true,
             19,
+            19,
+            (&AuthorId(id), 9),
         );
         assert!(matches!(sneaky, Ok(Outcome::Ignored)));
     }
@@ -9614,6 +11110,8 @@ mod tests {
     /// para leerlo. Devuelve el evento y si tuvo efecto, igual en todos.
     fn share(from: usize, peers: &mut [Peer], log: Id32, payload: Payload, ts: u64) -> (Id32, bool) {
         let p = &mut peers[from];
+        // Cada uno tiene lo de los demás: está al día.
+        p.store.mark_caught_up(&log).unwrap();
         let (event, applied) = p.store.append(&p.sk, &p.pq, log, payload, ts).unwrap();
         let effective = applied.effective;
         for (i, p) in peers.iter_mut().enumerate().filter(|(i, _)| *i != from) {
@@ -10301,11 +11799,15 @@ mod tests {
         assert!(matches!(ana.learn(&SignedClaim::device(&malo, rm.signer(), otro.signer(), 1)), Learned::New { .. }));
         assert!(!ana.store.can_manage(&log, &malo).unwrap());
         let me = ana.id;
-        for payload in [create(41), Payload::MemberMute { member: [9; 32], until: 9999 }] {
+        for (seq, payload) in [(1, create(41)), (2, Payload::MemberMute { member: [9; 32], until: 9999 })] {
             let by = By::new(&malo, DeviceId(otro.id), otro.pq.public()).unwrap();
-            let body = EventBody { log, author: by.author(), seq: 1, ts: 50, payload };
+            let body = EventBody { log, author: by.author(), seq, ts: 50, payload };
             let ev = Event::create(&otro.sk, &otro.pq, Some(by), body);
-            assert!(matches!(ana.store.ingest(&ev, &me, 50).unwrap(), Ingest::NotReady));
+            // Se guarda, pero no vale: ya no es administrador.
+            match ana.store.ingest(&ev, &me, 50).unwrap() {
+                Ingest::Applied(a) => assert!(!a.effective),
+                other => panic!("{other:?}"),
+            }
         }
         assert!(!ana.store.has_channel(&log, &[41; 16]).unwrap());
     }
@@ -10334,7 +11836,6 @@ mod tests {
     /// equipo mío no los toca.
     #[test]
     fn los_borradores_con_varios_equipos() {
-        let _libre = SinFreno::new();
         // Yo soy Beto en `yo`; `ana2` y `mio2` son los segundos equipos.
         let (ra, rb) = (root(1), root(2));
         let canal = |n: u8| DraftPlace { channel: Some([n; 16]), ..Default::default() };
@@ -10366,7 +11867,8 @@ mod tests {
             assert_eq!(yo.store.drafts().unwrap().len(), 4);
             let (quien, de, payload, quedan) = match caso {
                 0 => (&ana, &ana2, Payload::MemberRemove { member: beto }, 2),
-                1 => (&ana, &ana2, Payload::ServerDelete, 2),
+                // Sin palabras solo vale desde el equipo que lo creó.
+                1 => (&ana, &ana2, Payload::ServerDelete, 4),
                 2 => (&ana, &ana2, Payload::ChannelDelete { channel: [2; 16] }, 3),
                 3 => (&beto, &mio2, Payload::MemberLeave, 2),
                 _ => {
@@ -10401,7 +11903,6 @@ mod tests {
     /// que alojaba.
     #[test]
     fn la_baja_de_quien_alojaba_anula_las_de_los_demas() {
-        let _libre = SinFreno::new();
         for baja_antes in [false, true] {
             let mut peers = [peer(), peer()];
             let (dueno, miembro) = (peers[0].id, peers[1].id);
@@ -10468,7 +11969,6 @@ mod tests {
     /// aloja, ni certificando y dando de baja el equipo que sí lo aloja.
     #[test]
     fn nadie_anula_las_invitaciones_de_un_servidor_ajeno() {
-        let _libre = SinFreno::new();
         let mut peers = [peer(), peer()];
         let (dueno, miembro) = (peers[0].id, peers[1].id);
         let log = srv(&mut peers, &[miembro]);
@@ -10679,10 +12179,9 @@ mod tests {
         assert!(!hola(&mut ana, &beto.id, &d), "de baja");
     }
 
-    /// El freno no guarda la orden: cuando una versión posterior lo quite, le
-    /// volverá a llegar.
+    /// Sin el freno, el dueño manda también desde su segundo equipo.
     #[test]
-    fn rev2_el_freno_no_gasta_las_ordenes() {
+    fn el_dueno_manda_desde_su_segundo_equipo() {
         let mut peers = [peer(), peer()];
         let duena = peers[0].id;
         let ids = [peers[1].id];
@@ -10705,9 +12204,12 @@ mod tests {
         };
         let ev = Event::create(&segundo.sk, &segundo.pq, Some(by), body);
         let me = ana.id;
-        assert!(matches!(ana.store.ingest(&ev, &me, 50).unwrap(), Ingest::NotReady));
-        assert_eq!(ana.store.author_seq(&log, &by.author()).unwrap(), 0);
-        assert!(!ana.store.has_channel(&log, &[41; 16]).unwrap());
+        match ana.store.ingest(&ev, &me, 50).unwrap() {
+            Ingest::Applied(a) => assert!(a.effective),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(ana.store.author_seq(&log, &by.author()).unwrap(), 1);
+        assert!(ana.store.has_channel(&log, &[41; 16]).unwrap());
     }
 
     /// Pasado el tope de una persona, la baja entra, y también hasta dónde
@@ -10748,6 +12250,14 @@ mod tests {
     fn own(p: &Peer, log: Id32, by: Option<By>, seq: u64, payload: Payload) -> Event {
         let author = by.map_or(AuthorId(p.id), |by| by.author());
         Event::create(&p.sk, &p.pq, by, EventBody { log, author, seq, ts: 10 + seq, payload })
+    }
+
+    /// Como `own`, con una lista vacía detrás: de la versión del paso 1, sin
+    /// conocer nada de los demás.
+    fn own_new(p: &Peer, log: Id32, by: Option<By>, seq: u64, payload: Payload) -> Event {
+        let author = by.map_or(AuthorId(p.id), |by| by.author());
+        let body = EventBody { log, author, seq, ts: 10 + seq, payload };
+        Event::create_with(&p.sk, &p.pq, by, body, Some(&Known::default()))
     }
 
     /// De quién es un evento va en su firma, y no se puede cambiar.
@@ -10876,11 +12386,10 @@ mod tests {
     }
 
     /// Nombramientos y ceses desde dos equipos de la dueña: todos acaban
-    /// igual, los reciban en el orden que los reciban. Sin saber qué conocía
-    /// cada uno, los de equipos distintos son a la vez y gana el cese.
+    /// igual, los reciban en el orden que los reciban. Si ninguno conocía al
+    /// otro, los de equipos distintos son a la vez y gana el cese.
     #[test]
     fn los_permisos_no_dependen_del_orden_de_llegada() {
-        let _libre = SinFreno::new();
         let (ana, segundo, malo, otro) = (peer(), peer(), peer(), peer());
         let nonce = [8u8; 16];
         let log = server_log_id(&ana.id, &nonce);
@@ -10891,8 +12400,8 @@ mod tests {
             own(&ana, log, None, 2, Payload::MemberAdd { member: malo.id }),
         ];
         let rol = |admin, seq| Payload::MemberRole { member: malo.id, admin, seq };
-        let r1 = |seq, p| own(&ana, log, None, seq, p);
-        let r2 = |seq, p| own(&segundo, log, Some(a2), seq, p);
+        let r1 = |seq, p| own_new(&ana, log, None, seq, p);
+        let r2 = |seq, p| own_new(&segundo, log, Some(a2), seq, p);
         // Las de un equipo, las del otro y si al final manda.
         let casos: Vec<(&str, Vec<Event>, Vec<Event>, bool)> = vec![
             ("a la vez, gana el cese", vec![r1(3, rol(true, 0))], vec![r2(1, rol(false, 0))], false),
@@ -10907,15 +12416,16 @@ mod tests {
                 let me = p.id;
                 p.store.add_pending_join(&log, &[0; 16], &ana.id, true, &[]).unwrap();
                 for ev in alta.iter().chain(&orden) {
-                    assert!(matches!(p.store.ingest(ev, &me, 99).unwrap(), Ingest::Applied(a) if a.effective), "{caso}");
+                    assert!(matches!(p.store.ingest(ev, &me, 99).unwrap(), Ingest::Applied(_)), "{caso}");
                 }
                 assert_eq!(p.store.can_manage(&log, &malo.id).unwrap(), manda, "{caso}");
                 p.store.ingest(&canal, &me, 99).unwrap();
                 assert_eq!(p.store.has_channel(&log, &[7; 16]).unwrap(), manda, "{caso}");
             }
         }
-        // Un cese alcanza a lo de su primer equipo desde el número que dice,
-        // y a todo lo de los demás.
+        // Un cese de la versión publicada alcanza a lo de su primer equipo
+        // desde el número que dice, y a todo lo de los demás.
+        let r1 = |seq, p| own(&ana, log, None, seq, p);
         for (n, seq, by, vale) in [(1, 0, None, false), (5, 5, None, true), (6, 5, None, false), (1, 5, Some(m2), false)] {
             let mut p = peer();
             let me = p.id;
@@ -11213,12 +12723,10 @@ mod tests {
         assert_eq!(da(beto, &[(token, None, None)]), Some(beto));
     }
 
-    /// Ya pasaba en la versión publicada: lo que un administrador firma justo
-    /// al ser cesado vale para quien lo recibió antes del cese y no para los
-    /// demás, y nadie lo vuelve a mirar. Arreglarlo exige volver a juzgar lo ya
-    /// aplicado cuando llega el cese.
+    /// B5: lo que firma un administrador al ser cesado no vale para nadie,
+    /// llegue antes o después que el cese.
     #[test]
-    fn rev3_un_cesado_deja_servidores_distintos() {
+    fn b5_lo_de_un_cesado_no_vale_llegue_cuando_llegue() {
         let (ana, malo) = (peer(), peer());
         let nonce = [8u8; 16];
         let log = server_log_id(&ana.id, &nonce);
@@ -11238,7 +12746,7 @@ mod tests {
             }
             p.store.has_channel(&log, &[7; 16]).unwrap()
         };
-        assert!(ve([&canal, &cese]));
+        assert!(!ve([&canal, &cese]));
         assert!(!ve([&cese, &canal]));
     }
 
@@ -11406,9 +12914,10 @@ mod tests {
                 _ => Payload::Edit { target: m.id, text: "corregido".into() },
             });
             assert!(matches!(dani.store.ingest(&x, &me, 99).unwrap(), Ingest::Applied(_)), "{cambio}");
-            // La espera sigue llena: el cambio espera sin ocupar hueco.
+            // La espera sigue llena, y el cambio no la ocupa: queda apuntado a
+            // qué mensaje se refiere y se aplica cuando llegue.
             assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending_channels"), MAX_WAITING, "{cambio}");
-            assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending"), MAX_WAITING + 1, "{cambio}");
+            assert_eq!(cuenta(&dani, "SELECT COUNT(*) FROM pending"), MAX_WAITING, "{cambio}");
             // Llega el canal: sale el mensaje, con el cambio.
             let c = own(&ana, log, None, 14, Payload::ChannelCreate { channel: [9; 16], name: "nueve".into() });
             dani.store.ingest(&c, &me, 99).unwrap();

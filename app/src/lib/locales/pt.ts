@@ -1671,6 +1671,7 @@ const messages: Messages = {
     'A primeira vez demora um pouco mais.',
   'Está tardando más de lo normal. Si tu conexión es lenta, espera un poco más. Si no avanza, reintenta: no se borra nada.':
     'Está demorando mais do que o normal. Se sua conexão for lenta, espere mais um pouco. Se não avançar, tente de novo: nada é apagado.',
+  'Lleva un rato sin avanzar. Puedes esperar o reintentar: seguirá donde iba y no se borra nada.': 'Faz um tempo que não avança. Você pode esperar ou tentar de novo: vai continuar de onde parou e nada é apagado.',
   'La descarga no se completó. Mira si tienes conexión y reintenta: no se borra nada.':
     'O download não foi concluído. Verifique sua conexão e tente de novo: nada é apagado.',
   'Si sigue igual, haz una captura de esta pantalla.':
@@ -1681,6 +1682,17 @@ const messages: Messages = {
   'Dibujar también con el dedo': 'Desenhar também com o dedo',
   'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Agora a caneta desenha e o dedo move a vista.',
 
+  // Arranque y cuenta
+  'Estamos preparando tus datos para la versión nueva': 'Estamos a preparar os teus dados para a nova versão',
+  'Solo pasa una vez. Es mejor no cerrar esta pestaña; si la cierras, seguirá donde iba al volver.': 'Só acontece uma vez. É melhor não fechares este separador; se o fechares, continua onde ia quando voltares.',
+  'Últimos pasos…': 'Últimos passos…',
+  'aún no ha aceptado': 'ainda não aceitou',
+  'aún no has apuntado tus 12 palabras': 'ainda não anotaste as tuas 12 palavras',
+  'antes de aceptar, apunta tus 12 palabras': 'antes de aceitar, anota as tuas 12 palavras',
+  'esas no son tus 12 palabras': 'essas não são as tuas 12 palavras',
+  'este equipo aún no se ha puesto al día con el servidor': 'este dispositivo ainda não está em dia com o servidor',
+  'hazlo desde el equipo con el que tienes el servidor': 'faz isso a partir do dispositivo com que tens o servidor',
+  'para eliminarlo hacen falta tus 12 palabras': 'para o eliminar são precisas as tuas 12 palavras',
   // Teléfono
   'Sin conexión a internet. Lo que escribas se guarda aquí y saldrá cuando vuelva.': 'Sem conexão com a internet. O que você escrever fica salvo aqui e será enviado quando ela voltar.',
   'friendzz estaba en pausa. Los mensajes pendientes pueden tardar unos segundos en llegar.': 'O friendzz estava em pausa. As mensagens pendentes podem levar alguns segundos para chegar.',

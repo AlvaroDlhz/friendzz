@@ -19,6 +19,7 @@ mod games;
 mod links;
 mod node;
 mod phrase;
+pub mod progress;
 mod proto;
 pub mod rt;
 mod store;
