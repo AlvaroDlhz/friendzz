@@ -256,6 +256,8 @@
   const arrived = new Map<string, Item | null>();
   /** Lo que ya he enviado yo, tal como vuelve en los avisos. */
   const sent = new Map<string, Set<string>>();
+  /** Lo que he enviado de cada elemento y aún no ha vuelto en un aviso, lo más reciente al final. */
+  const mine = new Map<string, string[]>();
   /** Lo que separa el dedo de lo que lleva agarrado, para que no dé un salto. */
   let slip: { x: number; y: number } | null = null;
   /** Dónde está de verdad lo que ha agarrado. */
@@ -543,6 +545,7 @@
         };
         for (const item of puts) {
           const data = serialize(item);
+          mine.set(item.id, [...(mine.get(item.id) ?? []).slice(-9), data]);
           if (batch.length >= 100 || weight + data.length > BATCH_BYTES) await send();
           batch.push({ id: item.id, data });
           weight += data.length;
@@ -847,12 +850,78 @@
     if (after.size) commit(after);
   }
 
+  /**
+   * `theirs`, con la forma que le está dando el gesto: al mover solo es mía la
+   * posición; al ampliar o girar, lo que eso cambia. El color, el texto y lo
+   * demás son de quien los haya cambiado.
+   */
+  function reshaped(kind: 'move' | 'scale' | 'rotate' | 'end', own: Item, theirs: Item): Item {
+    const next = { ...theirs, x: own.x, y: own.y };
+    if (kind === 'move') return next;
+    if (own.t === 'pen' || own.t === 'line' || own.t === 'arrow') {
+      next.w = own.w;
+      next.h = own.h;
+      if (own.pts) next.pts = own.pts;
+    } else if (kind === 'rotate') {
+      next.r = own.r;
+    } else if (own.t === 'text') {
+      next.size = own.size;
+      Object.assign(next, measureText(ctx!, next.text ?? '', next.size, font));
+    } else {
+      next.w = own.w;
+      next.h = own.h;
+    }
+    return next;
+  }
+
+  /** Si es un envío mío que vuelve cuando ya he enviado otro del mismo elemento. */
+  function outdated(entry: BoardEntry): boolean {
+    const own = mine.get(entry.id);
+    const i = own && !entry.deleted ? own.lastIndexOf(entry.data) : -1;
+    if (!own || i < 0) return false;
+    // Ya ha vuelto: si llega otra vez lo mismo, es que alguien lo ha dejado así.
+    own.splice(0, i + 1);
+    if (own.length === 0) mine.delete(entry.id);
+    return own.length > 0;
+  }
+
+  /**
+   * Otra persona ha cambiado algo que tengo agarrado: el gesto sigue sobre lo
+   * suyo, para no pisárselo al soltar. Dice si ya está aplicado.
+   */
+  function regrab(entry: BoardEntry, theirs: Item | null, late: boolean): boolean {
+    const g = gesture;
+    if (!g || !('originals' in g)) return false;
+    const i = g.originals.findIndex((o) => o.id === entry.id);
+    if (i < 0) return false;
+    if (!theirs) {
+      // Lo han borrado: se suelta, y no vuelve a salir.
+      g.originals.splice(i, 1);
+      if (g.originals.length === 0) {
+        gesture = null;
+        updateCursor();
+      }
+      return false;
+    }
+    // Un envío mío anterior que vuelve con retraso no es un cambio de nadie.
+    if (late) return true;
+    if (!g.moved) {
+      g.originals[i] = theirs;
+      return false;
+    }
+    const now = items.get(entry.id) ?? g.originals[i];
+    g.originals[i] = reshaped(g.kind, g.originals[i], theirs);
+    items.set(entry.id, reshaped(g.kind, now, theirs));
+    return true;
+  }
+
   function onRemote(entries: BoardEntry[]) {
     for (const entry of entries) {
       const item = entry.deleted ? null : parse(entry.id, entry.data);
       if (tablet.on && gesture && !sent.get(entry.id)?.has(entry.deleted ? '' : entry.data)) {
         arrived.set(entry.id, item);
       }
+      if (regrab(entry, item, outdated(entry))) continue;
       if (item) items.set(entry.id, item);
       else {
         items.delete(entry.id);

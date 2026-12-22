@@ -2,7 +2,7 @@
 // cada archivo. Es Chrome con un dedo simulado: no sustituye a un teléfono, y
 // el teclado se imita encogiendo lo que la página cree que se ve.
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ok, recorrido, salida, sleep } from './recorrido.mjs';
 
@@ -57,7 +57,7 @@ const MEDIR = `(() => {
 })()`;
 
 /** Convierte la pestaña en un teléfono de ese tamaño. */
-async function telefono(a, W, H, lang, letra) {
+export async function telefono(a, W, H, lang, letra) {
   const { run, hay } = a;
   await a.send('Emulation.setUserAgentOverride', { userAgent: ANDROID, acceptLanguage: IDIOMAS[lang] });
   if (lang !== 'es')
@@ -436,7 +436,7 @@ const compania = (W, H) =>
   });
 
 /** Lo que se repite al entrar en el servidor «Prueba» y en su canal. */
-const camino = ({ a }, { en, busca }) => {
+export const camino = ({ a }, { en, busca }) => {
   const canales = async () => {
     await a.load();
     // Al recargar se vuelve a donde se estaba: dentro de un servidor no hay barra, hay «Volver».
@@ -961,7 +961,8 @@ const falta = (antes, luego, path = '') => {
 
 /**
  * Quien ya usaba la web publicada en su teléfono recibe esta: el perfil sigue
- * entero, se usa, y al volver a la publicada también. Necesita las versiones al
+ * entero, se usa, y al volver a la publicada también. Vale tanto si la publicada
+ * tiene ya aspecto de teléfono como si no. Necesita las versiones al
  * revés que los demás recorridos: la primera, la publicada (`telefono-perfil.mjs`).
  */
 const publicado = (W, H) =>
@@ -1032,7 +1033,7 @@ const publicado = (W, H) =>
     };
 
     // ── Con la publicada, en el teléfono ──
-    await telefono(a, W, H, 'es');
+    const tel = await telefono(a, W, H, 'es');
     const foto = (archivo, text) => `(async () => {
       const c = new OffscreenCanvas(900, 600), g = c.getContext('2d');
       const s = g.createLinearGradient(0, 0, 0, 600);
@@ -1088,41 +1089,6 @@ const publicado = (W, H) =>
       await sleep(700);
       await a.shot(name);
     };
-    sirve('publicada');
-    await a.load();
-    const guion = () => run(`[...document.scripts].map((s) => s.src.split('/').at(-1)).join()`);
-    const viejo = await guion();
-    ok((await run(en)) !== 'phone', 'la publicada no tiene aspecto de teléfono');
-    await mirada('antes-1-inicio');
-    await pulsa('.sidebar .contacts .row, .sidebar .row', 'Leo');
-    await listo();
-    await escribe('¿Traes la');
-    await pulsa('.rail .row', 'Prueba');
-    await listo();
-    await sleep(1000);
-    await mirada('antes-2-servidor');
-    await escribe('Yo llevo el mapa y');
-    await mirada('antes-3-chat');
-    await pulsa('.chat header .tabs button', 'Tablero');
-    await sleep(1200);
-    await mirada('antes-4-tablero');
-    await pulsa('.chat header .tabs button', 'Chat');
-    await pulsa('.rail button', 'Ajustes');
-    await hay(`!!document.querySelector('${DLG}')`);
-    await mirada('antes-5-ajustes');
-    await a.key('Escape');
-    await sleep(800);
-    const antes = await lee('publicada');
-    ok(
-      Object.values(antes.drafts).sort().join('|') === 'Yo llevo el mapa y|¿Traes la' || antes.drafts,
-      'hay dos borradores que conservar',
-    );
-    ok(!!antes['archivo cumbre.png'] && antes['Prueba #general: board'].length === 5, 'hay una foto y un tablero que conservar');
-    ok(antes.servers.length === 3 && antes.hiddenServers.length === 1, 'hay tres servidores y uno oculto');
-
-    // ── Recibe la nueva ──
-    iguales(antes, await lee('nueva'), 'al abrirlo con la nueva, el perfil está entero');
-    const tel = await telefono(a, W, H, 'es');
     // Al recargar se vuelve a donde se estaba: se sale con «atrás» hasta las pestañas.
     const pestaña = async (n) => {
       for (let i = 0; i < 6 && !(await a.at('.phone-tabs button')); i++) await tel.atras();
@@ -1140,8 +1106,66 @@ const publicado = (W, H) =>
       ok(await listo(), 'el canal termina de cargar');
       await sleep(600);
     };
+    /** El programa que tiene cada versión y el que ha cargado la página. */
+    const programa = (version) =>
+      /<script[^>]*src="[^"]*\/(index-[^"]+\.js)"/.exec(readFileSync(join(dists[version], 'index.html'), 'utf8'))?.[1];
+    const carga = async (version) =>
+      run(`[...document.scripts].some((s) => s.src.endsWith(${JSON.stringify(`/${programa(version)}`)}))`);
+    if (programa('nueva') === programa('publicada')) console.log('  nota: la rama no cambia el programa de la web');
+
+    sirve('publicada');
     await a.load();
-    ok((await guion()) !== viejo, 'llega la versión nueva sin borrar nada del navegador');
+    ok(await carga('publicada'), 'se empieza con la publicada');
+    // La publicada puede tener ya aspecto de teléfono, o ser la de antes.
+    const conTelefono = (await run(en)) === 'phone';
+    console.log(`  nota: la publicada ${conTelefono ? 'tiene ya' : 'no tiene'} aspecto de teléfono`);
+    if (conTelefono) {
+      await pestaña(1);
+      await mirada('antes-1-inicio');
+      await pestaña(2);
+      await tap(row('Leo', '.sidebar .contacts .row'));
+      await tel.en('chat');
+      await listo();
+      await escribe('¿Traes la');
+      await canales();
+      await mirada('antes-2-servidor');
+      await canal();
+    } else {
+      await mirada('antes-1-inicio');
+      await pulsa('.sidebar .contacts .row, .sidebar .row', 'Leo');
+      await listo();
+      await escribe('¿Traes la');
+      await pulsa('.rail .row', 'Prueba');
+      await listo();
+      await sleep(1000);
+      await mirada('antes-2-servidor');
+    }
+    await escribe('Yo llevo el mapa y');
+    await mirada('antes-3-chat');
+    await pulsa('.chat header .tabs button', 'Tablero');
+    await sleep(1200);
+    await mirada('antes-4-tablero');
+    await pulsa('.chat header .tabs button', 'Chat');
+    if (conTelefono) {
+      await a.load();
+      await pestaña(4);
+    } else await pulsa('.rail button', 'Ajustes');
+    ok(await hay(`!!document.querySelector('${DLG}')`), 'se abren los ajustes de la publicada');
+    await mirada('antes-5-ajustes');
+    await a.key('Escape');
+    await sleep(800);
+    const antes = await lee('publicada');
+    ok(
+      Object.values(antes.drafts).sort().join('|') === 'Yo llevo el mapa y|¿Traes la' || antes.drafts,
+      'hay dos borradores que conservar',
+    );
+    ok(!!antes['archivo cumbre.png'] && antes['Prueba #general: board'].length === 5, 'hay una foto y un tablero que conservar');
+    ok(antes.servers.length === 3 && antes.hiddenServers.length === 1, 'hay tres servidores y uno oculto');
+
+    // ── Recibe la nueva ──
+    iguales(antes, await lee('nueva'), 'al abrirlo con la nueva, el perfil está entero');
+    await a.load();
+    ok(await carga('nueva'), 'llega la versión nueva sin borrar nada del navegador');
     ok((await run(en)) === 'phone', 'con aspecto de teléfono');
     await mirada('despues-0-primera-vez');
     await pestaña(1);
@@ -1202,9 +1226,15 @@ const publicado = (W, H) =>
     ok(Object.values(usado.drafts).includes('Y otra cosa') || usado.drafts, 'hay un borrador nuevo');
     iguales(usado, await lee('publicada'), 'al volver a la publicada, el perfil está entero, con lo escrito en la nueva');
     await a.load();
-    ok((await guion()) === viejo, 'se está viendo la publicada otra vez');
-    await pulsa('.rail .row', 'Prueba');
-    await listo();
+    ok(await carga('publicada'), 'se está viendo la publicada otra vez');
+    ok(((await run(en)) === 'phone') === conTelefono, 'con el aspecto que tenía');
+    if (conTelefono) {
+      await canales();
+      await canal();
+    } else {
+      await pulsa('.rail .row', 'Prueba');
+      await listo();
+    }
     ok(await hay(`document.querySelector('.composer textarea')?.value === 'Y otra cosa'`, 10), 'en la publicada sale el borrador escrito en la nueva');
     ok(await hay(`document.querySelector('.chat .scroller').innerText.includes('las linternas')`, 10), 'y el mensaje');
     await mirada('vuelta-chat');
