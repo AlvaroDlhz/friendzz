@@ -5912,7 +5912,11 @@ impl Inner {
         let (result, stranger) = {
             let mut store = self.store();
             let stranger = !store.related(&who, &self.me)?;
-            (store.ingest(&event, &self.me, now_ms())?, stranger)
+            let result = store.ingest(&event, &self.me, now_ms())?;
+            if matches!(result, Ingest::Applied(_)) && live && peer.device == event.device() {
+                store.note_late(&event.id, &event.body.log, event.body.ts)?;
+            }
+            (result, stranger)
         };
         match result {
             Ingest::Applied(applied) => {
@@ -6687,6 +6691,48 @@ mod baja_tests {
             rt::sleep(Duration::from_millis(50)).await;
         }
         panic!("no se cumplió a tiempo: {what}");
+    }
+
+    /// Lo que me escriben en vivo estando dentro cuenta como no leído aunque su
+    /// hora sea anterior a mi entrada; el historial, no.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cuenta_lo_recien_escrito_aunque_su_hora_sea_anterior() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        let channel = a.channels(&server).unwrap()[0].id.clone();
+        for n in 0..3 {
+            a.send_message(&server, Some(&channel), &format!("historial {n}"), None).unwrap();
+        }
+        b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        let count = || b.messages(&server, Some(&channel), None, 100).map_or(0, |m| m.len());
+        let unread = || b.inbox().unwrap().iter().filter(|i| i.chat == server).map(|i| i.unread).sum::<u32>();
+        eventually("Beto está dentro y tiene el historial", || {
+            b.inner.store().is_member(&log, &b.inner.me).unwrap() && count() == 3
+        })
+        .await;
+        assert_eq!(unread(), 0, "el historial no cuenta");
+
+        // Desde aquí se entrega a mano: Ana ya no está conectada.
+        a.shutdown().await;
+        let ana = a.inner.device;
+        eventually("Ana se va", || !b.inner.device_online(&ana)).await;
+        let deliver = |device: DeviceId, live: bool, text: &str| {
+            let payload = Payload::Message { channel: unhex(&channel).unwrap(), text: text.into() };
+            let ev = a.inner.store().append(&a.inner.sk, &a.inner.pq, log, payload, 1).unwrap().0;
+            let from = Peer { device, person: a.inner.me };
+            b.inner.ingest_all(&from, vec![ev.raw], live, &mpsc::unbounded_channel().0).unwrap();
+        };
+        deliver(ana, true, "con el reloj atrasado");
+        assert_eq!((count(), unread()), (4, 1));
+        deliver(DeviceId([5; 32]), true, "historial reenviado");
+        deliver(ana, false, "historial en tanda");
+        assert_eq!((count(), unread()), (6, 1));
+        b.mark_read(&server, Some(&channel)).unwrap();
+        assert_eq!(unread(), 0);
+        b.shutdown().await;
     }
 
     /// Beto escribe en un servidor y da de baja ese equipo. Quien entra

@@ -119,6 +119,12 @@ CREATE TABLE IF NOT EXISTS events(
     pq_sig BLOB,
     UNIQUE(log, author, seq)
 );
+-- Lo que llegó a un servidor cuando ya estaba en él, aunque su hora diga que
+-- es de antes de entrar: cuenta como no leído. Ver `note_late`.
+CREATE TABLE IF NOT EXISTS late(
+    n INTEGER PRIMARY KEY,
+    log BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS members(
     log BLOB NOT NULL,
     member BLOB NOT NULL,
@@ -4210,12 +4216,27 @@ impl Store {
         Ok(())
     }
 
+    /// Apunta como nuevo un evento recién guardado de un servidor si su hora
+    /// no es posterior a mi entrada: quien lo escribió tiene el reloj atrasado,
+    /// o fue en ese mismo milisegundo. Solo para lo que me da en vivo el
+    /// equipo que lo firma: los demás reenvían también historial.
+    pub fn note_late(&self, id: &Id32, log: &Id32, ts: u64) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO late(n, log)
+             SELECT e.n, e.log FROM events e JOIN logs l ON l.id = e.log
+             WHERE e.id = ?1 AND l.id = ?2 AND l.kind = ?3 AND l.created >= ?4",
+            params![id, log, KIND_SERVER, ts.min(i64::MAX as u64) as i64],
+        )?;
+        Ok(())
+    }
+
     /// Lo último de cada conversación directa y de cada canal con mensajes
     /// por leer, con cuántos son.
     pub fn inbox(&self, me: &Id32) -> Result<Vec<InboxView>> {
         let mut out: Vec<(Id32, ChannelId, bool, u32, u32)> = Vec::new();
         {
             // Lo de un servidor anterior a mi entrada no cuenta: es historial.
+            // Lo que llegó después sí, diga la hora que diga (`note_late`).
             let mut q = self.db.prepare(
                 "SELECT m.log, m.channel, l.kind, COUNT(*),
                         COALESCE(SUM(EXISTS(SELECT 1 FROM mentions x WHERE x.message = m.id
@@ -4234,7 +4255,8 @@ impl Store {
                         OR EXISTS(SELECT 1 FROM wiki w WHERE w.id = m.thread AND w.author = ?1)
                         OR EXISTS(SELECT 1 FROM mentions x WHERE x.message = m.id
                                   AND (x.who = ?1 OR x.who = X'')))
-                   AND (l.kind = ?2 OR (m.ts > l.created AND EXISTS(
+                   AND (l.kind = ?2 OR ((m.ts > l.created OR EXISTS(SELECT 1 FROM late t WHERE t.n = e.n))
+                        AND EXISTS(
                         SELECT 1 FROM channels c
                         WHERE c.log = m.log AND c.id = m.channel AND c.deleted = 0)))
                  GROUP BY m.log, m.channel",
@@ -7339,6 +7361,7 @@ fn delete_server(tx: &Transaction, log: &Id32) -> Result<()> {
         "thread_reads",
         "pending",
         "pending_channels",
+        "late",
         "pending_joins",
         "join_via",
         "role_sets",
