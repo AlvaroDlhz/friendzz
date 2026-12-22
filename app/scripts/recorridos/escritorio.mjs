@@ -39,6 +39,8 @@ await recorrido(async ({ a, leo, T, version }) => {
       return document.documentElement.dataset.tablet === undefined;
     })()`);
   const foto = async (pasada, pantalla) => {
+    const franja = await a.run(`document.querySelector('.banner.warn .text')?.textContent.trim() ?? ''`);
+    if (franja) console.log(`  nota: ${pasada}, ${pantalla}: sale la franja «${franja.slice(0, 48)}…», que no se compara`);
     if (!(await quieto())) ok(false, `${pasada}: ${pantalla} se ve como escritorio`);
     for (const w of ANCHOS) {
       await a.raton(w, 900);
@@ -88,6 +90,16 @@ await recorrido(async ({ a, leo, T, version }) => {
   // entre la primera pasada y las demás.
   await pulsa('.rail .row', '/Prueba/');
   await sleep(1500);
+
+  // Cuando la versión nueva manda algo que main no conoce, en main sale una franja
+  // que baja todo lo demás. Es lo previsto: se quita para comparar el resto, y se dice.
+  await a.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `addEventListener('DOMContentLoaded', () => {
+      const s = document.createElement('style');
+      s.textContent = '.banner.warn{display:none!important}';
+      document.head.append(s);
+    })`,
+  });
 
   for (const [dist, pasada] of PASADAS) {
     version(dist);

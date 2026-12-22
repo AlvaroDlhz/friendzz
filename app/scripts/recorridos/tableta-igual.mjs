@@ -25,7 +25,9 @@ await recorrido(async ({ a, version }) => {
   const foto = async (pasada, pantalla) => {
     await a.run(`(() => {
       const s = document.createElement('style');
-      s.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}';
+      s.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}' +
+        // La otra persona usa la versión nueva: main le avisa de recargar, con razón.
+        '.banner.warn{display:none!important}';
       document.head.append(s);
       document.activeElement?.blur?.();
       for (const v of document.querySelectorAll('video')) { v.pause(); v.currentTime = 0; }

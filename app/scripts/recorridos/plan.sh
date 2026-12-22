@@ -10,6 +10,9 @@
 # Una línea «// partes: una otra» reparte un recorrido largo en varias máquinas:
 # cada una recibe su parte en la variable PARTE.
 #
+# Con una línea «// aparte: por qué», la tanda entera no lo pasa: hay que pedirlo
+# por su nombre.
+#
 # Con «Compilar: rapida» u «optimizada» en el mensaje, solo se compila la web.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
@@ -58,7 +61,7 @@ todos=()
 for archivo in app/scripts/recorridos/*.mjs; do
   nombre="$(basename "$archivo" .mjs)"
   existe[$nombre]=1
-  todos+=("$nombre")
+  grep -q '^// aparte: ' "$archivo" || todos+=("$nombre")
 done
 todo=false
 [ -n "${pedidos// /}" ] || { todo=true; pedidos="nodo interfaz ${todos[*]}"; }

@@ -448,6 +448,25 @@ pub enum Payload {
     /// su número para que no lo tome otro tipo: un perfil de pruebas que lo
     /// usó lo leería como ese otro. No se crea nunca y no tiene efecto.
     Reserved,
+    /// La declaración `Root` del dueño, firmada como las de la cuenta
+    /// (`SignedClaim` en postcard). La escribe una vez en cada servidor suyo
+    /// al apuntar sus palabras: desde ahí borrar y ceder piden las palabras.
+    OwnerRoot { claim: Vec<u8> },
+    /// El dueño propone cederlo a `to`; con `None` retira la propuesta.
+    OwnerOffer { to: Option<Id32> },
+    /// Quien recibe la propuesta la acepta con su propia declaración `Root`,
+    /// o se retira con `None`.
+    OwnerAnswer { offer: Id32, claim: Option<Vec<u8>> },
+    /// Lo que decide el dueño con sus palabras: borrar o ceder. Lo firma su
+    /// principal (`account::ServerAct`).
+    ServerAct { body: Vec<u8>, sig: Vec<u8>, pq_sig: Vec<u8> },
+    /// Fija, con la lista de quien la firma, hasta dónde cuenta lo de
+    /// `member`, que está fuera por `order`: una orden sin lista (de la
+    /// versión anterior) que solo lo sabía por la hora. No saca ni deja
+    /// entrar a nadie: lo decide `order`, y un alta que no conocía esta
+    /// orden sigue valiendo. Solo el dueño, al volver a firmar lo de la
+    /// versión anterior (`Store::resign_stale`).
+    MemberSeal { member: Id32, order: Id32 },
     /// Contenido de una versión más nueva que esta. No viaja ni se crea: es
     /// como se ve aquí un evento que no se sabe leer. Se guarda tal cual
     /// llegó y se vuelve a intentar al actualizar.
@@ -617,6 +636,40 @@ pub fn decode_body(bytes: &[u8]) -> Option<EventBody> {
     })
 }
 
+/// Lo que conocía quien firma una orden, un alta o una salida: de cada
+/// autor, hasta qué número y la huella de su historia hasta ahí. Va detrás
+/// del cuerpo del evento, dentro de lo firmado: la versión publicada lo
+/// ignora y lo reenvía tal cual. Lo que se añada en el futuro irá detrás de
+/// esto, nunca cambiándolo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Known {
+    pub authors: Vec<(AuthorId, u64, [u8; 32])>,
+}
+
+/// Cuántos autores caben en una lista.
+pub const MAX_KNOWN: usize = 256;
+
+/// Lo que va detrás del cuerpo de un evento ya serializado: `None` si no
+/// lleva nada. Si lleva algo que no se entiende, es una lista vacía: quien
+/// firma dijo tener lista, pero no conoce nada comprobable.
+pub fn known_of(bytes: &[u8]) -> Option<Known> {
+    let (_, rest) = postcard::take_from_bytes::<EventBody>(bytes).ok()?;
+    if rest.is_empty() {
+        return None;
+    }
+    Some(postcard::take_from_bytes::<Known>(rest).map(|(k, _)| k).unwrap_or_default())
+}
+
+/// Huella de la historia de un autor hasta el evento `id`, sabiendo la del
+/// anterior (ceros antes del primero).
+pub fn chain_next(prev: &[u8; 32], id: &Id32) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"friendzz-cadena-v1");
+    h.update(prev);
+    h.update(id);
+    *h.finalize().as_bytes()
+}
+
 /// Forma en que un evento viaja por la red y se guarda en disco.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedEvent {
@@ -647,8 +700,23 @@ fn signed_bytes(by: Option<&By>, body: &[u8]) -> Vec<u8> {
 }
 
 impl Event {
+    #[cfg(test)]
     pub fn create(sk: &SecretKey, pq: &PqSigner, by: Option<By>, body: EventBody) -> Event {
-        let bytes = postcard::to_stdvec(&body).expect("serializar evento");
+        Self::create_with(sk, pq, by, body, None)
+    }
+
+    /// Como `create`, con lo que conocía quien firma detrás del cuerpo.
+    pub fn create_with(
+        sk: &SecretKey,
+        pq: &PqSigner,
+        by: Option<By>,
+        body: EventBody,
+        known: Option<&Known>,
+    ) -> Event {
+        let mut bytes = postcard::to_stdvec(&body).expect("serializar evento");
+        if let Some(known) = known {
+            bytes.extend(postcard::to_stdvec(known).expect("serializar lista"));
+        }
         Event {
             id: *blake3::hash(&bytes).as_bytes(),
             body,

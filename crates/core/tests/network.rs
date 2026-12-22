@@ -1861,7 +1861,7 @@ async fn moderacion_y_eliminar_el_servidor() {
         a.servers().unwrap().is_empty() && b.servers().unwrap().is_empty()
     })
     .await;
-    assert!(a.messages(&server, Some(&general), None, 10).unwrap().is_empty());
+    // Sin palabras solo se esconde: lo escrito se guarda 30 días.
     let c = start(&dirs[2], "Caro").await;
     eventually("Caro se entera al volver", || async {
         c.servers().unwrap().is_empty()
@@ -3494,8 +3494,8 @@ async fn un_administrador_expulsado_vuelve_sin_cargo() {
     let beto = b.me().unwrap().id;
     let es_admin = |n: &Node| n.members(&server).unwrap().iter().any(|m| m.id == beto && m.is_admin);
     let dentro = |n: &Node| n.members(&server).unwrap().iter().any(|m| m.id == beto);
-    // Expulsado, vetado, y vetado después de salir por su cuenta.
-    for modo in ["expulsar", "vetar", "salir y vetar"] {
+    // Expulsado, vetado, que sale por su cuenta, y vetado después de salir.
+    for modo in ["expulsar", "vetar", "salir", "salir y vetar"] {
         let vetar = modo.ends_with("vetar");
         a.set_admin(&server, &beto, true).unwrap();
         eventually("Beto manda", || async { [&a, &b, &c].iter().all(|n| es_admin(n)) }).await;
@@ -3503,6 +3503,8 @@ async fn un_administrador_expulsado_vuelve_sin_cargo() {
             b.leave_server(&server).unwrap();
             eventually("Ana lo ve salir", || async { !dentro(&a) && !dentro(&c) }).await;
             a.ban_member(&server, &beto).unwrap();
+        } else if modo == "salir" {
+            b.leave_server(&server).unwrap();
         } else if vetar {
             a.ban_member(&server, &beto).unwrap();
         } else {
@@ -3524,7 +3526,14 @@ async fn un_administrador_expulsado_vuelve_sin_cargo() {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         assert!(dentro_ya, "{modo}: Beto no pudo volver");
-        eventually("Beto vuelve", || async { [&a, &b, &c].iter().all(|n| dentro(n)) }).await;
+        eventually(&format!("{modo}: Beto vuelve (Ana, Beto, Caro)"), || async {
+            let v = [&a, &b, &c].map(|n| dentro(n));
+            if !v.iter().all(|x| *x) {
+                eprintln!("{modo}: dentro {v:?}");
+            }
+            v.iter().all(|x| *x)
+        })
+        .await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         for n in [&a, &b, &c] {
             assert!(!es_admin(n), "{modo}: vuelve sin cargo");
@@ -3532,6 +3541,126 @@ async fn un_administrador_expulsado_vuelve_sin_cargo() {
         assert!(b.create_channel(&server, "mío", ChannelKind::Text).is_err());
     }
     for n in [a, b, c] {
+        n.shutdown().await;
+    }
+}
+
+/// Con las palabras apuntadas, borrar pide las palabras; ceder pasa el mando
+/// y el dueño nuevo puede borrarlo con las suyas (apartado 6 del paso 1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ceder_y_borrar_con_las_palabras() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let server = a.create_server("Amigos").unwrap();
+    let invite = a.create_invite(&server, None, None).await.unwrap();
+    b.join_server(&invite).await.unwrap();
+    let b_id = b.me().unwrap().id;
+    eventually("Beto está dentro", || async { a.members(&server).unwrap().len() == 2 }).await;
+
+    // Frases de prueba, nuevas en cada perfil de prueba.
+    let confirm = |n: &Node| {
+        let words = n.phrase_show("es", true).unwrap();
+        let ask = [1, 6, 11].map(|i| (i, words[i].clone()));
+        assert!(n.phrase_confirm(&ask).unwrap());
+        words.join(" ")
+    };
+    let wa = confirm(&a);
+    let wb = confirm(&b);
+    assert!(a.delete_server(&server).is_err(), "con las palabras apuntadas, sin ellas no se borra");
+    assert!(a.delete_server_with_words(&server, &wb).is_err(), "no son las suyas");
+
+    a.offer_server(&server, Some(&b_id)).unwrap();
+    eventually("a Beto le llega la propuesta", || async { b.answer_server_offer(&server, true).is_ok() }).await;
+    eventually("Ana cede", || async { a.pass_server(&server, &wa).is_ok() }).await;
+    eventually("los dos ven a Beto de dueño", || async {
+        b.servers().unwrap().first().is_some_and(|s| s.is_owner)
+            && a.servers().unwrap().first().is_some_and(|s| !s.is_owner)
+    })
+    .await;
+    assert!(a.pass_server(&server, &wa).is_err(), "ya no es la dueña");
+
+    b.delete_server_with_words(&server, &wb).unwrap();
+    eventually("desaparece para los dos", || async {
+        a.servers().unwrap().is_empty() && b.servers().unwrap().is_empty()
+    })
+    .await;
+}
+
+/// Carla sale y pide volver con una invitación de Beto, que está apagado:
+/// ve el servidor sin estar dentro. Otra invitación, de Ana, la mete; antes
+/// decía que ya estaba y no pedía nada. También puede salir estando así.
+#[tokio::test(flavor = "multi_thread")]
+async fn volver_con_otra_invitacion_si_la_primera_queda_pendiente() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let b = start(&dirs[1], "Beto").await;
+    let c = start(&dirs[2], "Carla").await;
+    let server = a.create_server("Amigos").unwrap();
+    let general = a.channels(&server).unwrap()[0].id.clone();
+    let ch = Some(general.as_str());
+    b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+    c.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+    let carla = c.me().unwrap().id;
+    let dentro = |n: &Node| n.members(&server).unwrap().iter().any(|m| m.id == carla);
+    eventually("todos ven a Carla", || async { dentro(&a) && dentro(&b) && dentro(&c) }).await;
+    c.send_message(&server, ch, "antes", None).unwrap();
+    eventually("llega lo de Carla", || async { texts(&a, &server, ch) == ["antes"] }).await;
+    let de_beto = b.create_invite(&server, None, None).await.unwrap();
+    c.leave_server(&server).unwrap();
+    eventually("Carla sale", || async { !dentro(&a) && !dentro(&b) }).await;
+    b.shutdown().await;
+
+    assert!(matches!(c.join_server(&de_beto).await, Err(Error::JoinPending)));
+    assert_eq!(c.servers().unwrap().len(), 1, "lo ve mientras espera");
+    assert!(!dentro(&c));
+    // Se arrepiente: sale sin haber entrado.
+    c.leave_server(&server).unwrap();
+    assert!(c.servers().unwrap().is_empty());
+
+    assert!(matches!(c.join_server(&de_beto).await, Err(Error::JoinPending)));
+    c.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+    eventually("Carla vuelve", || async { dentro(&a) && dentro(&c) }).await;
+    assert_eq!(texts(&c, &server, ch), ["antes"]);
+
+    // Ya dentro, otra invitación no pide ni cambia nada.
+    let before = a.members(&server).unwrap().len();
+    c.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+    assert!(dentro(&c));
+    assert_eq!(a.members(&server).unwrap().len(), before);
+    c.send_message(&server, ch, "después", None).unwrap();
+    eventually("llega lo nuevo", || async { texts(&a, &server, ch) == ["antes", "después"] }).await;
+    for n in [a, c] {
+        n.shutdown().await;
+    }
+}
+
+/// Lo que se pidió para volver no mete otra vez a quien después sale: al
+/// reconectar con quien lo invitó, sigue fuera.
+#[tokio::test(flavor = "multi_thread")]
+async fn salir_tras_haber_vuelto_no_vuelve_a_meter() {
+    let dirs = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let a = start(&dirs[0], "Ana").await;
+    let c = start(&dirs[1], "Carla").await;
+    let server = a.create_server("Amigos").unwrap();
+    let carla = c.me().unwrap().id;
+    let dentro = |n: &Node| n.members(&server).unwrap().iter().any(|m| m.id == carla);
+    for _ in 0..2 {
+        c.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        eventually("Carla entra", || async { dentro(&a) && dentro(&c) }).await;
+        c.leave_server(&server).unwrap();
+        eventually("Carla sale", || async { !dentro(&a) }).await;
+    }
+    c.shutdown().await;
+    drop(c);
+    let c = start(&dirs[1], "Carla").await;
+    // Que se hayan vuelto a hablar.
+    a.add_contact(&c.friend_code().await).unwrap();
+    eventually("se reconectan", || async { a.contacts().unwrap().iter().any(|m| m.id == carla && m.online) }).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!dentro(&a));
+    assert!(c.servers().unwrap().is_empty());
+    for n in [a, c] {
         n.shutdown().await;
     }
 }

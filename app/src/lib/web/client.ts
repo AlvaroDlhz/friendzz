@@ -35,6 +35,7 @@ let nextId = 1;
 const pending = new Map<number, Pending>();
 const listeners: ((data: string) => void)[] = [];
 const videoListeners: ((data: Uint8Array) => void)[] = [];
+const updatingListeners = new Set<(done: number, total: number) => void>();
 
 function boot(): Promise<void> {
   if (ready) return ready;
@@ -60,6 +61,12 @@ function boot(): Promise<void> {
           for (const l of videoListeners) l(msg.data);
           break;
         case 'event':
+          // Antes de «ready»: el motor pone al día los datos de otra versión.
+          if (msg.data.startsWith('{"type":"updating"')) {
+            const { done, total } = JSON.parse(msg.data) as { done: number; total: number };
+            for (const l of updatingListeners) l(done, total);
+            break;
+          }
           // El nodo también sale de una llamada por su cuenta (lo echan,
           // borran el servidor…): entonces sobra el micrófono.
           if (msg.data === '{"type":"voice"}') {
@@ -163,6 +170,16 @@ export function webFile(file: string, range: string | null = null): Promise<File
 export function webEvents(handler: (data: string) => void): void {
   listeners.push(handler);
   void boot().catch(() => {});
+}
+
+/**
+ * Por dónde va el motor al convertir los datos de una versión anterior. Con
+ * `total` a cero se prepara y con `done` igual a `total` remata, sin cifra; si
+ * no hay nada que convertir, no avisa. Devuelve cómo dejar de oírlo.
+ */
+export function webUpdating(handler: (done: number, total: number) => void): () => void {
+  updatingListeners.add(handler);
+  return () => updatingListeners.delete(handler);
 }
 
 /**

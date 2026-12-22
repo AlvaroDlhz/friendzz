@@ -11,7 +11,7 @@
 
 #![cfg(target_family = "wasm")]
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 mod audio;
 
@@ -50,6 +50,27 @@ fn storage_denied(e: &OpfsSAHError) -> bool {
         }
         _ => false,
     }
+}
+
+/// Cada cuánto y cuántas veces se vuelve a probar si otro tiene los archivos:
+/// unos 6 segundos. Al recargar, el nodo de la página anterior puede seguir
+/// vivo un momento; si está en mitad de un trabajo largo (poner al día una
+/// base anterior), Chrome espera un par de segundos antes de cortarlo.
+const RETRY_EVERY: Duration = Duration::from_millis(150);
+const RETRIES: u32 = 40;
+
+/// Si los archivos los tiene otro nodo, de otra pestaña o de la página que se
+/// acaba de recargar. Es el único fallo que se arregla esperando: los demás
+/// tienen que salir enseguida.
+fn in_use(e: &OpfsSAHError) -> bool {
+    let OpfsSAHError::Opfs { value, .. } = e else {
+        return false;
+    };
+    let name = js_sys::Reflect::get(value, &JsValue::from_str("name"))
+        .ok()
+        .and_then(|name| name.as_string());
+    // Safari usa el segundo.
+    matches!(name.as_deref(), Some("NoModificationAllowedError" | "InvalidStateError"))
 }
 
 #[wasm_bindgen(start)]
@@ -91,22 +112,38 @@ pub async fn start(
         // La base del perfil, la de los adjuntos y sus diarios, con holgura.
         .initial_capacity(12)
         .build();
-    install::<WasmOsCallback>(&cfg, true)
-        .await
-        .map_err(|e| {
-            tracing::warn!("opfs: {e}");
-            let text = if storage_denied(&e) {
-                js_err(
-                    "este navegador no deja guardar datos, quizá por ser una pestaña privada; prueba en una pestaña normal",
-                )
-            } else {
-                js_err(
-                    "no se pudo abrir el almacenamiento del navegador (¿friendzz está abierto en otra pestaña?)",
-                )
-            };
-            // En otra línea, lo que dijo el navegador (ver `worker.ts`).
-            JsValue::from_str(&format!("{}\n{e}", text.as_string().unwrap_or_default()))
-        })?;
+    let mut tries = 0;
+    while let Err(e) = install::<WasmOsCallback>(&cfg, true).await {
+        // Lo que se llegó a tomar en este intento ya se ha soltado.
+        if in_use(&e) && !storage_denied(&e) && tries < RETRIES {
+            tries += 1;
+            friendzz_core::rt::sleep(RETRY_EVERY).await;
+            continue;
+        }
+        tracing::warn!("opfs: {e}");
+        let text = if storage_denied(&e) {
+            js_err(
+                "este navegador no deja guardar datos, quizá por ser una pestaña privada; prueba en una pestaña normal",
+            )
+        } else {
+            js_err(
+                "no se pudo abrir el almacenamiento del navegador (¿friendzz está abierto en otra pestaña?)",
+            )
+        };
+        // En otra línea, lo que dijo el navegador (ver `worker.ts`).
+        return Err(JsValue::from_str(&format!("{}\n{e}", text.as_string().unwrap_or_default())));
+    }
+    if tries > 0 {
+        tracing::info!("el almacenamiento estaba ocupado: abierto al intento {}", tries + 1);
+    }
+
+    // Mientras se ponen al día los datos de una versión anterior, este hilo no
+    // contesta a nada, pero sí puede avisar de por dónde va.
+    let on_progress = on_event.clone();
+    friendzz_core::progress::on_update(move |done, total| {
+        let text = format!(r#"{{"type":"updating","done":{done},"total":{total}}}"#);
+        let _ = on_progress.call1(&JsValue::NULL, &JsValue::from_str(&text));
+    });
 
     let node = Node::start(Config {
         data_dir: PathBuf::from(DATA_DIR),

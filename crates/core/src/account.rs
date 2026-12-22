@@ -29,6 +29,7 @@ use crate::{
 
 const CLAIM_DOMAIN: &[u8] = b"friendzz-account-v1";
 const CARD_DOMAIN: &[u8] = b"friendzz-card-v1";
+const ACT_DOMAIN: &[u8] = b"friendzz-server-act-v1";
 /// Declaraciones por mensaje: cada una ocupa unos 10 KB.
 pub const CLAIMS_BATCH: usize = 32;
 /// Equipos que se recuerdan de una persona. Es un freno a quien quiera
@@ -360,4 +361,91 @@ pub fn root_pin(root: &Id32, root_pq: &[u8]) -> Id32 {
         "friendzz huella de clave principal v1",
         &[root.as_slice(), root_pq].concat(),
     )
+}
+
+/// Lo que decide el dueño de un servidor con sus palabras (apartado 6 del
+/// paso 1). Lo firma su principal; va dentro de un `Payload::ServerAct`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerAct {
+    pub server: Id32,
+    pub owner: Id32,
+    /// Qué dueño es: 0 quien lo creó, 1 el siguiente. Sin él, una firma
+    /// antigua se podría volver a usar.
+    pub turn: u32,
+    /// El equipo que tiene la pluma: solo en su numeración vale.
+    pub pen: AuthorId,
+    /// Huella del de la cesión anterior; ceros en el turno 0.
+    pub prev: Id32,
+    pub act: Act,
+}
+
+/// Los tipos nuevos se añaden al final: uno que no se entienda no vale.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Act {
+    Delete,
+    /// Cede el servidor a `to`, que aceptó con la respuesta `answer`. `last`
+    /// dice hasta dónde manda quien cede en cada uno de sus equipos.
+    Pass {
+        to: Id32,
+        answer: Id32,
+        last: Vec<(AuthorId, u64, Id32)>,
+    },
+}
+
+/// Un `ServerAct` firmado: `(cuerpo, firma, firma post-cuántica)`.
+pub struct SignedAct {
+    pub body: Vec<u8>,
+    pub sig: Vec<u8>,
+    pub pq_sig: Vec<u8>,
+}
+
+impl ServerAct {
+    pub fn sign(&self, root: &Root) -> SignedAct {
+        let body = postcard::to_stdvec(self).expect("serializar decisión");
+        let msg = [ACT_DOMAIN, &body].concat();
+        SignedAct {
+            sig: root.sk.sign(&msg).to_bytes().to_vec(),
+            pq_sig: root.pq.sign(&msg),
+            body,
+        }
+    }
+
+    /// Lo que dice, si lo firma esa principal con las dos firmas y no sobra
+    /// nada.
+    pub fn open(body: &[u8], sig: &[u8], pq_sig: &[u8], root: &Id32, root_pq: &[u8]) -> Option<ServerAct> {
+        let (act, rest) = postcard::take_from_bytes::<ServerAct>(body).ok()?;
+        if !rest.is_empty() {
+            return None;
+        }
+        let msg = [ACT_DOMAIN, body].concat();
+        let sig: [u8; 64] = sig.try_into().ok()?;
+        PublicKey::from_bytes(root).ok()?.verify(&msg, &Signature::from_bytes(&sig)).ok()?;
+        crypto::pq_verify(root_pq, &msg, pq_sig).then_some(act)
+    }
+
+    /// Huella de uno firmado: la que cita el siguiente en `prev`.
+    pub fn digest(body: &[u8]) -> Id32 {
+        crypto::derive("friendzz huella de decisión de servidor v1", body)
+    }
+}
+
+/// La principal de `person` según una declaración `Root` guardada en un
+/// evento, si es suya y la firman las claves que dice. Sin mirar perfiles:
+/// lo mismo en todos los equipos.
+pub fn root_in(claim: &[u8], person: &Id32) -> Option<(Id32, Vec<u8>)> {
+    let signed: SignedClaim = postcard::from_bytes(claim).ok()?;
+    let Claim::Root { person: p, person_pq, root, root_pq, card, .. } = signed.claim()? else {
+        return None;
+    };
+    if &p != person {
+        return None;
+    }
+    let person_key = Keys { ed: &p, pq: &person_pq };
+    let ok = if p == root {
+        person_pq == root_pq && card.is_empty() && signed.signed_by(&[person_key])
+    } else {
+        card_ok(&p, &pq_pin(&person_pq), &root_pin(&root, &root_pq), &card)
+            && signed.signed_by(&[person_key, Keys { ed: &root, pq: &root_pq }])
+    };
+    ok.then_some((root, root_pq))
 }
