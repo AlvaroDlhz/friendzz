@@ -37,6 +37,17 @@ export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-clang}"
 export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-llvm-ar}"
 
 cargo build -p friendzz-web --target wasm32-unknown-unknown "${flags[@]}"
-wasm-bindgen --target web --out-dir app/src/lib/web/pkg \
-  "target/wasm32-unknown-unknown/$profile/friendzz_web.wasm"
+wasm="target/wasm32-unknown-unknown/$profile/friendzz_web.wasm"
+if [[ "$profile" == release ]]; then
+  # Lo publicado va sin la sección de nombres de funciones (unos 2 MB, un 7 %
+  # menos al descargar) ni la de versiones del compilador. Solo cambia que los
+  # errores de la consola dicen wasm-function[1234] en vez del nombre. Para
+  # traducir esos números queda aquí una copia con nombres, que no se publica:
+  # numera las funciones igual.
+  wasm-bindgen --target web --out-dir target/wasm-con-nombres "$wasm"
+  wasm-bindgen --target web --out-dir app/src/lib/web/pkg \
+    --remove-name-section --remove-producers-section "$wasm"
+else
+  wasm-bindgen --target web --out-dir app/src/lib/web/pkg "$wasm"
+fi
 echo "listo: app/src/lib/web/pkg"
