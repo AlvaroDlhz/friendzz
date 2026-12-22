@@ -58,6 +58,9 @@
   --danger-hover: #f58a90;
   --danger-soft: rgba(240, 113, 120, 0.14);
   --on-danger: #1d0b0c;
+  /* El rosa de GitHub Sponsors: solo para su corazón. Sobre los grises de
+     los botones pasa de 3:1, el mínimo para iconos. */
+  --sponsor: #db61a2;
 
   /* Espaciado (base 4) */
   --s-1: 4px;

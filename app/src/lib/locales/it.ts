@@ -1425,6 +1425,7 @@ const messages: Messages = {
   'Más información': 'Più informazioni',
   'Cómo funciona': 'Come funziona',
   'Código en GitHub': 'Codice su GitHub',
+  'Apoyar friendzz en GitHub Sponsors': 'Sostenere friendzz su GitHub Sponsors',
   'Habla con tu gente sin que nadie más escuche.': 'Parla con la tua gente senza che nessun altro ascolti.',
   'friendzz es una alternativa a Discord: servidores, canales, mensajes y llamadas, sin una empresa en medio.': 'friendzz è un’alternativa a Discord: server, canali, messaggi e chiamate, senza un’azienda in mezzo.',
   'Cifrada': 'Cifrata',
