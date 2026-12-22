@@ -129,6 +129,13 @@ created by `main` still opens. If you change the desktop on purpose, `escritorio
 fails and its `*-diferencia.png` screenshots show what changed. To add a walk, add a
 file to that folder.
 
+It can also build for you, without running tests: `--compilar` leaves the node's wasm
+in `app/src/lib/web/pkg`, ready for `pnpm dev`. Add `--dist` for the built web app too,
+or `--optimizada` for a release build. It takes about two minutes, or one if the Rust
+code hasn't changed since a recent run. If you already have a warm local build, a small
+Rust change may be quicker at home. It's for trying and measuring changes: what gets
+published is always built from `main`.
+
 **What you test becomes public**: a temporary `prueba/…` branch until it ends, and
 the logs and screenshots for three days. The command only uploads files from an
 allowed list and stops if something looks like a key or private data, but don't use

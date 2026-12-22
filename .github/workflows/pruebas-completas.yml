@@ -5,8 +5,12 @@
 # (app/scripts/recorridos). Corre al subir una rama prueba/<nombre>, que es lo
 # que hace app/scripts/prueba-en-github.sh, o a mano sobre cualquier rama.
 #
+# Lo ya compilado se reutiliza: si el código de Rust es el mismo que en otra
+# pasada de los últimos días, se baja de ella en vez de compilarlo otra vez.
+#
 # Una línea «Grupos: tablero ipad» en el mensaje del commit elige qué se pasa;
-# sin ella se pasa todo. No publica nada ni usa secretos: solo compila y prueba.
+# sin ella se pasa todo. Con «Compilar: rapida» u «optimizada» no se prueba nada:
+# solo compila la web, para bajarla. No publica nada ni usa secretos: solo compila y prueba.
 name: Pruebas completas
 
 on:
@@ -20,6 +24,8 @@ on:
 
 permissions:
   contents: read
+  # Para bajar lo compilado en otra pasada. Solo lectura.
+  actions: read
 
 # Subir otra vez la misma rama cancela la pasada anterior.
 concurrency:
@@ -30,12 +36,16 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Decide qué se pasa y con qué versión de main se compara.
+  # Decide qué se pasa, con qué versión de main se compara y qué hay ya
+  # compilado en otra pasada.
   plan:
     name: Plan
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       nodo: ${{ steps.plan.outputs.nodo }}
+      nodo_huella: ${{ steps.plan.outputs.nodo_huella }}
+      nodo_pasada: ${{ steps.plan.outputs.nodo_pasada }}
       interfaz: ${{ steps.plan.outputs.interfaz }}
       recorridos: ${{ steps.plan.outputs.recorridos }}
       versiones: ${{ steps.plan.outputs.versiones }}
@@ -48,18 +58,22 @@ jobs:
         env:
           MENSAJE: ${{ github.event.head_commit.message }}
           PEDIDOS: ${{ inputs.grupos }}
+          GH_TOKEN: ${{ github.token }}
         run: app/scripts/recorridos/plan.sh >> "$GITHUB_OUTPUT"
 
   # Compila las pruebas una sola vez y las guarda para las máquinas que las
-  # pasan. Se llama igual que el trabajo de ci.yml para aprovechar lo que main
-  # ya dejó compilado.
+  # pasan, con las librerías de sonido que necesitan. Se llama igual que el
+  # trabajo de ci.yml para aprovechar lo que main ya dejó compilado.
   nodo:
     name: Compila las pruebas
     needs: plan
-    if: needs.plan.outputs.nodo == 'true'
+    if: needs.plan.outputs.nodo == 'true' && needs.plan.outputs.nodo_pasada == ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Librerías de sistema
         run: |
           sudo apt-get update
@@ -74,11 +88,22 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo nextest archive -p friendzz-core --archive-file pruebas.tar.zst
+      # Instalarlas en cada máquina cuesta más que pasar las pruebas.
+      - name: Librerías que no trae la máquina
+        run: |
+          mkdir librerias
+          for lib in libasound libpulse; do cp -L /usr/lib/x86_64-linux-gnu/$lib.so.* librerias/; done
+          LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/pulseaudio ldd librerias/* |
+            awk '$2 == "=>" && $3 ~ /^\// { print $3 }' | sort -u |
+            grep -vE '/(libc|libm|libdl|librt|libpthread|ld-linux[^/]*)\.so' | xargs cp -nL -t librerias
       - uses: actions/upload-artifact@v7
         with:
-          name: pruebas-completas
-          path: pruebas.tar.zst
-          retention-days: 1
+          name: nodo-${{ needs.plan.outputs.nodo_huella }}
+          path: |
+            pruebas.tar.zst
+            librerias
+          compression-level: 0
+          retention-days: 5
 
   # Clippy va en su propia máquina, a la vez que el resto.
   clippy:
@@ -86,8 +111,11 @@ jobs:
     needs: plan
     if: needs.plan.outputs.nodo == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Librerías de sistema
         run: |
           sudo apt-get update
@@ -108,7 +136,8 @@ jobs:
   # micrófono de verdad (equipo_real) y las de depuración (depura).
   pruebas:
     name: Pruebas ${{ matrix.parte }}/4
-    needs: nodo
+    needs: [plan, nodo]
+    if: ${{ !cancelled() && needs.plan.outputs.nodo == 'true' && needs.nodo.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -117,17 +146,18 @@ jobs:
         parte: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
-      - name: Librerías de sistema
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libpulse-dev
+        with:
+          persist-credentials: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       - uses: actions/download-artifact@v8
         with:
-          name: pruebas-completas
+          name: nodo-${{ needs.plan.outputs.nodo_huella }}
+          run-id: ${{ needs.plan.outputs.nodo_pasada || github.run_id }}
+          github-token: ${{ github.token }}
       - run: >-
+          LD_LIBRARY_PATH="$PWD/librerias"
           cargo nextest run --profile ci --archive-file pruebas.tar.zst
           --workspace-remap . --partition hash:${{ matrix.parte }}/4
           --run-ignored all --no-tests=pass
@@ -144,7 +174,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.versiones != '[]'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -154,22 +184,43 @@ jobs:
         with:
           ref: ${{ matrix.commit }}
           persist-credentials: false
+      - name: Motor ya compilado en otra pasada
+        if: matrix.pasada != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: motor-${{ matrix.modo }}-${{ matrix.huella }}
+          run-id: ${{ matrix.pasada }}
+          github-token: ${{ github.token }}
       - name: Compilador para wasm
+        if: matrix.pasada == ''
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld llvm
       - uses: dtolnay/rust-toolchain@stable
+        if: matrix.pasada == ''
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: matrix.pasada == ''
         with:
           key: wasm
           save-if: false
       # Tiene que coincidir con la versión de wasm-bindgen de Cargo.lock.
       - uses: taiki-e/install-action@v2
+        if: matrix.pasada == ''
         with:
           tool: wasm-bindgen@0.2.130
-      - run: app/scripts/build-wasm.sh --dev
+      - name: Compila el motor
+        if: matrix.pasada == ''
+        run: app/scripts/build-wasm.sh ${{ matrix.modo == 'rapida' && '--dev' || '' }}
+      - uses: actions/upload-artifact@v7
+        if: matrix.pasada == '' && matrix.guarda
+        with:
+          name: motor-${{ matrix.modo }}-${{ matrix.huella }}
+          path: |
+            app/src/lib/web/pkg
+            target/wasm-con-nombres
+          retention-days: 5
       - uses: pnpm/action-setup@v6
         with:
           version: 11
@@ -188,6 +239,7 @@ jobs:
           path: |
             app/dist
             app/src/lib/web/pkg
+            target/wasm-con-nombres
           retention-days: 1
 
   interfaz:
@@ -208,7 +260,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: web-rama
-          path: app
+          path: .
       - uses: pnpm/action-setup@v6
         with:
           version: 11
@@ -222,9 +274,9 @@ jobs:
       - run: pnpm ${{ matrix.orden }}
         working-directory: app
 
-  # Un recorrido por máquina. Sin reintentos: si uno falla a veces, se apunta.
+  # Un recorrido, o una parte de uno largo, por máquina. Sin reintentos: si uno falla a veces, se apunta.
   recorridos:
-    name: Recorrido (${{ matrix.recorrido }})
+    name: Recorrido (${{ matrix.nombre }})
     needs: [plan, web]
     if: ${{ !cancelled() && needs.plan.outputs.recorridos != '[]' }}
     runs-on: ubuntu-24.04
@@ -232,7 +284,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        recorrido: ${{ fromJSON(needs.plan.outputs.recorridos) }}
+        include: ${{ fromJSON(needs.plan.outputs.recorridos) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -248,14 +300,15 @@ jobs:
         shell: bash
         env:
           RECORRIDO: ${{ matrix.recorrido }}
+          PARTE: ${{ matrix.parte }}
         run: |
           mkdir -p salida
           google-chrome --version | tee salida/registro.txt
-          node "app/scripts/recorridos/$RECORRIDO.mjs" webs/web-rama/dist webs/web-main/dist salida 2>&1 | tee -a salida/registro.txt
+          node "app/scripts/recorridos/$RECORRIDO.mjs" webs/web-rama/app/dist webs/web-main/app/dist salida 2>&1 | tee -a salida/registro.txt
       - name: Capturas y registro
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: recorrido-${{ matrix.recorrido }}
+          name: recorrido-${{ matrix.nombre }}
           path: salida
           retention-days: 3

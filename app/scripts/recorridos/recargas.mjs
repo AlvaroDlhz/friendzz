@@ -1,12 +1,15 @@
 // La app se abre siempre: quince recargas seguidas, también en una tableta si
 // la versión las admite. Los tiempos solo orientan: estas máquinas varían.
+//
+// partes: escritorio tactil
 import { ok, recorrido } from './comun/recorrido.mjs';
 
 await recorrido(async ({ a }) => {
   for (const [name, set] of [
     ['escritorio', () => a.raton(1440, 900)],
-    ['táctil', () => a.size(1180, 820)],
+    ['tactil', () => a.size(1180, 820)],
   ]) {
+    if (process.env.PARTE && process.env.PARTE !== name) continue;
     await set();
     const times = [];
     const failed = [];

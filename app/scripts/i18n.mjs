@@ -76,7 +76,7 @@ const RUST = [
 const rustString = new RegExp(`(?:${RUST.join('|')})"((?:[^"\\\\]|\\\\[\\s\\S])*)"`, 'g');
 const rustFiles = walk(join(root, 'crates'), ['.rs']).filter((f) => f.includes('/src/'));
 for (const file of rustFiles) {
-  const text = readFileSync(file, 'utf8').split('#[cfg(test)]')[0];
+  const text = readFileSync(file, 'utf8').split(/^#\[cfg\(test\)\]/m)[0];
   for (const m of text.matchAll(rustString)) {
     let phrase = m[1].replace(/\\\n\s*/g, '').replace(/\\"/g, '"');
     phrase = phrase.replace(/(: | \()\{[^}]*\}.*$/, '');

@@ -4,12 +4,16 @@
 //
 // Si el cambio de diseño es a propósito, este recorrido lo marca igualmente: las
 // capturas *-diferencia.png enseñan en rojo qué ha cambiado, para confirmarlo.
+//
+// partes: entrada chat tablero
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compare, read } from './comun/png.mjs';
 import { ok, recorrido, salida, sleep, until } from './comun/recorrido.mjs';
 
 const ANCHOS = [1024, 1280, 1440, 1920];
+// Sin PARTE se pasa todo.
+const toca = (parte) => !process.env.PARTE || process.env.PARTE === parte;
 const PASADAS = [
   ['base', 'main'],
   ['rama', 'nueva'],
@@ -89,27 +93,30 @@ await recorrido(async ({ a, leo, T, version }) => {
     version(dist);
     await a.raton(1280, 900);
 
-    await a.go(`http://nueva-${pasada}.localhost:${a.port}/`);
-    await until(
-      'la portada',
-      () => a.run(`document.readyState==='complete'&&!!document.querySelector('nav')`),
-      40,
-    );
-    await sleep(1200);
-    await foto(pasada, 'portada');
-    await until(
-      'el alta',
-      () =>
-        a.run(`(() => {
+    if (toca('entrada')) {
+      await a.go(`http://nueva-${pasada}.localhost:${a.port}/`);
+      await until(
+        'la portada',
+        () => a.run(`document.readyState==='complete'&&!!document.querySelector('nav')`),
+        40,
+      );
+      await sleep(1200);
+      await foto(pasada, 'portada');
+      await until(
+        'el alta',
+        () =>
+          a.run(`(() => {
           if (document.querySelector('#name')) return true;
           [...document.querySelectorAll('nav button')].find((b) => /Abrir friendzz/.test(b.innerText))?.click();
           return false;
         })()`),
-      40,
-    );
-    await sleep(500);
-    await foto(pasada, 'alta');
-    await limpia();
+        40,
+      );
+      await sleep(500);
+      await foto(pasada, 'alta');
+      await limpia();
+    }
+    if (!toca('chat') && !toca('tablero')) continue;
 
     await a.go(`${a.origin}/`);
     await sleep(800);
@@ -119,12 +126,18 @@ await recorrido(async ({ a, leo, T, version }) => {
       `  ${pasada}:`,
       await a.run(`[...document.scripts].map((s) => s.src.split('/').at(-1)).join()`),
     );
-    await pulsa('.rail button', '/Inicio/');
-    await sleep(400);
-    await foto(pasada, 'inicio');
+    if (toca('chat')) {
+      await pulsa('.rail button', '/Inicio/');
+      await sleep(400);
+      await foto(pasada, 'inicio');
+    }
     await pulsa('.rail .row', '/Prueba/');
     await sleep(700);
-    await foto(pasada, 'chat');
+    if (toca('chat')) await foto(pasada, 'chat');
+    if (!toca('tablero')) {
+      await limpia();
+      continue;
+    }
 
     // El tablero, vacío y dibujado siempre igual.
     const ids = (await items()).map((x) => x.id);
@@ -184,15 +197,18 @@ await recorrido(async ({ a, leo, T, version }) => {
     await limpia();
   }
 
-  const { main, nueva, control } = dibujos;
-  ok(main.length > 3, 'se dibuja en el tablero');
-  if (JSON.stringify(main) !== JSON.stringify(control))
-    console.log('  nota: main no dibuja igual dos veces', main, control);
-  ok(
-    JSON.stringify(main) === JSON.stringify(nueva) || { main, nueva },
-    'dibujar con el ratón guarda lo mismo que main',
-  );
+  if (toca('tablero')) {
+    const { main, nueva, control } = dibujos;
+    ok(main.length > 3, 'se dibuja en el tablero');
+    if (JSON.stringify(main) !== JSON.stringify(control))
+      console.log('  nota: main no dibuja igual dos veces', main, control);
+    ok(
+      JSON.stringify(main) === JSON.stringify(nueva) || { main, nueva },
+      'dibujar con el ratón guarda lo mismo que main',
+    );
+  }
 
+  ok(Object.keys(fotos).length > 0, 'hay capturas que comparar');
   for (const [name, f] of Object.entries(fotos)) {
     const r = compare(read(f.main), read(f.nueva), read(f.control));
     writeFileSync(join(salida, `${name}-main.png`), f.main);

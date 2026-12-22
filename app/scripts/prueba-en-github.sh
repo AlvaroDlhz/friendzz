@@ -8,6 +8,19 @@
 #   app/scripts/prueba-en-github.sh --rama otra nodo   # lo guardado en otra rama
 #   app/scripts/prueba-en-github.sh --revisar          # solo mira qué subiría
 #
+# Para compilar en GitHub y no aquí, sin pasar pruebas:
+#
+#   app/scripts/prueba-en-github.sh --compilar                # deja aquí el motor
+#   app/scripts/prueba-en-github.sh --compilar --dist         # y la web, app/dist
+#   app/scripts/prueba-en-github.sh --compilar --optimizada   # como el publicado
+#
+# El motor queda en app/src/lib/web/pkg, listo para `pnpm dev`; con --salida, todo
+# va a esa carpeta y no se toca la tuya. La optimizada trae además el motor con
+# nombres de funciones (target/wasm-con-nombres), para medir. Es para ver y
+# medir cambios: lo que se publica se construye siempre desde main.
+# Tarda unos dos minutos, o uno si el Rust es el mismo que en otra pasada
+# reciente. Con lo de aquí ya compilado, un cambio pequeño puede ir más rápido aquí.
+#
 # Grupos: nodo, interfaz y los recorridos de app/scripts/recorridos (tablero,
 # convertible, ipad, escritorio, perfil, recargas). Las capturas y los
 # registros quedan en <carpeta>/<número de pasada>, con la carpeta de --salida o
@@ -41,18 +54,24 @@ para() { echo "✗ $*" >&2; exit 1; }
 
 main() {
   local rama="" salida="" revisar=false grupos=()
+  compilar="" con_dist=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --rama) rama="${2:?falta la rama}"; shift ;;
       --salida) salida="${2:?falta la carpeta}"; shift ;;
       --revisar) revisar=true ;;
-      -h | --help) echo "Uso: prueba-en-github.sh [--rama rama] [--salida carpeta] [--revisar] [grupo…]"; exit 0 ;;
+      --compilar) compilar="${compilar:-rapida}" ;;
+      --optimizada) compilar=optimizada ;;
+      --dist) con_dist=true ;;
+      -h | --help) echo "Uso: prueba-en-github.sh [--rama rama] [--salida carpeta] [--revisar] [--compilar [--optimizada] [--dist]] [grupo…]"; exit 0 ;;
       -*) para "no conozco la opción $1" ;;
       *) [[ "$1" =~ ^[a-z0-9-]+$ ]] || para "«$1» no es un grupo. Para otra rama: --rama $1"; grupos+=("$1") ;;
     esac
     shift
   done
 
+  [ -z "$compilar" ] || [ ${#grupos[@]} -eq 0 ] || para "--compilar no pasa pruebas: quita los grupos."
+  [ -n "$compilar" ] || ! $con_dist || para "--dist va con --compilar."
   salida="${salida:+$(realpath -m "$salida")}"
   cd "$(git rev-parse --show-toplevel)"
   trabajo="$(mktemp -d)"
@@ -100,7 +119,7 @@ arma() {
   done < <({ git ls-files -- "${AUTOMATICA[@]}"; git ls-tree -r --name-only origin/main -- "${AUTOMATICA[@]}"; } | sort -u)
   # Sin el nombre ni el correo de nadie.
   local quien=friendzz correo=pruebas@friendzz.invalid
-  commit="$(printf 'Prueba temporal\n\nGrupos: %s\n' "$grupos" |
+  commit="$(printf 'Prueba temporal\n\nGrupos: %s\nCompilar: %s\n' "$grupos" "$compilar" |
     GIT_AUTHOR_NAME=$quien GIT_AUTHOR_EMAIL=$correo GIT_COMMITTER_NAME=$quien GIT_COMMITTER_EMAIL=$correo \
       git commit-tree --no-gpg-sign -p "$base" "$(git write-tree)")"
   unset GIT_INDEX_FILE
@@ -141,6 +160,7 @@ revisa() {
 
 sube() {
   repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+  hueco
   # Un nombre por pasada: dos a la vez de la misma rama no se estorban.
   remota="prueba/$(tr -c 'A-Za-z0-9\n' - <<<"${1#prueba/}" | cut -c1-40)-$(date +%H%M%S)-$$"
   inicio=$(date +%s)
@@ -155,6 +175,24 @@ sube() {
   done
   [ -n "$pasada" ] || para "GitHub no empezó la pasada. Mira https://github.com/$repo/actions"
   echo "https://github.com/$repo/actions/runs/$pasada"
+}
+
+# GitHub da 20 máquinas a la vez para toda la cuenta. Si ya hay trabajos de
+# sobra para llenarlas, se espera aquí en vez de alargar la cola: así las
+# comprobaciones de main solo esperan a que acabe algún trabajo, y nadie cancela a
+# nadie. Tras un cuarto de hora se entra igual.
+hueco() {
+  local id pendientes dicho=false fin=$(($(date +%s) + 900))
+  while [ "$(date +%s)" -lt $fin ]; do
+    pendientes=0
+    for id in $(gh run list -R "$repo" -L 30 --json databaseId,status -q '.[] | select(.status != "completed") | .databaseId' 2>/dev/null); do
+      pendientes=$((pendientes + $(gh run view -R "$repo" "$id" --json jobs -q '[.jobs[] | select(.status != "completed")] | length' 2>/dev/null || echo 0)))
+    done
+    [ $pendientes -ge 20 ] || return 0
+    $dicho || echo "Hay $pendientes trabajos de otras pasadas y 20 máquinas: espero a que haya sitio…"
+    dicho=true
+    sleep $((15 + RANDOM % 15))
+  done
 }
 
 espera() {
@@ -172,6 +210,7 @@ espera() {
     -q '.jobs[] | select(.conclusion != "skipped") | [.conclusion, .name] | @tsv')"
   sort <<<"$trabajos" | sed 's/^success\t/  ✓ /; s/^\([a-z_]*\)\t/  ✗ (\1) /'
 
+  if [ -n "$compilar" ] && grep -q '^success.Compila la web' <<<"$trabajos"; then trae; fi
   if grep -q 'Recorrido (' <<<"$trabajos"; then
     salida="${salida:-${TMPDIR:-/tmp}/friendzz-pruebas}/$pasada"
     if gh run download -R "$repo" "$pasada" -p 'recorrido-*' -D "$salida" 2>/dev/null; then
@@ -190,6 +229,24 @@ espera() {
     fallos="$(grep -v ^success <<<"$trabajos" | cut -f2 | paste -sd, | sed 's/,/, /g')"
     para "Falló ($estado) en $dura: ${fallos:-sin detalle}. Detalle: gh run view $pasada --log-failed -R $repo"
   fi
+}
+
+# Baja lo compilado a su sitio, o a la carpeta de --salida.
+trae() {
+  local destino="${salida:-$PWD}" que cosas=(app/src/lib/web/pkg)
+  gh run download -R "$repo" "$pasada" -n web-rama -D "$trabajo/web" || para "no se pudo bajar lo compilado."
+  if $con_dist || [ -n "$salida" ]; then cosas+=(app/dist); fi
+  [ "$compilar" = rapida ] || cosas+=(target/wasm-con-nombres)
+  for que in "${cosas[@]}"; do
+    [ -d "$trabajo/web/$que" ] || para "la compilación no trae $que."
+    # Se cambia de golpe: un servidor abierto no ve una carpeta a medias.
+    mkdir -p "$(dirname "$destino/$que")"
+    rm -rf "$destino/$que.nuevo"
+    cp -r "$trabajo/web/$que" "$destino/$que.nuevo"
+    rm -rf "$destino/$que"
+    mv "$destino/$que.nuevo" "$destino/$que"
+    echo "Bajado: $destino/$que"
+  done
 }
 
 # Al acabar, fallar o interrumpirse: fuera la rama y, si sigue, la pasada.
