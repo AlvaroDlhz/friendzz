@@ -32,6 +32,15 @@
   --line-strong: rgba(255, 255, 255, 0.13);
   --line-focus: rgba(255, 255, 255, 0.36);
 
+  /* El esqueleto con que entra la app (`lib/entrance.ts`): casi negro, un punto
+     por encima de los paneles para que se vea sin destellar. */
+  --grain-1: #262626;
+  --grain-2: #202020;
+  --grain-3: #1c1c1c;
+  /* La misma trama sin WebGL, para lo que carga dentro de la app: cuadrados de
+     blanco casi transparente sobre `--grain-3` (`components/Skeleton.svelte`). */
+  --grain: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAgMAAADXB5lNAAAADFBMVEX////////////////1pQ5zAAAABHRSTlMABQsAVqx9ugAAAc5JREFUeNp9kztywzAMROFMipQyT2CzUKFTpEjhc7BIwVO4SEHpBLJKFhqSp8wuKMqfzAQNx9byEVgAkstTZLHWuRhXBH6u0cmyPCkWKGxfY/DFWyvlJQSIFVchxLk6MOrVcZx2Rj8M+G6UtTNSCHPNSIDA8/Z0tgwwqiKESxinCUkJ3/f2KHIwqqmKHH6uoKRMBmuIJxFRimsKkY9LCCMZKKFYCABhLrKlcZXPEMINjLgzuhfG+53hi+3IeLszkMcPEGEGg2au8QxJd0Ym33stGmR4P9CP44Fh7ND8mKsEjAJH1dLzqYN966ZYlhssuYQJCk8n1QmRt52h9SAXMkp0TluCeozlH6W2N4ev9wsZpWdr4Gv3wsjh+tkYlsbGR8byyPDMoa+92Rg5757QjzYbTmuhHzfMBiAshrX0bTasgav0NMOLuVmSC6eQXlq3nTKN1cylnhMU5oC7DPbWyqxuzhkoDaGXXR2w6hu/s6s1QhBzlH2+yJGtZ3NKKaekjK6T478Mc4AP5q6oTUUeGgkMJPKQht1egSMa48hazEbQHkstoW1vTrJdRX+j7p7w9Wlqy7uMTaF767lzOf/Zfd4nQHcfnj4v/333B+4NIL+7MaUQxqO8EAAAAABJRU5ErkJggg==');
+
   /* Acción principal */
   --primary: #ededed;
   --primary-hover: #ffffff;

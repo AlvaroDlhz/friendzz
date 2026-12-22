@@ -32,6 +32,12 @@
   let retry: (() => void) | null = null;
   let saving = $state(false);
 
+  const hollow = $derived(
+    `data:image/svg+xml,${encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${file.width || 640}" height="${file.height || 400}"/>`,
+    )}`,
+  );
+
   const index = $derived(files.findIndex((f) => f.id === file.id));
   const prev = $derived(index > 0 ? files[index - 1] : null);
   const next = $derived(index >= 0 && index < files.length - 1 ? files[index + 1] : null);
@@ -162,7 +168,10 @@
     {#if error}
       <p class="error media">{t('No se pudo abrir: {reason}', { reason: error })}</p>
     {:else}
-      {#if !loaded}<span class="spinner"></span>{/if}
+      {#if !loaded}
+        <!-- Una imagen hueca con las medidas de la que viene: encaja igual. -->
+        <img class="media hollow" src={hollow} alt={t('Cargando…')} />
+      {/if}
       {#if url && file.kind === 'video'}
         {#key url}
           <!-- svelte-ignore a11y_media_has_caption -->
@@ -315,6 +324,13 @@
     min-height: 0;
     object-fit: contain;
     border-radius: var(--r-sm);
+  }
+  /* La silueta de lo que carga, como en `Skeleton.svelte`; solo si tarda. */
+  .hollow {
+    background: var(--grain) var(--grain-3);
+    background-size: 128px 128px;
+    image-rendering: pixelated;
+    animation: fade-in var(--enter) 150ms backwards;
   }
   .stage > :global(:not(.nav)) {
     grid-area: 1 / 1;

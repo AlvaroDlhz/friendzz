@@ -14,6 +14,7 @@
   import { account } from '../lib/account.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
   import Modal from './Modal.svelte';
   import NewChannel from './NewChannel.svelte';
   import PhotoPicker from './PhotoPicker.svelte';
@@ -879,7 +880,7 @@
             <button class="btn primary" type="submit" disabled={busy}>{t('Crear invitación')}</button>
           </form>
           {#if invites === null}
-            <p class="hint"><span class="spinner"></span> {t('Cargando…')}</p>
+            <Skeleton shape="box" />
           {:else if invites.length === 0}
             <p class="empty">
               {t('No tienes invitaciones activas. Crea una y envíale el código a quien quieras invitar.')}

@@ -25,6 +25,7 @@
   import Licenses from './Licenses.svelte';
   import Modal from './Modal.svelte';
   import Profile from './Profile.svelte';
+  import Skeleton from './Skeleton.svelte';
   import VideoProbe from './VideoProbe.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -291,14 +292,14 @@
   }
 </script>
 
-{#snippet pending(error: string, retry: () => void)}
+{#snippet pending(error: string, retry: () => void, shape: 'fields' | 'lines' | 'rows' = 'lines', count = 4, quiet = false)}
   {#if error}
     <div class="failed" role="alert">
       <span>{t('No se pudo cargar: {reason}', { reason: error })}</span>
       <button class="btn quiet" onclick={retry}>{t('Reintentar')}</button>
     </div>
   {:else}
-    <p class="hint"><span class="spinner"></span> {t('Cargando…')}</p>
+    <Skeleton {shape} {count} {quiet} />
   {/if}
 {/snippet}
 
@@ -450,7 +451,7 @@
               {/if}
             </p>
           {:else}
-            {@render pending(audioError, loadAudio)}
+            {@render pending(audioError, loadAudio, 'fields', 3)}
           {/if}
         </div>
         <div class="field">
@@ -490,7 +491,7 @@
               {/if}
             </p>
           {:else}
-            {@render pending(camerasError, loadCameras)}
+            {@render pending(camerasError, loadCameras, 'fields', 1, !audio && !audioError)}
           {/if}
         </div>
         <VideoProbe />
@@ -776,7 +777,7 @@
             {/if}
           {/if}
         {:else}
-          {@render pending(securityError, loadSecurity)}
+          {@render pending(securityError, loadSecurity, 'rows')}
         {/if}
       {:else if section === 'account'}
         <AccountSection />

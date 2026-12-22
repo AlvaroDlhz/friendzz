@@ -36,6 +36,7 @@
   import Board from './Board.svelte';
   import ComposerMenu, { type ComposerOption } from './ComposerMenu.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
   import LinkCard from './LinkCard.svelte';
   import Media from './Media.svelte';
   import MediaViewer from './MediaViewer.svelte';
@@ -60,6 +61,8 @@
   let input = $state<HTMLTextAreaElement>();
   let draft = $state('');
   let loadingOlder = $state(false);
+  /** Tardan: encima de los mensajes sale la silueta de los que vienen. */
+  let olderLate = $state(false);
   /** Si la vista está pegada al final, los mensajes nuevos la arrastran. */
   let pinned = true;
 
@@ -569,11 +572,22 @@
   async function loadOlder() {
     if (!scroller || loadingOlder) return;
     loadingOlder = true;
-    const before = scroller.scrollHeight;
-    await app.loadOlder();
-    await tick();
+    let height = scroller.scrollHeight;
     // Mantiene a la vista el mensaje que se estaba leyendo.
-    scroller.scrollTop += scroller.scrollHeight - before;
+    const hold = async () => {
+      await tick();
+      if (!scroller) return;
+      scroller.scrollTop += scroller.scrollHeight - height;
+      height = scroller.scrollHeight;
+    };
+    const late = setTimeout(() => {
+      olderLate = true;
+      void hold();
+    }, 150);
+    await app.loadOlder();
+    clearTimeout(late);
+    olderLate = false;
+    await hold();
     loadingOlder = false;
   }
 
@@ -1307,7 +1321,7 @@
   {:else if app.tab === 'converter'}
     <!-- Se carga al abrirlo: quien no lo usa no lo descarga. -->
     {#await import('./Converter.svelte')}
-      <div class="late"><span class="spinner"></span></div>
+      <Skeleton shape="drop" />
     {:then { default: Converter }}
       {#key app.chatKey}
         <Converter limit={fileLimit} />
@@ -1333,9 +1347,9 @@
        borrador ni por dónde se iba leyendo. -->
   <div class="pane" class:gone={!thread && app.tab !== 'chat'}>
   <div class="scroll-wrap" class:narrow={wrapWidth > 0 && wrapWidth <= 560} bind:clientWidth={wrapWidth}>
-  <div class="scroller" bind:this={scroller} onscroll={onScroll}>
+  <div class="scroller" class:still={loadingOlder} bind:this={scroller} onscroll={onScroll}>
     {#if thread ? app.thread?.loading : app.messagesLoading}
-      <div class="state"><span class="spinner"></span></div>
+      <Skeleton shape="messages" />
     {:else if list.length === 0}
       <div class="state">
         {#if thread}
@@ -1370,6 +1384,7 @@
           <button class="btn quiet older" onclick={loadOlder} disabled={loadingOlder}>
             {loadingOlder ? t('Cargando…') : t('Cargar mensajes anteriores')}
           </button>
+          {#if olderLate}<Skeleton shape="older" quiet />{/if}
         {/if}
         {#each entries(list) as { msgs, prev } (msgs[0]!.id)}
           {@const msg = msgs[0]!}
@@ -2296,6 +2311,10 @@
     display: flex;
     flex-direction: column;
   }
+  /* Mientras se añaden mensajes arriba, el sitio lo guarda `loadOlder`. */
+  .scroller.still {
+    overflow-anchor: none;
+  }
   .state {
     animation: fade-in var(--enter);
     margin: auto;
@@ -2306,10 +2325,6 @@
     align-items: center;
     gap: var(--s-2);
     text-align: center;
-  }
-  /* Casi siempre carga al instante: el aviso solo sale si tarda. */
-  .state:has(> .spinner) {
-    animation: fade-in var(--enter) var(--d-slow) backwards;
   }
   .state h2 {
     font-size: var(--t-lg);

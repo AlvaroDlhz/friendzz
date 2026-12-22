@@ -60,6 +60,7 @@
   import { BoardTouch } from '../lib/boardTouch';
   import { drags, tablet } from '../lib/tablet.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
 
   const TOOLS: { id: Tool; icon: string; label: () => string; key: string }[] = [
     { id: 'select', icon: 'cursor', label: () => t('Seleccionar'), key: 'V' },
@@ -2008,7 +2009,7 @@
   {/if}
 
   {#if loading}
-    <div class="center"><span class="spinner"></span></div>
+    <Skeleton shape="blank" />
   {/if}
 
   {#if barDrag}
@@ -2178,13 +2179,6 @@
   }
   .editor::placeholder {
     color: var(--n-6);
-  }
-  .center {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    pointer-events: none;
   }
   .toolbar,
   .corner,

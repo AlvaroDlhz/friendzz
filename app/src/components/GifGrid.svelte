@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** Si la última vez había alguno; hasta la primera, no se sabe. */
+  let had: boolean | undefined;
+</script>
+
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
   // Pestaña de GIFs: mis favoritos y los que han pasado por mis chats.
@@ -6,6 +11,7 @@
   import { transfers } from '../lib/files.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
 
   interface Gif {
     file: FileInfo;
@@ -25,6 +31,7 @@
 
   async function load() {
     gifs = await call<Gif[]>('gifs');
+    had = gifs.length > 0;
   }
   load().catch(() => (failed = true));
 
@@ -97,7 +104,7 @@
 {#if failed && !gifs}
   <p class="state">{t('No se pudieron cargar los GIFs.')}</p>
 {:else if !gifs}
-  <p class="state"><span class="spinner"></span></p>
+  <Skeleton shape={had ? 'gifs' : had === false ? 'blank' : 'pane'} />
 {:else if gifs.length === 0}
   <p class="state">
     {t(

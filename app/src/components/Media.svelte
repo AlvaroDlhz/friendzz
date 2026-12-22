@@ -16,6 +16,7 @@
   } from '../lib/state.svelte';
   import FileGlyph from './FileGlyph.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
   import MediaViewer from './MediaViewer.svelte';
 
   let { onjump }: { onjump: (messageId: string) => void } = $props();
@@ -197,22 +198,33 @@
   const ratio = (f: FileInfo) =>
     f.width > 0 && f.height > 0 ? Math.min(2.2, Math.max(0.5, f.width / f.height)) : 1;
 
+  const across = $derived(Math.max(2, Math.floor((width + 12) / (COLUMN + 12))));
   /**
    * Reparto en columnas: cada pieza va a la más corta en ese momento, así
    * el orden se lee de arriba abajo y no cambia al cargar más.
    */
-  const columns = $derived.by(() => {
-    const count = Math.max(2, Math.floor((width + 12) / (COLUMN + 12)));
-    const cols: Message[][] = Array.from({ length: count }, () => []);
-    const heights = new Array<number>(count).fill(0);
-    for (const m of items) {
-      if (!m.file) continue;
+  function spread<T>(list: T[], shape: (one: T) => number): T[][] {
+    const cols: T[][] = Array.from({ length: across }, () => []);
+    const heights = new Array<number>(across).fill(0);
+    for (const one of list) {
       let to = 0;
-      for (let i = 1; i < count; i++) if (heights[i] < heights[to] - 0.001) to = i;
-      cols[to].push(m);
-      heights[to] += 1 / ratio(m.file) + 0.05;
+      for (let i = 1; i < across; i++) if (heights[i] < heights[to] - 0.001) to = i;
+      cols[to].push(one);
+      heights[to] += 1 / shape(one) + 0.05;
     }
     return cols;
+  }
+  const columns = $derived(spread(items.filter((m) => m.file), (m) => ratio(m.file!)));
+
+  /** Cuántos hay de este tipo, que se sabe antes de pedirlos. */
+  const total = $derived(KINDS.find((k) => k.kind === kind)?.count() ?? 0);
+  /**
+   * La silueta del feed: tantas piezas como habrá y, de las que ya están en la
+   * conversación, con sus proporciones. Así no se mueven al llegar.
+   */
+  const expected = $derived.by(() => {
+    const known = app.messages.flatMap((m) => (m.file?.kind === kind ? [ratio(m.file)] : [])).reverse();
+    return spread(Array.from({ length: Math.min(total, 30) }, (_, i) => known[i] ?? 1), (r) => r);
   });
 </script>
 
@@ -270,7 +282,13 @@
           <button class="btn quiet" onclick={() => load(kind, query)}>{t('Reintentar')}</button>
         </div>
       {:else if shown === 0 && loading}
-        <div class="state"><span class="spinner"></span></div>
+        {#if total === 0}
+          <Skeleton shape="blank" />
+        {:else if kind === 'link' || kind === 'file'}
+          <Skeleton shape="files" count={Math.min(total, 6)} />
+        {:else}
+          <Skeleton shape="feed" tiles={expected} />
+        {/if}
       {:else if shown === 0}
         <div class="state">
           {#if query}
@@ -389,7 +407,13 @@
         </div>
       {/if}
       {#if shown > 0 && loading}
-        <div class="more"><span class="spinner"></span></div>
+        <div class="more">
+          {#if kind === 'link' || kind === 'file'}
+            <Skeleton shape="files" count={2} />
+          {:else}
+            <Skeleton shape="feed" tiles={columns.map(() => [1])} />
+          {/if}
+        </div>
       {/if}
     </div>
   </div>
@@ -520,9 +544,9 @@
     margin: 0;
   }
   .more {
-    display: grid;
-    place-items: center;
-    padding: var(--s-4);
+    max-height: 220px;
+    margin-top: var(--s-3);
+    overflow: hidden;
   }
 
   /* Fotos y vídeos */

@@ -31,7 +31,9 @@
   import { dataAtRisk } from './lib/homeScreen';
   import { forced, hasProfile, preloadEngine, rememberProfile } from './lib/landing';
   import { callVideo } from './lib/video.svelte';
+  import Skeleton from './components/Skeleton.svelte';
   import { spell } from './lib/spell.svelte';
+  import { enters } from './lib/entrance';
 
   // El documento dice en qué idioma está, para lectores de pantalla y guiones.
   $effect(() => {
@@ -161,7 +163,7 @@
     {:else if !app.me?.name}
       <Onboarding />
     {:else}
-      <div class="shell">
+      <div class="shell" use:enters>
         <Rail />
         {#if tablet.on}<TabletBars />{/if}
         {#if hasVideo}
@@ -176,7 +178,7 @@
         {:else if app.chatKey}
           <Chat />
         {:else if app.view.kind === 'server'}
-          <main class="center"><span class="spinner"></span></main>
+          <Skeleton shape="chat" />
         {:else}
           <Home />
         {/if}

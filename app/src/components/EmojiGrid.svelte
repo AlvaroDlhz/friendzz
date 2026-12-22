@@ -1,6 +1,7 @@
 <script lang="ts">
   import { i18n, t } from '../lib/i18n.svelte';
   // Todos los emojis, por grupos, con los usados hace poco arriba.
+  import Skeleton from './Skeleton.svelte';
   import { emojiGroups, fold, recentEmojis, type EmojiGroup } from '../lib/emoji';
 
   let { query, onpick }: { query: string; onpick: (emoji: string) => void } = $props();
@@ -45,7 +46,7 @@
 {#if failed}
   <p class="state">{t('No se pudieron cargar los emojis.')}</p>
 {:else if !groups}
-  <p class="state"><span class="spinner"></span></p>
+  <Skeleton shape="emojis" />
 {:else if found}
   <div class="scroll">
     {#if found.length === 0}

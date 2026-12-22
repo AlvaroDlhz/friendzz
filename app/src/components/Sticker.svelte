@@ -4,6 +4,7 @@
   import { call, fileUrl } from '../lib/api';
   import { transfers } from '../lib/files.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
 
   let {
     id,
@@ -34,7 +35,7 @@
     <Icon name="image" size={22} />
   </span>
 {:else}
-  <span class="missing"><span class="spin"></span></span>
+  <span class="missing wait"><Skeleton /></span>
 {/if}
 
 <style>
@@ -53,22 +54,8 @@
     background: var(--n-2);
     color: var(--n-6);
   }
-  .spin {
-    width: 18px;
-    height: 18px;
-    border: 2px solid var(--n-4);
-    border-top-color: var(--n-7);
-    border-radius: 50%;
-    animation: turn 0.8s linear infinite;
-  }
-  @keyframes turn {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spin {
-      animation-duration: 2.4s;
-    }
+  .wait {
+    position: relative;
+    background: none;
   }
 </style>

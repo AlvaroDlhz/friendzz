@@ -5,6 +5,7 @@
   import { app } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
   import Members from './Members.svelte';
   import { message as errorText } from '../lib/state.svelte';
   import { channelIcon, isCall, type Channel } from '../lib/api';
@@ -81,7 +82,9 @@
       </button>
     </div>
 
-    {#if tab === 'members'}
+    {#if !view.channel && app.channels.length === 0}
+      <Skeleton shape="channels" count={8} quiet />
+    {:else if tab === 'members'}
       <Members />
     {:else}
     <ul class="channels">

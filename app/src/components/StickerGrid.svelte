@@ -14,6 +14,7 @@
     stickers,
   } from '../lib/stickers.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
   import Sticker from './Sticker.svelte';
 
   let {
@@ -266,7 +267,7 @@
 {:else if failedLoad && !stickers.loaded}
   <p class="state">{t('No se pudieron cargar los stickers.')}</p>
 {:else if !stickers.loaded}
-  <p class="state"><span class="spinner"></span></p>
+  <Skeleton shape="pane" />
 {:else if stickers.packs.length === 0}
   <div class="state empty">
     <p>
@@ -284,7 +285,7 @@
           {#if pack.stickers[0]}
             <Sticker id={pack.stickers[0].id} ready={pack.stickers[0].ready} />
           {:else}
-            <span class="spinner"></span>
+            <span class="hole"><Skeleton /></span>
           {/if}
         </button>
       {/each}
@@ -409,6 +410,12 @@
     overflow-x: auto;
     scrollbar-width: none;
     border-bottom: 1px solid var(--line);
+  }
+  .hole {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: var(--r-xs);
   }
   .nav button {
     flex: none;

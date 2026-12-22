@@ -9,6 +9,7 @@
   import AudioPlayer from './AudioPlayer.svelte';
   import FileGlyph from './FileGlyph.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
 
   let {
     file,
@@ -150,6 +151,9 @@
           onerror={() => (broken = file.id)}
         />
       {/if}
+    {:else if arriving}
+      <!-- Llega sola, aunque puede tardar: su silueta y, debajo, de qué depende. -->
+      <Skeleton />
     {:else}
       <span class="blank"><Icon name={file.kind} size={28} /></span>
     {/if}
@@ -160,7 +164,7 @@
         <span class="spinner"></span>
         <span>{percent} %</span>
       </span>
-    {:else if !ready}
+    {:else if !ready && !(arriving && !file.thumb)}
       <span class="veil">
         {#if arriving}
           <span class="spinner"></span>

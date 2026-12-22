@@ -4,6 +4,7 @@
   import { openLink } from '../lib/api';
   import { t } from '../lib/i18n.svelte';
   import Icon from './Icon.svelte';
+  import Skeleton from './Skeleton.svelte';
 
   let { onback }: { onback: () => void } = $props();
 
@@ -71,7 +72,7 @@
     <button class="btn quiet small" onclick={load}>{t('Reintentar')}</button>
   </div>
 {:else if !list}
-  <span class="spinner"></span>
+  <Skeleton shape="rows" count={8} />
 {:else}
   <input
     class="input"
