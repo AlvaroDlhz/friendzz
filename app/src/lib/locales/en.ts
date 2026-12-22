@@ -1666,6 +1666,7 @@ const messages: Messages = {
     'The first time takes a little longer.',
   'Está tardando más de lo normal. Si tu conexión es lenta, espera un poco más. Si no avanza, reintenta: no se borra nada.':
     'This is taking longer than usual. If your connection is slow, wait a little longer. If it doesn’t move on, try again: nothing gets deleted.',
+  'Lleva un rato sin avanzar. Puedes esperar o reintentar: seguirá donde iba y no se borra nada.': 'It hasn’t moved for a while. You can wait or try again: it will pick up where it left off and nothing is deleted.',
   'La descarga no se completó. Mira si tienes conexión y reintenta: no se borra nada.':
     'It couldn’t be downloaded completely. Check your connection and try again: nothing gets deleted.',
   'Si sigue igual, haz una captura de esta pantalla.':
@@ -1676,6 +1677,17 @@ const messages: Messages = {
   'Dibujar también con el dedo': 'Draw with your finger too',
   'Ahora dibuja el lápiz y el dedo mueve la vista.': 'The pencil now draws and your finger moves the view.',
 
+  // Arranque y cuenta
+  'Estamos preparando tus datos para la versión nueva': 'We’re getting your data ready for the new version',
+  'Solo pasa una vez. Es mejor no cerrar esta pestaña; si la cierras, seguirá donde iba al volver.': 'This only happens once. It’s best to keep this tab open; if you close it, it’ll pick up where it left off when you come back.',
+  'Últimos pasos…': 'Last steps…',
+  'aún no ha aceptado': 'it hasn’t accepted yet',
+  'aún no has apuntado tus 12 palabras': 'you haven’t written down your 12 words yet',
+  'antes de aceptar, apunta tus 12 palabras': 'before accepting, write down your 12 words',
+  'esas no son tus 12 palabras': 'those aren’t your 12 words',
+  'este equipo aún no se ha puesto al día con el servidor': 'this device hasn’t caught up with the server yet',
+  'hazlo desde el equipo con el que tienes el servidor': 'do it from the device that has the server',
+  'para eliminarlo hacen falta tus 12 palabras': 'you need your 12 words to delete it',
   // Teléfono
   'Sin conexión a internet. Lo que escribas se guarda aquí y saldrá cuando vuelva.': 'No internet connection. What you write is saved here and will be sent when it returns.',
   'friendzz estaba en pausa. Los mensajes pendientes pueden tardar unos segundos en llegar.': 'friendzz was paused. Pending messages may take a few seconds to arrive.',

@@ -4,7 +4,7 @@
 import { t } from './i18n.svelte';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { webCall, webEvents } from './web/client';
+import { webCall, webEvents, webUpdating } from './web/client';
 import { attachments } from './web/attachments.svelte';
 
 /** Estado que elijo yo. */
@@ -562,6 +562,11 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   const body = await res.json();
   if (!res.ok) throw new Error(body?.error ?? t('Error desconocido'));
   return body as T;
+}
+
+/** Avisa mientras el motor convierte los datos de una versión anterior, antes de abrir. */
+export function onUpdating(handler: (done: number, total: number) => void): () => void {
+  return inWeb ? webUpdating(handler) : () => {};
 }
 
 export function onEvent(handler: (event: NodeEvent) => void): void {

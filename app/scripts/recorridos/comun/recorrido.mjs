@@ -288,11 +288,13 @@ async function hands(a, web, origin) {
 // ── El recorrido ────────────────────────────────────────────────────────
 
 /** Prepara todo, hace el recorrido y sale: con error si algo no fue bien. */
-export async function recorrido(steps) {
+/** `anima`: con dibujo por programa, para que salga la animación de entrada sin tarjeta gráfica. */
+export async function recorrido(steps, { anima = false } = {}) {
   let a;
   try {
     const web = await serve();
-    const chrome = await launch();
+    const dibuja = ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'];
+    const chrome = await launch(undefined, anima ? dibuja : []);
     const { leo, at } = await people(chrome, web);
     const origin = `http://ana.localhost:${web.port}`;
     a = await openTab(chrome, `${origin}/vacia`, salida);
