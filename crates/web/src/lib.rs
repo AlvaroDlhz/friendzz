@@ -18,7 +18,7 @@ mod audio;
 use friendzz_core::{Config, DbKey, KeyStore, Network, Node, api, voice::AudioHost};
 use js_sys::{Function, Uint8Array};
 use sqlite_wasm_rs::WasmOsCallback;
-use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfgBuilder, install};
+use sqlite_wasm_vfs::sahpool::{OpfsSAHError, OpfsSAHPoolCfgBuilder, install};
 use tokio::sync::broadcast::error::RecvError;
 use wasm_bindgen::prelude::*;
 
@@ -27,6 +27,29 @@ const DATA_DIR: &str = "/friendzz";
 
 fn js_err(e: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&e.to_string())
+}
+
+/// Si el navegador no deja guardar nada aquí, en vez de tenerlo ocupado otra
+/// pestaña. Una pestaña con el nodo abierto deja llegar hasta la carpeta y
+/// falla después, al tomar los archivos (`NoModificationAllowedError`, o
+/// `InvalidStateError` en Safari): eso y lo que no se conozca no entra aquí.
+fn storage_denied(e: &OpfsSAHError) -> bool {
+    match e {
+        OpfsSAHError::NotSupported => true,
+        OpfsSAHError::Opfs {
+            operation, value, ..
+        } => {
+            let name = js_sys::Reflect::get(value, &JsValue::from_str("name"))
+                .ok()
+                .and_then(|name| name.as_string());
+            *operation == "get OPFS root"
+                || matches!(
+                    name.as_deref(),
+                    Some("SecurityError" | "NotAllowedError" | "NotSupportedError")
+                )
+        }
+        _ => false,
+    }
 }
 
 #[wasm_bindgen(start)]
@@ -72,9 +95,17 @@ pub async fn start(
         .await
         .map_err(|e| {
             tracing::warn!("opfs: {e}");
-            js_err(
-                "no se pudo abrir el almacenamiento del navegador (¿friendzz está abierto en otra pestaña?)",
-            )
+            let text = if storage_denied(&e) {
+                js_err(
+                    "este navegador no deja guardar datos, quizá por ser una pestaña privada; prueba en una pestaña normal",
+                )
+            } else {
+                js_err(
+                    "no se pudo abrir el almacenamiento del navegador (¿friendzz está abierto en otra pestaña?)",
+                )
+            };
+            // En otra línea, lo que dijo el navegador (ver `worker.ts`).
+            JsValue::from_str(&format!("{}\n{e}", text.as_string().unwrap_or_default()))
         })?;
 
     let node = Node::start(Config {

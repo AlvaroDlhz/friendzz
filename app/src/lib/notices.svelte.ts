@@ -7,9 +7,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { inTauri, type Message } from './api';
+import { noticesByWorker } from './device';
 import { t, tn } from './i18n.svelte';
 
 const KEY = 'friendzz.notices';
+/** Cómo empieza la dirección que abre `sw.js` al pulsar un aviso. */
+const OPENED_BY = '#aviso=';
 /** Lo que se espera a que termine de llegar una tanda antes de avisar. */
 const WAIT_MS = 700;
 /** Más viejo que esto, un mensaje es de cuando no estaba: se resume. */
@@ -71,6 +74,8 @@ function preview(m: Message): string {
 
 class Notices {
   #saved = $state(load());
+  /** Cuántas veces se ha pedido permiso: el navegador no avisa de que cambió. */
+  #asked = $state(0);
   #host: Host | null = null;
   #queue: Arrival[] = [];
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -102,6 +107,15 @@ class Notices {
     return !inTauri && (!('Notification' in window) || Notification.permission === 'denied');
   }
 
+  /**
+   * En iPad y Android el permiso solo se puede pedir al pulsar algo: si falta,
+   * Ajustes enseña un botón.
+   */
+  get askable(): boolean {
+    void this.#asked;
+    return noticesByWorker && 'Notification' in window && Notification.permission === 'default';
+  }
+
   /** Pide permiso al navegador; la app lo pide sola al primer aviso. */
   async allow(): Promise<void> {
     if (inTauri || !('Notification' in window) || Notification.permission !== 'default') return;
@@ -110,12 +124,28 @@ class Notices {
     } catch {
       // Sin permiso no hay avisos; los sonidos siguen.
     }
+    this.#asked++;
   }
 
   start(host: Host) {
     this.#host = host;
     if (inTauri) {
       void listen<string>('notice-open', (e) => this.#go(e.payload));
+      return;
+    }
+    // Se pulsó un aviso de los que enseña el service worker (ver `sw.js`).
+    navigator.serviceWorker?.addEventListener('message', (e: MessageEvent) => {
+      if (e.data?.kind === 'friendzz-notice') this.#go(String(e.data.target));
+    });
+    // Quizá la página se ha abierto justo por eso: trae el destino en la dirección.
+    if (location.hash.startsWith(OPENED_BY)) {
+      const target = location.hash.slice(OPENED_BY.length);
+      history.replaceState(history.state, '', location.pathname + location.search);
+      try {
+        this.#go(decodeURIComponent(target));
+      } catch {
+        // Una dirección cortada solo abre la app.
+      }
     }
   }
 
@@ -213,6 +243,10 @@ class Notices {
       return;
     }
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    if (noticesByWorker) {
+      void this.#showByWorker(title, body, tag, target);
+      return;
+    }
     try {
       const notice = new Notification(title, { body, tag });
       notice.onclick = () => {
@@ -220,6 +254,17 @@ class Notices {
         this.#go(target);
         notice.close();
       };
+    } catch {
+      // Este navegador no deja crearlos desde la página.
+      void this.#showByWorker(title, body, tag, target);
+    }
+  }
+
+  /** El aviso lo enseña el service worker; al pulsarlo, `sw.js` devuelve `target`. */
+  async #showByWorker(title: string, body: string, tag: string, target: string): Promise<void> {
+    try {
+      const reg = await navigator.serviceWorker?.ready;
+      await reg?.showNotification(title, { body, tag, data: target });
     } catch {
       // El navegador no los admite aquí.
     }

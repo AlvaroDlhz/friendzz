@@ -8,6 +8,10 @@
   import Members from './Members.svelte';
   import { message as errorText } from '../lib/state.svelte';
   import { channelIcon, isCall, type Channel } from '../lib/api';
+  import { tablet } from '../lib/tablet.svelte';
+
+  // En iPad y Android el navegador no deja compartir la pantalla: no se ofrece.
+  const canShare = $derived(!tablet.on || !!navigator.mediaDevices?.getDisplayMedia);
 
   /** Qué enseña la barra dentro de un servidor. */
   let tab = $state<'channels' | 'members'>('channels');
@@ -270,6 +274,7 @@
           >
             <Icon name={call.video ? 'video' : 'videoOff'} size={18} />
           </button>
+          {#if canShare}
           <button
             class:on={call.screen}
             onclick={() => act(call.screen ? app.setScreen(false) : app.shareScreen())}
@@ -279,6 +284,7 @@
           >
             <Icon name="screenShare" size={18} />
           </button>
+          {/if}
           <button
             class="leave"
             onclick={() => act(app.leaveVoice())}

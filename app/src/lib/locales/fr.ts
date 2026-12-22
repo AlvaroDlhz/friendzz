@@ -1654,6 +1654,31 @@ const messages: Messages = {
     'Vous avez reçu quelque chose que cette version ne reconnaît pas. Cela peut venir d\'une version plus récente de friendzz ou d\'une autre app compatible.',
   'Recarga la página para tener la última versión.': 'Rechargez la page pour avoir la dernière version.',
   'Recargar': 'Recharger',
+  'este navegador no deja guardar datos, quizá por ser una pestaña privada; prueba en una pestaña normal':
+    'ce navigateur ne permet pas d\'enregistrer des données, peut-être parce que c\'est un onglet privé ; essayez dans un onglet normal',
+  'Antes de empezar, añade friendzz a la pantalla de inicio': 'Avant de commencer, ajoutez friendzz à l\'écran d\'accueil',
+  'Tu perfil y tus conversaciones se guardan solo en este iPad. Si pasas más de una semana sin entrar, el navegador puede borrarlos. Desde la pantalla de inicio, eso no pasa.':
+    'Votre profil et vos conversations sont enregistrés uniquement sur cet iPad. Si vous passez plus d\'une semaine sans venir, le navigateur peut les effacer. Depuis l\'écran d\'accueil, cela n\'arrive pas.',
+  'Pulsa Compartir en el navegador.': 'Touchez Partager dans le navigateur.',
+  'Elige «Añadir a pantalla de inicio».': 'Choisissez « Sur l\'écran d\'accueil ».',
+  'Abre friendzz desde su icono nuevo y crea ahí tu perfil.': 'Ouvrez friendzz depuis sa nouvelle icône et créez-y votre profil.',
+  'Hazlo antes de crear el perfil: la de la pantalla de inicio empieza de cero y no se lleva nada de este navegador.':
+    'Faites-le avant de créer votre profil : la version de l\'écran d\'accueil part de zéro et ne reprend rien de ce navigateur.',
+  'Continuar sin añadirla': 'Continuer sans l\'ajouter',
+  'Entra en friendzz al menos una vez por semana.': 'Ouvrez friendzz au moins une fois par semaine.',
+  'Si no, este navegador puede borrar tu perfil y tus conversaciones. Si la añades a la pantalla de inicio, allí tendrás un perfil nuevo. Este se queda aquí y también puede borrarse si dejas de entrar por el navegador.':
+    'Sinon, ce navigateur peut effacer votre profil et vos conversations. Si vous l\'ajoutez à l\'écran d\'accueil, vous y aurez un nouveau profil. Celui-ci reste ici et peut aussi être effacé si vous n\'ouvrez plus friendzz dans le navigateur.',
+  'Entendido': 'Compris',
+  'Permitir los avisos': 'Autoriser les notifications',
+  'En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.':
+    'Sur iPad, les notifications n\'arrivent que si vous ouvrez friendzz depuis l\'écran d\'accueil. Là, il démarre avec un nouveau profil. Celui-ci reste ici et peut être effacé si vous n\'ouvrez plus friendzz dans le navigateur.',
+  'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
+    'Cela prend plus de temps que d\'habitude. Si rien n\'avance, faites une capture de cet écran.',
+
+  // Tableta
+  'Color y grosor': 'Couleur et épaisseur',
+  'Dibujar también con el dedo': 'Dessiner aussi avec le doigt',
+  'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Désormais, le stylet dessine et le doigt déplace la vue.',
 };
 
 export default messages;

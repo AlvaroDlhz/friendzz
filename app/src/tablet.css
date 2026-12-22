@@ -1,0 +1,858 @@
+/* friendzz en tableta: dedo y lápiz. Todo cuelga de `data-tablet`, que solo
+   pone `lib/tablet.svelte.ts`: en escritorio no se aplica ni una regla.
+
+   `columns`: apaisada, con los servidores en una tira de iconos y los canales a
+   la derecha. `drawers`: vertical, media pantalla o el tablero, con las dos
+   barras guardadas a los lados. */
+
+:root[data-tablet] {
+  /* Lo mínimo que se acierta con el dedo. */
+  --touch: 44px;
+  --control: var(--touch);
+  --row: var(--touch);
+  --top-h: 56px;
+  /* El sitio de la tira de servidores, si está fija. */
+  --dock: 0px;
+  --rail-w: 300px;
+  --sidebar-w: 280px;
+  /* Lo que ocupan el borde redondeado y la barra de inicio. */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  /* Las listas no tiran de la página entera al llegar al final. */
+  overscroll-behavior: none;
+}
+:root[data-tablet='columns'] {
+  --dock: 76px;
+}
+/* El teclado ya tapa la barra de inicio. */
+:root[data-tablet][data-keyboard] {
+  --safe-b: 0px;
+}
+
+/* La app mide lo que se ve, no lo que queda detrás del teclado. */
+:root[data-tablet] #app {
+  position: fixed;
+  top: var(--seen-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--seen-h, 100dvh);
+  padding: var(--safe-t) var(--safe-r) 0 var(--safe-l);
+}
+:root[data-tablet] .toast {
+  /* Por encima de la barra de escribir: con el dedo se está usando justo ahí. */
+  bottom: calc(var(--keyboard, 0px) + var(--safe-b) + 84px);
+}
+
+:root[data-tablet] button,
+:root[data-tablet] a {
+  /* Sin espera por si es un doble toque, ni destello gris del navegador. */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Por debajo de 16 px, Safari amplía la página al escribir. */
+:root[data-tablet] :is(input:not([type='range']), textarea, select, [contenteditable='true']) {
+  font-size: 16px;
+}
+:root[data-tablet] .icon-btn {
+  width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet] .btn.small {
+  height: var(--touch);
+  padding: 0 var(--s-4);
+  font-size: var(--t-sm);
+}
+
+/* ── Las dos barras ──────────────────────────────────────────────────── */
+
+:root[data-tablet] .shell {
+  position: relative;
+  overflow: hidden;
+  padding-left: var(--dock);
+}
+:root[data-tablet] .shell > .rail,
+:root[data-tablet='drawers'] .shell > .sidebar {
+  position: absolute;
+  z-index: 8;
+  top: 0;
+  bottom: 0;
+  max-width: calc(100% - 56px);
+  transition:
+    transform var(--enter-slow),
+    visibility 0s var(--d-slow);
+}
+:root[data-tablet] .shell > .rail {
+  left: 0;
+  padding-bottom: var(--safe-b);
+}
+:root[data-tablet='drawers'] .shell > .rail,
+:root[data-tablet='drawers'] .shell > .sidebar {
+  visibility: hidden;
+}
+:root[data-tablet='drawers'] .shell > .rail {
+  transform: translateX(-100%);
+}
+:root[data-tablet='drawers'] .shell > .sidebar {
+  right: 0;
+  width: 320px;
+  transform: translateX(100%);
+}
+:root[data-tablet='drawers'][data-drawer='left'] .shell > .rail,
+:root[data-tablet='drawers'][data-drawer='right'] .shell > .sidebar {
+  visibility: visible;
+  transform: none;
+  transition: transform var(--enter-slow);
+}
+:root[data-tablet] .sidebar footer {
+  padding-bottom: calc(var(--s-2) + var(--safe-b));
+}
+
+/* La tira de servidores: solo iconos hasta que se abre. */
+:root[data-tablet='columns']:not([data-drawer='left']) .shell > .rail {
+  width: var(--dock);
+  z-index: 1;
+}
+:root[data-tablet='columns']:not([data-drawer='left']) .rail :is(.name, .search) {
+  display: none;
+}
+:root[data-tablet='columns']:not([data-drawer='left']) .rail .row {
+  justify-content: center;
+}
+:root[data-tablet='columns']:not([data-drawer='left']) .rail .list {
+  padding-top: var(--s-1);
+}
+:root[data-tablet] .rail .row {
+  min-height: 56px;
+}
+:root[data-tablet] .rail .top .row {
+  min-height: 0;
+  height: 48px;
+}
+:root[data-tablet] .rail .search button {
+  width: var(--touch);
+  height: var(--touch);
+  margin-right: calc(-1 * var(--s-2));
+}
+
+:root[data-tablet] .sidebar > .tabs button {
+  height: var(--touch);
+}
+:root[data-tablet] .sidebar .row.tall {
+  height: 56px;
+}
+:root[data-tablet] .sidebar .call-actions button {
+  height: var(--touch);
+}
+
+/* Sitio en las cabeceras para los botones de las barras. */
+:root[data-tablet] .shell .chat:not(.inner) > header,
+:root[data-tablet] .shell .home > .topbar {
+  padding-left: calc(var(--touch) + var(--s-3));
+}
+:root[data-tablet='drawers'] .shell .chat:not(.inner) > header,
+:root[data-tablet='drawers'] .shell .home > .topbar {
+  padding-right: calc(var(--touch) + var(--s-2));
+}
+/* Con vídeo no hay cabecera arriba, y con las barras guardadas los botones de
+   la llamada no se ven: en los dos casos van en su propia franja. */
+:root[data-tablet='columns'] .shell > .with-video,
+:root[data-tablet][data-call] .shell {
+  padding-top: var(--top-h);
+}
+:root[data-tablet] .shell > .with-video .chat > header,
+:root[data-tablet][data-call] .shell .chat:not(.inner) > header,
+:root[data-tablet][data-call] .shell .home > .topbar {
+  padding-inline: var(--s-4);
+}
+
+/* A media pantalla no caben todas las pestañas: se deslizan. */
+@media (max-width: 600px) {
+  :root[data-tablet] .chat > header > .tabs {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  :root[data-tablet] .chat > header > .tabs button {
+    flex: none;
+    position: relative;
+  }
+  /* Solo dibujos: el nombre sale al mantenerlos pulsados. */
+  :root[data-tablet] .chat > header > .tabs .tab-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+/* ── El chat ─────────────────────────────────────────────────────────── */
+
+:root[data-tablet] .chat > header > .tabs {
+  padding: 1px;
+}
+:root[data-tablet] .chat > header > .tabs button {
+  height: var(--touch);
+  min-width: var(--touch);
+  justify-content: center;
+}
+:root[data-tablet] .chat .thread-head {
+  height: var(--top-h);
+}
+:root[data-tablet] .chat .find .icon-btn {
+  width: var(--touch);
+}
+:root[data-tablet] .chat .messages .text,
+:root[data-tablet] .chat .root-text {
+  font-size: var(--t-md);
+}
+/* La pulsación larga abre el menú, que ya trae «Copiar texto». */
+:root[data-tablet] .chat .messages {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+:root[data-tablet] .chat .messages .text {
+  user-select: none;
+  -webkit-user-select: none;
+}
+:root[data-tablet] .chat .stack {
+  max-width: min(78%, 600px);
+}
+:root[data-tablet] .chat .msg .tools button,
+:root[data-tablet] .chat .msg > .thread-btn {
+  width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet] .chat .msg > .spare {
+  width: var(--touch);
+}
+/* Los botones de un mensaje salen al tocarlo y no empujan al globo. */
+:root[data-tablet] .chat .msg {
+  position: relative;
+}
+:root[data-tablet] .chat .msg:not([data-touched], .active, :focus-within) > .tools {
+  display: none;
+}
+:root[data-tablet] .chat .msg[data-touched] > :is(.tools, .thread-btn),
+:root[data-tablet] .chat .tile[data-touched] .tools {
+  visibility: visible;
+  opacity: 1;
+}
+/* Pastillas pequeñas, pero con la zona de toque completa. */
+:root[data-tablet] .chat .reactions {
+  gap: var(--s-2);
+  padding-block: 4px;
+}
+:root[data-tablet] .chat .chip {
+  position: relative;
+  height: 36px;
+  padding: 0 var(--s-3);
+  font-size: var(--t-sm);
+}
+:root[data-tablet] .chat .reactions .chip::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+:root[data-tablet] .chat .bubble .quote {
+  padding-block: var(--s-1);
+}
+/* Los audios: la descarga siempre a la vista. */
+:root[data-tablet] .chat .audio .save {
+  opacity: 1;
+}
+:root[data-tablet] .chat .audio .play {
+  width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet] .chat .audio .chip::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+:root[data-tablet] .chat .poll .link {
+  min-height: var(--touch);
+}
+
+:root[data-tablet] .chat .compose {
+  margin-bottom: calc(var(--s-3) + var(--safe-b));
+}
+:root[data-tablet] .chat .compose .extra {
+  width: 54px;
+  height: 54px;
+}
+:root[data-tablet] .chat .composer :is(.emoji, .send) {
+  width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet] .chat .composer textarea {
+  padding: 11px 0;
+}
+:root[data-tablet] .chat .banner .icon-btn {
+  width: var(--touch);
+  height: var(--touch);
+}
+
+/* Los menús que se abren con pulsación larga. */
+:root[data-tablet] .menu .emojis button {
+  min-width: var(--touch);
+  height: var(--touch);
+  font-size: 22px;
+}
+:root[data-tablet] .menu .items button {
+  height: 48px;
+  padding: 0 var(--s-3);
+}
+:root[data-tablet] .home .scroll {
+  padding-bottom: var(--safe-b);
+}
+
+/* ── El tablero ──────────────────────────────────────────────────────── */
+
+:root[data-tablet] .board {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+:root[data-tablet] .board .editor {
+  -webkit-user-select: text;
+  user-select: text;
+}
+:root[data-tablet] .board .tool {
+  width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet] .board .toolbar[data-edge] {
+  border-radius: var(--r-lg);
+}
+:root[data-tablet] .board .toolbar[data-edge='bottom'] {
+  bottom: calc(var(--s-3) + var(--safe-b));
+}
+:root[data-tablet] .board .grip {
+  width: 28px;
+  height: var(--touch);
+}
+/* Se ve estrecho, pero se coge también por fuera de la barra. */
+:root[data-tablet] .board .grip {
+  position: relative;
+  /* Se arrastra: sin esto, el navegador se queda con el gesto. */
+  touch-action: none;
+}
+:root[data-tablet] .board .grip::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 -16px;
+}
+:root[data-tablet] .board .toolbar:is([data-edge='left'], [data-edge='right']) .grip::after {
+  inset: -16px 0 0;
+}
+:root[data-tablet] .board .toolbar:is([data-edge='left'], [data-edge='right']) .grip {
+  width: 100%;
+  height: 28px;
+}
+:root[data-tablet] .board .toolbar:is([data-edge='left'], [data-edge='right']) .tools {
+  grid-template-columns: repeat(2, var(--touch));
+}
+/* Color y grosor: un botón que abre su cuadro, para que la barra quepa. */
+:root[data-tablet] .board .inks {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: var(--s-2);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  animation: pop-in var(--enter);
+}
+:root[data-tablet] .board .toolbar[data-edge='bottom'] .inks {
+  right: 0;
+  bottom: calc(100% + var(--s-2));
+}
+:root[data-tablet] .board .toolbar[data-edge='top'] .inks {
+  right: 0;
+  top: calc(100% + var(--s-2));
+}
+:root[data-tablet] .board .toolbar[data-edge='left'] .inks {
+  left: calc(100% + var(--s-2));
+  bottom: 0;
+}
+:root[data-tablet] .board .toolbar[data-edge='right'] .inks {
+  right: calc(100% + var(--s-2));
+  bottom: 0;
+}
+:root[data-tablet] .board .toolbar[data-edge] .inks .swatches {
+  grid-template-columns: repeat(4, var(--touch));
+  gap: 0;
+  padding: 0;
+}
+:root[data-tablet] .board .inks .swatch {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  margin: 7px;
+}
+:root[data-tablet] .board .inks .swatch::after {
+  content: '';
+  position: absolute;
+  inset: -9px;
+}
+:root[data-tablet] .board .toolbar[data-edge] .inks .sizes {
+  gap: 0;
+  justify-content: space-between;
+}
+:root[data-tablet] .board .toolbar[data-edge] .inks .size {
+  width: 56px;
+}
+:root[data-tablet] .board .ink {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--raised);
+  border-radius: var(--r-full);
+  background: var(--c);
+  box-shadow: 0 0 0 2px var(--n-6);
+}
+/* En media pantalla la barra va en dos filas, y siempre abajo o donde estuviera. */
+@media (max-width: 640px) {
+  :root[data-tablet] .board .toolbar:is([data-edge='top'], [data-edge='bottom']) .grip,
+  :root[data-tablet] .board .toolbar:is([data-edge='top'], [data-edge='bottom']) .tools + .rule:not(:has(~ .tools ~ .rule)) {
+    display: none;
+  }
+}
+/* Lo de la selección, aparte: la barra no se mueve al elegir algo. */
+:root[data-tablet] .board .picked {
+  position: absolute;
+  top: var(--s-3);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  padding: var(--s-1);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+}
+:root[data-tablet] .board[data-bar='top'] .picked {
+  top: auto;
+  bottom: calc(var(--s-3) + var(--safe-b));
+}
+:root[data-tablet] .board .corner {
+  padding: var(--s-1);
+}
+:root[data-tablet] .board[data-bar] .corner .zoom {
+  width: 60px;
+  height: var(--touch);
+  font-size: var(--t-sm);
+}
+
+/* ── Portada y alta ──────────────────────────────────────────────────── */
+
+:root[data-tablet] main:has(> .first) > header {
+  height: 64px;
+  gap: var(--s-3);
+}
+:root[data-tablet] main:has(> .first) nav a:not(.btn) {
+  min-height: var(--touch);
+}
+:root[data-tablet] main:has(> .first) :is(.points p, .case-text, .case-title) {
+  font-size: 15px;
+}
+:root[data-tablet] main:has(> .first) .points h2 {
+  font-size: var(--t-md);
+}
+:root[data-tablet] main:has(> .first) .first .more {
+  min-height: var(--touch);
+  padding: 0 var(--s-4);
+  margin-bottom: calc(var(--s-3) + var(--safe-b));
+  font-size: var(--t-sm);
+}
+:root[data-tablet] main:has(> .first) .hero {
+  padding-block: var(--s-6);
+}
+/* En vertical, los cuatro puntos de dos en dos: la captura entra sin bajar. */
+@media (max-width: 1100px) {
+  :root[data-tablet] main:has(> .first) .copy {
+    max-width: 880px;
+  }
+  :root[data-tablet] main:has(> .first) .hero h1 {
+    font-size: 40px;
+    text-wrap: balance;
+  }
+  :root[data-tablet] main:has(> .first) .points {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--s-5);
+  }
+}
+/* Y los casos, con la captura debajo y a todo el ancho. */
+@media (max-width: 900px) {
+  :root[data-tablet] main:has(> .first) .switcher {
+    grid-template-columns: 1fr;
+  }
+  :root[data-tablet] main:has(> .first) .switcher .list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--s-2);
+  }
+}
+/* Con el teclado abierto queda media pantalla: se desplaza, no se corta. */
+:root[data-tablet] main:has(> form #name) {
+  overflow-y: auto;
+  place-items: safe center;
+}
+:root[data-tablet] main:has(> form #name) form {
+  width: min(480px, 100%);
+}
+:root[data-tablet] main:has(> form #name) .lead {
+  font-size: var(--t-md);
+}
+:root[data-tablet] main:has(> form #name) .other {
+  min-height: var(--touch);
+}
+:root[data-tablet][data-keyboard] main:has(> form #name) {
+  padding-block: var(--s-3);
+}
+
+/* ── Piezas que se repiten ───────────────────────────────────────────── */
+
+/* Los grupos de botones pegados: filtros, pestañas y estados. */
+:root[data-tablet] :is(.tasks, .wiki) .filter button,
+:root[data-tablet] .media-view .kinds button,
+:root[data-tablet] :is(dialog, .picker) .tabs button,
+:root[data-tablet] .statuses button {
+  height: var(--touch);
+  min-width: var(--touch);
+}
+/* La caja entera del buscador lleva a escribir, no solo su línea. */
+:root[data-tablet] :is(.search, .filter, .find) > input {
+  align-self: stretch;
+  min-height: 0;
+}
+:root[data-tablet] :is(.search, .filter, .find) > .icon-btn {
+  width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet] .at > input {
+  align-self: stretch;
+}
+:root[data-tablet] :is(dialog, main) summary {
+  min-height: var(--touch);
+  align-content: center;
+}
+/* Casillas y opciones: se pulsa la línea entera. */
+:root[data-tablet] :is(.tick, .person) {
+  min-height: var(--touch);
+}
+:root[data-tablet] input:is([type='checkbox'], [type='radio']) {
+  width: 20px;
+  height: 20px;
+}
+:root[data-tablet] input[type='range'] {
+  min-height: var(--touch);
+}
+
+/* Los cuadros: centrados en lo que deja ver el teclado, y con desplazamiento. */
+:root[data-tablet] dialog[open] {
+  inset: var(--seen-top, 0px) 0 var(--keyboard, 0px);
+  max-height: calc(var(--seen-h, 100dvh) - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+:root[data-tablet] dialog .layout {
+  height: min(640px, calc(var(--seen-h, 100dvh) - 140px));
+}
+:root[data-tablet] :is(.menu, .picker) {
+  max-height: calc(var(--seen-h, 100dvh) - 16px);
+}
+
+/* ── Tareas ──────────────────────────────────────────────────────────── */
+
+:root[data-tablet] .tasks .check {
+  position: relative;
+  width: 26px;
+  height: 26px;
+}
+:root[data-tablet] .tasks .check::after {
+  content: '';
+  position: absolute;
+  inset: -11px;
+}
+:root[data-tablet] .tasks li {
+  padding: var(--s-3) var(--s-4);
+  gap: var(--s-4);
+}
+:root[data-tablet] .tasks .meta {
+  margin-block: -6px -10px;
+}
+:root[data-tablet] .tasks .talk {
+  min-height: var(--touch);
+  margin-block: 0;
+  padding-inline: var(--s-3);
+  font-size: var(--t-sm);
+}
+
+/* ── Calendario ──────────────────────────────────────────────────────── */
+
+:root[data-tablet] .calendar .bar .icon-btn {
+  flex: none;
+}
+/* La hora se lee en la agenda del día: en la casilla importa más el qué. */
+:root[data-tablet] .calendar .chip .at {
+  display: none;
+}
+:root[data-tablet] .calendar:not(.narrow) .agenda {
+  width: 240px;
+  padding: var(--s-3);
+}
+@media (orientation: landscape) {
+  :root[data-tablet] .calendar:not(.narrow) .agenda li {
+    flex-wrap: wrap;
+  }
+  :root[data-tablet] .calendar:not(.narrow) .agenda .body {
+    flex-basis: 100%;
+  }
+  :root[data-tablet] .calendar:not(.narrow) .agenda .tools {
+    margin: 0 -8px -8px auto;
+  }
+}
+/* Con las barras guardadas sobra alto: la agenda pasa debajo del mes. */
+@media (orientation: portrait) {
+  :root[data-tablet] .calendar:not(.narrow) {
+    flex-direction: column;
+  }
+  :root[data-tablet] .calendar:not(.narrow) .agenda {
+    width: auto;
+    height: 34%;
+    padding: var(--s-4);
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+:root[data-tablet] .calendar.narrow .week {
+  height: 72px;
+}
+:root[data-tablet] dialog .colors {
+  gap: 0;
+  flex-wrap: wrap;
+}
+:root[data-tablet] dialog .colors .swatch {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  margin: 7px;
+}
+:root[data-tablet] dialog .colors .swatch::after {
+  content: '';
+  position: absolute;
+  inset: -9px;
+}
+
+/* ── Wiki ────────────────────────────────────────────────────────────── */
+
+:root[data-tablet] .wiki :is(.back, .talk, .over) {
+  min-height: var(--touch);
+}
+:root[data-tablet] .wiki .word .tabs {
+  height: calc(var(--touch) + 1px);
+}
+:root[data-tablet] .wiki .word .tabs [role='tab'] {
+  height: var(--touch);
+}
+:root[data-tablet] .wiki .back {
+  min-width: var(--touch);
+}
+/* A media pantalla, «Guardar» no puede quedar fuera: ceden los márgenes. */
+@media (max-width: 600px) {
+  :root[data-tablet] .wiki .word .tabs {
+    gap: 0;
+    padding-inline: 0 var(--s-2);
+  }
+  :root[data-tablet] .wiki .word .tabs [role='tab'] {
+    padding-inline: var(--s-2);
+  }
+  :root[data-tablet] .wiki .back {
+    margin-left: 0;
+    justify-content: center;
+  }
+}
+:root[data-tablet] .wiki .word .tabs .ask {
+  min-width: var(--touch);
+  height: 100%;
+  border: 0;
+  background: none;
+}
+:root[data-tablet] .wiki .word kbd {
+  display: none;
+}
+:root[data-tablet] .wiki .btn.publish {
+  height: var(--touch);
+}
+:root[data-tablet] .wiki .word :is(.tool, .named) {
+  height: var(--touch);
+  min-width: var(--touch);
+}
+:root[data-tablet] .wiki .word .groups select {
+  height: var(--touch);
+}
+:root[data-tablet] .wiki .word .nav .icon-btn {
+  width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet] .wiki .word .status button {
+  min-width: var(--touch);
+  height: 36px;
+  position: relative;
+}
+:root[data-tablet] .wiki .word .status button::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+:root[data-tablet] .wiki .title-input {
+  min-height: var(--touch);
+}
+:root[data-tablet] .wiki .word .nav li button {
+  min-height: var(--touch);
+}
+/* Con el teclado abierto la cinta pasa a una fila: lo escrito necesita sitio. */
+:root[data-tablet][data-keyboard] .wiki .word .rows {
+  flex-direction: row;
+}
+:root[data-tablet][data-keyboard] .wiki .word .groups {
+  min-height: 0;
+  padding-bottom: var(--s-1);
+}
+:root[data-tablet][data-keyboard] .wiki .word .group > .name {
+  display: none;
+}
+:root[data-tablet][data-keyboard] .wiki .word .canvas {
+  padding-block: var(--s-3);
+}
+
+/* ── Multimedia ──────────────────────────────────────────────────────── */
+
+:root[data-tablet] .media-view .tile .meta {
+  opacity: 1;
+}
+:root[data-tablet] .media-view .file .btn {
+  height: var(--touch);
+}
+:root[data-tablet] .viewer {
+  padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+}
+:root[data-tablet] .viewer .thumb {
+  opacity: 0.6;
+}
+:root[data-tablet] .viewer .thumb.current {
+  opacity: 1;
+}
+
+/* ── Llamadas ────────────────────────────────────────────────────────── */
+
+:root[data-tablet] .with-video .corner {
+  opacity: 1;
+}
+:root[data-tablet] .with-video .corner button {
+  width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet] .with-video .strip .sharing .btn {
+  min-height: var(--touch);
+}
+
+/* ── Emojis, stickers y GIF ──────────────────────────────────────────── */
+
+:root[data-tablet] .picker {
+  width: min(414px, calc(100vw - 16px));
+}
+:root[data-tablet] .picker nav button {
+  width: var(--touch);
+  height: var(--touch);
+  font-size: 20px;
+}
+:root[data-tablet] .picker nav:not(.nav) {
+  padding-inline: 0;
+}
+:root[data-tablet] .picker .lazy {
+  contain-intrinsic-size: auto calc(var(--rows) * 48px + 32px);
+}
+:root[data-tablet] .picker .lazy .grid button {
+  height: 48px;
+  font-size: 28px;
+}
+:root[data-tablet] .picker .star {
+  width: var(--touch);
+  height: var(--touch);
+  opacity: 1;
+}
+:root[data-tablet] .picker :is(.icon, .text, .rename) {
+  min-width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet] .picker .drop {
+  width: 28px;
+  height: 28px;
+}
+:root[data-tablet] .picker .drop::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+/* ── Recorte de imagen y conversor ───────────────────────────────────── */
+
+:root[data-tablet] .cropper .zoom {
+  width: 280px;
+}
+:root[data-tablet] :is(.job, .group) .input,
+:root[data-tablet] .group .join {
+  height: var(--touch);
+}
+:root[data-tablet] .job .options .icon-btn {
+  touch-action: none;
+}
+
+/* ── Grabar un audio ─────────────────────────────────────────────────── */
+
+:root[data-tablet] .chat .recorder :is(.icon-btn, .send) {
+  width: var(--touch);
+  height: var(--touch);
+}
+
+/* ── Miembros ────────────────────────────────────────────────────────── */
+
+:root[data-tablet] .members .card .handle {
+  min-height: var(--touch);
+}
+
+/* ── Avisos del iPad ─────────────────────────────────────────────────── */
+
+/* Se lee de pie y a la distancia del brazo: letra normal, no de nota. */
+:root[data-tablet] .banner:has(> .act) {
+  padding: var(--s-3) var(--s-4);
+  font-size: var(--t-md);
+}
+:root[data-tablet] main > section:has(> ol) li {
+  padding: var(--s-1) 0 var(--s-1) var(--s-1);
+  font-size: var(--t-md);
+}
+/* Lo que se enseña en una captura si no arranca. */
+:root[data-tablet] main .about {
+  color: var(--n-7);
+  font-size: var(--t-md);
+}
+@media (max-width: 700px) {
+  :root[data-tablet] .banner:has(> .act) {
+    flex-wrap: wrap;
+  }
+  :root[data-tablet] .banner:has(> .act) .text {
+    flex: 1 1 70%;
+  }
+}

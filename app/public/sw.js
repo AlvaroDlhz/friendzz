@@ -16,6 +16,28 @@ self.addEventListener('message', (event) => {
   if (event.data === 'claim') event.waitUntil(self.clients.claim());
 });
 
+// Avisos del sistema donde la página no puede crearlos (iPad y Android): los
+// enseña este service worker y, al pulsarlos, lleva a la conversación. `data`
+// es el destino tal como lo entiende `notices.svelte.ts`.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(openNotice(event.notification.data));
+});
+
+async function openNotice(target) {
+  const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (pages.length === 0) {
+    // La página se cerró: se abre con el destino tras la almohadilla, que no
+    // sale hacia el servidor. La página lo quita al leerlo.
+    const hash = `#aviso=${encodeURIComponent(String(target))}`;
+    await self.clients.openWindow(self.registration.scope + hash);
+    return;
+  }
+  // Con varias pestañas solo una tiene el nodo en marcha; las demás no escuchan.
+  for (const page of pages) page.postMessage({ kind: 'friendzz-notice', target });
+  await pages[0].focus().catch(() => {});
+}
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || !url.pathname.startsWith(PREFIX)) return;

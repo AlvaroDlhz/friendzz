@@ -1646,6 +1646,31 @@ const messages: Messages = {
     'Hai ricevuto qualcosa che questa versione non riconosce. Può provenire da una versione più recente di friendzz o da un\'altra app compatibile.',
   'Recarga la página para tener la última versión.': 'Ricarica la pagina per avere l\'ultima versione.',
   'Recargar': 'Ricarica',
+  'este navegador no deja guardar datos, quizá por ser una pestaña privada; prueba en una pestaña normal':
+    'questo browser non permette di salvare dati, forse perché è una scheda privata; prova in una scheda normale',
+  'Antes de empezar, añade friendzz a la pantalla de inicio': 'Prima di iniziare, aggiungi friendzz alla schermata Home',
+  'Tu perfil y tus conversaciones se guardan solo en este iPad. Si pasas más de una semana sin entrar, el navegador puede borrarlos. Desde la pantalla de inicio, eso no pasa.':
+    'Il tuo profilo e le tue conversazioni sono salvati solo su questo iPad. Se passi più di una settimana senza entrare, il browser può cancellarli. Dalla schermata Home non succede.',
+  'Pulsa Compartir en el navegador.': 'Tocca Condividi nel browser.',
+  'Elige «Añadir a pantalla de inicio».': 'Scegli «Aggiungi alla schermata Home».',
+  'Abre friendzz desde su icono nuevo y crea ahí tu perfil.': 'Apri friendzz dalla sua nuova icona e crea lì il tuo profilo.',
+  'Hazlo antes de crear el perfil: la de la pantalla de inicio empieza de cero y no se lleva nada de este navegador.':
+    'Fallo prima di creare il profilo: quello della schermata Home parte da zero e non prende nulla da questo browser.',
+  'Continuar sin añadirla': 'Continua senza aggiungerla',
+  'Entra en friendzz al menos una vez por semana.': 'Entra in friendzz almeno una volta alla settimana.',
+  'Si no, este navegador puede borrar tu perfil y tus conversaciones. Si la añades a la pantalla de inicio, allí tendrás un perfil nuevo. Este se queda aquí y también puede borrarse si dejas de entrar por el navegador.':
+    'Altrimenti questo browser può cancellare il tuo profilo e le tue conversazioni. Se la aggiungi alla schermata Home, lì avrai un nuovo profilo. Questo resta qui e può essere cancellato anche lui se smetti di entrare dal browser.',
+  'Entendido': 'Ho capito',
+  'Permitir los avisos': 'Consenti le notifiche',
+  'En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.':
+    'Su iPad le notifiche arrivano solo se apri friendzz dalla schermata Home. Lì parte con un nuovo profilo. Questo resta qui e può essere cancellato se smetti di entrare dal browser.',
+  'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
+    'Ci sta mettendo più del solito. Se non va avanti, fai uno screenshot di questa schermata.',
+
+  // Tableta
+  'Color y grosor': 'Colore e spessore',
+  'Dibujar también con el dedo': 'Disegna anche con il dito',
+  'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Ora la penna disegna e il dito sposta la vista.',
 };
 
 export default messages;

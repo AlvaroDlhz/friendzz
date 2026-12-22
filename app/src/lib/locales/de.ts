@@ -1656,6 +1656,31 @@ const messages: Messages = {
     'Du hast etwas erhalten, das diese Version nicht erkennt. Es kann von einer neueren Version von friendzz oder von einer anderen kompatiblen App stammen.',
   'Recarga la página para tener la última versión.': 'Lade die Seite neu, um die neueste Version zu erhalten.',
   'Recargar': 'Neu laden',
+  'este navegador no deja guardar datos, quizá por ser una pestaña privada; prueba en una pestaña normal':
+    'dieser Browser lässt keine Daten speichern, vielleicht weil es ein privater Tab ist; versuche es in einem normalen Tab',
+  'Antes de empezar, añade friendzz a la pantalla de inicio': 'Füge friendzz zum Home-Bildschirm hinzu, bevor du loslegst',
+  'Tu perfil y tus conversaciones se guardan solo en este iPad. Si pasas más de una semana sin entrar, el navegador puede borrarlos. Desde la pantalla de inicio, eso no pasa.':
+    'Dein Profil und deine Unterhaltungen werden nur auf diesem iPad gespeichert. Wenn du friendzz länger als eine Woche nicht öffnest, kann der Browser sie löschen. Vom Home-Bildschirm aus passiert das nicht.',
+  'Pulsa Compartir en el navegador.': 'Tippe im Browser auf „Teilen“.',
+  'Elige «Añadir a pantalla de inicio».': 'Wähle „Zum Home-Bildschirm“.',
+  'Abre friendzz desde su icono nuevo y crea ahí tu perfil.': 'Öffne friendzz über das neue Symbol und erstelle dort dein Profil.',
+  'Hazlo antes de crear el perfil: la de la pantalla de inicio empieza de cero y no se lleva nada de este navegador.':
+    'Mach das, bevor du dein Profil erstellst: friendzz auf dem Home-Bildschirm fängt bei null an und übernimmt nichts aus diesem Browser.',
+  'Continuar sin añadirla': 'Ohne Hinzufügen fortfahren',
+  'Entra en friendzz al menos una vez por semana.': 'Öffne friendzz mindestens einmal pro Woche.',
+  'Si no, este navegador puede borrar tu perfil y tus conversaciones. Si la añades a la pantalla de inicio, allí tendrás un perfil nuevo. Este se queda aquí y también puede borrarse si dejas de entrar por el navegador.':
+    'Sonst kann dieser Browser dein Profil und deine Unterhaltungen löschen. Wenn du friendzz zum Home-Bildschirm hinzufügst, hast du dort ein neues Profil. Dieses bleibt hier und kann ebenfalls gelöscht werden, wenn du friendzz nicht mehr im Browser öffnest.',
+  'Entendido': 'Verstanden',
+  'Permitir los avisos': 'Benachrichtigungen erlauben',
+  'En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.':
+    'Auf dem iPad kommen Benachrichtigungen nur an, wenn du friendzz vom Home-Bildschirm öffnest. Dort beginnt es mit einem neuen Profil. Dieses bleibt hier und kann gelöscht werden, wenn du friendzz nicht mehr im Browser öffnest.',
+  'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
+    'Das dauert länger als sonst. Wenn es nicht weitergeht, mach ein Bildschirmfoto von dieser Seite.',
+
+  // Tableta
+  'Color y grosor': 'Farbe und Stärke',
+  'Dibujar también con el dedo': 'Auch mit dem Finger zeichnen',
+  'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Jetzt zeichnet der Stift, und der Finger bewegt die Ansicht.',
 };
 
 export default messages;

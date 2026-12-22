@@ -23,7 +23,8 @@ export type ToWorker =
 
 export type FromWorker =
   | { kind: 'ready' }
-  | { kind: 'failed'; error: string }
+  /** `detail` es lo que dijo el navegador, sin traducir. */
+  | { kind: 'failed'; error: string; detail?: string }
   | { kind: 'event'; data: string }
   /** Una imagen de vídeo de la llamada, como la recibe la interfaz del escritorio. */
   | { kind: 'video'; data: Uint8Array }
@@ -121,6 +122,8 @@ self.onmessage = (e: MessageEvent<ToWorker>) => void handle(e.data);
     post({ kind: 'ready' });
     for (const msg of queue.splice(0)) void handle(msg);
   } catch (e) {
-    post({ kind: 'failed', error: String(e) });
+    // El nodo pone en otra línea lo que dijo el navegador.
+    const [error, detail] = String(e).split('\n', 2);
+    post({ kind: 'failed', error, detail });
   }
 })();

@@ -2,6 +2,7 @@
   // El calendario de un canal: un mes a la vista y, al lado, los eventos del
   // día elegido. Lo lleva el dueño del servidor, que decide de cada evento si
   // lo ven todos o solo unas personas.
+  import { swipes } from '../lib/tablet.svelte';
   import type { CalendarEvent } from '../lib/api';
   import { formatTime } from '../lib/format';
   import { compare, dateFormat, i18n, t, tn } from '../lib/i18n.svelte';
@@ -291,7 +292,7 @@
 </script>
 
 <section class="calendar" class:narrow={width > 0 && width < 760} bind:clientWidth={width} bind:this={root}>
-  <div class="main" onwheel={onWheel}>
+  <div class="main" onwheel={onWheel} use:swipes={{ left: () => shift(1), right: () => shift(-1) }}>
     <div class="bar">
       <button class="icon-btn" onclick={() => shift(-1)} title={t('Mes anterior')} aria-label={t('Mes anterior')}>
         <Icon name="chevronLeft" size={18} />

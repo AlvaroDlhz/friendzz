@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tablet } from '../lib/tablet.svelte';
   import { t } from '../lib/i18n.svelte';
   // Panel flotante para elegir un emoji, un sticker o un GIF. Se abre
   // encima del punto que se le indica y se cierra al pulsar fuera.
@@ -57,14 +58,18 @@
     const rect = panel.getBoundingClientRect();
     const margin = 8;
     left = Math.max(margin, Math.min(x, innerWidth - rect.width - margin));
-    top = Math.max(margin, Math.min(y - rect.height, innerHeight - rect.height - margin));
+    // En tableta, por encima del teclado si está abierto.
+    const foot = tablet.on ? tablet.seen.top + tablet.seen.height : innerHeight;
+    top = Math.max(margin, Math.min(y - rect.height, foot - rect.height - margin));
   }
 
   onMount(() => {
     const before = document.activeElement as HTMLElement | null;
     place();
     placed = true;
-    void tick().then(() => search?.focus());
+    // En tableta, buscar abriría el teclado y taparía lo que se viene a elegir.
+    if (!tablet.on) void tick().then(() => search?.focus());
+    visualViewport?.addEventListener('resize', place);
     const outside = (e: Event) => {
       const target = e.target as HTMLElement;
       // El botón que lo abre también lo cierra: no se cierra dos veces.
@@ -75,6 +80,8 @@
     return () => {
       removeEventListener('pointerdown', outside, true);
       removeEventListener('resize', place);
+      visualViewport?.removeEventListener('resize', place);
+      if (tablet.on) return;
       before?.focus?.();
     };
   });
@@ -83,7 +90,7 @@
     tab = next;
     query = '';
     localStorage.setItem(LAST_TAB, next);
-    search?.focus();
+    if (!tablet.on) search?.focus();
   }
 
   function onKey(e: KeyboardEvent) {

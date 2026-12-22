@@ -1,6 +1,7 @@
 <script lang="ts">
   // El conversor de archivos de un chat. Todo pasa dentro del navegador: ningún
   // archivo sale de la computadora salvo que la persona lo envíe al chat.
+  import { drags, tablet } from '../lib/tablet.svelte';
   import { onMount, tick } from 'svelte';
   import { bundle, converterOf, save, type Job, type Output } from '../lib/converter.svelte';
   import { LABEL, LIMITS, targets, type Quality } from '../lib/convert/formats';
@@ -104,6 +105,32 @@
     const button = e.currentTarget as HTMLElement;
     conv.move(job, by);
     void tick().then(() => button.focus());
+  }
+
+  /**
+   * Con el dedo, la lista se ordena arrastrando el asa. Se escucha en la
+   * ventana: al cambiar la fila de sitio, el asa deja de recibir el gesto.
+   */
+  function lift(e: PointerEvent, job: Job) {
+    if (!tablet.on || e.pointerType === 'mouse' || job.busy) return;
+    const finger = e.pointerId;
+    dragged = job;
+    const carry = (e: PointerEvent) => {
+      if (e.pointerId !== finger) return;
+      const over = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-job]');
+      const target = conv.group.find((other) => String(other.id) === over?.dataset.job);
+      if (target && target !== job) conv.place(job, target);
+    };
+    const drop = (e: PointerEvent) => {
+      if (e.pointerId !== finger) return;
+      dragged = null;
+      removeEventListener('pointermove', carry);
+      removeEventListener('pointerup', drop);
+      removeEventListener('pointercancel', drop);
+    };
+    addEventListener('pointermove', carry);
+    addEventListener('pointerup', drop);
+    addEventListener('pointercancel', drop);
   }
 </script>
 
@@ -218,6 +245,7 @@
           {@const place = conv.group.length > 1 ? conv.group.indexOf(job) : -1}
           <li
             class="job"
+            data-job={job.id}
             class:bad={job.state === 'unusable' || job.state === 'failed'}
             class:lifted={dragged === job}
             draggable={place >= 0 && !job.busy}
@@ -256,6 +284,8 @@
                     title={t('Arrastra para ordenar, o usa las flechas arriba y abajo')}
                     aria-label={t('Cambiar de sitio «{name}»', { name: job.file.name })}
                     onkeydown={(e) => moveKeys(e, job)}
+                    use:drags
+                    onpointerdown={(e) => lift(e, job)}
                   >
                     <Icon name="grip" size={16} />
                   </button>

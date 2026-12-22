@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { drags, tablet } from '../lib/tablet.svelte';
   import { t } from '../lib/i18n.svelte';
   // Recorte cuadrado: la imagen se arrastra y se amplía dentro del marco, y
   // se guarda reducida a 256 px.
@@ -60,12 +61,37 @@
     clamp();
   }
 
+  /** Los dedos apoyados, en tableta: con dos se amplía. */
+  const fingers = new Map<number, { x: number; y: number }>();
+  const gap = () => {
+    const [a, b] = [...fingers.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+
   function down(e: PointerEvent) {
     if (!natural) return;
+    if (tablet.on) {
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (fingers.size > 1) {
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        drag = null;
+        return;
+      }
+    }
     drag = { px: e.clientX, py: e.clientY, x, y };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
+  function up(e: PointerEvent) {
+    fingers.delete(e.pointerId);
+    drag = null;
+  }
   function move(e: PointerEvent) {
+    if (fingers.size === 2 && fingers.has(e.pointerId)) {
+      const before = gap();
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (before > 1) setZoom((zoom * gap()) / before);
+      return;
+    }
     if (!drag) return;
     x = drag.x + e.clientX - drag.px;
     y = drag.y + e.clientY - drag.py;
@@ -121,10 +147,11 @@
       'Recorte de la imagen. Arrastra o usa las flechas para moverla y + o - para ampliarla.',
     )}
     tabindex="0"
+    use:drags
     onpointerdown={down}
     onpointermove={move}
-    onpointerup={() => (drag = null)}
-    onpointercancel={() => (drag = null)}
+    onpointerup={up}
+    onpointercancel={up}
     onwheel={wheel}
     onkeydown={key}
   >

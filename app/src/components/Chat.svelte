@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tablet } from '../lib/tablet.svelte';
   import { drafts, placeKey, type Place } from '../lib/drafts.svelte';
   import { READY } from '../lib/ready';
   import { fit } from '../lib/fit';
@@ -264,7 +265,7 @@
 
   function closeSearch() {
     searchOpen = false;
-    input?.focus();
+    if (!tablet.on) input?.focus();
   }
 
   async function runSearch(more = false) {
@@ -499,6 +500,8 @@
     query = '';
     void tick().then(() => {
       resize();
+      // En tableta saldría el teclado y taparía media pantalla sin pedirlo.
+      if (tablet.on) return;
       input?.focus();
       input?.setSelectionRange(caret, caret);
       // Un texto largo se enseña por donde se iba.
@@ -536,7 +539,7 @@
   let hadThread = false;
   $effect(() => {
     const open = !!app.thread;
-    if (!thread && hadThread && !open) input?.focus();
+    if (!thread && hadThread && !open && !tablet.on) input?.focus();
     hadThread = open;
   });
 
@@ -675,7 +678,7 @@
     } finally {
       staging = false;
     }
-    input?.focus();
+    if (!tablet.on) input?.focus();
   }
 
   function onPaste(e: ClipboardEvent) {
@@ -800,7 +803,7 @@
     await tick();
     resize();
     // Si ya se está en otra cosa, el foco no se le quita.
-    if (document.activeElement === document.body) input?.focus();
+    if (document.activeElement === document.body && !tablet.on) input?.focus();
   }
 
   async function record() {

@@ -18,6 +18,8 @@ export interface FileChunk {
 
 let worker: Worker | null = null;
 let ready: Promise<void> | null = null;
+/** Lo que dijo el navegador si el nodo no pudo arrancar. */
+export let failDetail = '';
 let nextId = 1;
 const pending = new Map<number, Pending>();
 const listeners: ((data: string) => void)[] = [];
@@ -37,6 +39,7 @@ function boot(): Promise<void> {
           resolve();
           break;
         case 'failed':
+          failDetail = msg.detail ?? '';
           reject(new Error(msg.error));
           break;
         case 'video':

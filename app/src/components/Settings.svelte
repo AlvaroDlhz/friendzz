@@ -18,6 +18,7 @@
   import { app, message as errorText, type SettingsSection } from '../lib/state.svelte';
   import { initial } from '../lib/format';
   import { READY } from '../lib/ready';
+  import { noticesNeedInstall } from '../lib/device';
   import { updates } from '../lib/update.svelte';
   import Icon from './Icon.svelte';
   import AccountSection from './AccountSection.svelte';
@@ -513,8 +514,15 @@
         )}
         {#if notices.system && notices.blocked}
           <p class="notice">
-            {t('Tu sistema o tu navegador tienen bloqueados los avisos de friendzz. Permítelos en sus ajustes.')}
+            {#if noticesNeedInstall}
+              {t('En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.')}
+            {:else}
+              {t('Tu sistema o tu navegador tienen bloqueados los avisos de friendzz. Permítelos en sus ajustes.')}
+            {/if}
           </p>
+        {/if}
+        {#if notices.system && notices.askable}
+          <button class="btn quiet" onclick={() => notices.allow()}>{t('Permitir los avisos')}</button>
         {/if}
         {@render option(
           notices.text,

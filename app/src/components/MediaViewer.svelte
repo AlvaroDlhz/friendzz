@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { swipes } from '../lib/tablet.svelte';
   import { t } from '../lib/i18n.svelte';
   // Visor de una imagen o un vídeo ya descargado, con paso a los demás del
   // chat. Ocupa la ventana menos su barra, que sigue sirviendo para moverla.
@@ -157,7 +158,7 @@
       <Icon name="x" />
     </button>
   </header>
-  <div class="stage">
+  <div class="stage" use:swipes={{ left: () => go(next), right: () => go(prev) }}>
     {#if error}
       <p class="error media">{t('No se pudo abrir: {reason}', { reason: error })}</p>
     {:else}

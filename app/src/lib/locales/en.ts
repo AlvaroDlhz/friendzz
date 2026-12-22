@@ -1635,6 +1635,31 @@ const messages: Messages = {
     'You\'ve received something this version doesn\'t recognize. It may come from a newer version of friendzz or from another compatible app.',
   'Recarga la página para tener la última versión.': 'Reload the page to get the latest version.',
   'Recargar': 'Reload',
+  'este navegador no deja guardar datos, quizá por ser una pestaña privada; prueba en una pestaña normal':
+    'this browser won\'t let friendzz save data, perhaps because this is a private tab; try a normal tab',
+  'Antes de empezar, añade friendzz a la pantalla de inicio': 'Before you start, add friendzz to your Home Screen',
+  'Tu perfil y tus conversaciones se guardan solo en este iPad. Si pasas más de una semana sin entrar, el navegador puede borrarlos. Desde la pantalla de inicio, eso no pasa.':
+    'Your profile and conversations are stored only on this iPad. If you go more than a week without opening friendzz, the browser may delete them. From the Home Screen, that doesn\'t happen.',
+  'Pulsa Compartir en el navegador.': 'Tap Share in the browser.',
+  'Elige «Añadir a pantalla de inicio».': 'Choose “Add to Home Screen”.',
+  'Abre friendzz desde su icono nuevo y crea ahí tu perfil.': 'Open friendzz from its new icon and create your profile there.',
+  'Hazlo antes de crear el perfil: la de la pantalla de inicio empieza de cero y no se lleva nada de este navegador.':
+    'Do it before creating your profile: the one on the Home Screen starts from scratch and takes nothing from this browser.',
+  'Continuar sin añadirla': 'Continue without adding it',
+  'Entra en friendzz al menos una vez por semana.': 'Open friendzz at least once a week.',
+  'Si no, este navegador puede borrar tu perfil y tus conversaciones. Si la añades a la pantalla de inicio, allí tendrás un perfil nuevo. Este se queda aquí y también puede borrarse si dejas de entrar por el navegador.':
+    'Otherwise, this browser may delete your profile and conversations. If you add it to the Home Screen, you\'ll have a new profile there. This one stays here, and it may also be deleted if you stop opening friendzz in the browser.',
+  'Entendido': 'Got it',
+  'Permitir los avisos': 'Allow notifications',
+  'En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.':
+    'On iPad, notifications only arrive if you open friendzz from the Home Screen. It starts there with a new profile. This one stays here, and it may be deleted if you stop opening friendzz in the browser.',
+  'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
+    'This is taking longer than usual. If it doesn\'t move on, take a screenshot of this screen.',
+
+  // Tableta
+  'Color y grosor': 'Color and thickness',
+  'Dibujar también con el dedo': 'Draw with your finger too',
+  'Ahora dibuja el lápiz y el dedo mueve la vista.': 'The pencil now draws and your finger moves the view.',
 };
 
 export default messages;

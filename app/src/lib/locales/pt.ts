@@ -1640,6 +1640,31 @@ const messages: Messages = {
     'Você recebeu algo que esta versão não reconhece. Pode vir de uma versão mais recente do friendzz ou de outro app compatível.',
   'Recarga la página para tener la última versión.': 'Recarregue a página para ter a versão mais recente.',
   'Recargar': 'Recarregar',
+  'este navegador no deja guardar datos, quizá por ser una pestaña privada; prueba en una pestaña normal':
+    'este navegador não deixa salvar dados, talvez por ser uma aba privada; tente em uma aba normal',
+  'Antes de empezar, añade friendzz a la pantalla de inicio': 'Antes de começar, adicione o friendzz à tela de início',
+  'Tu perfil y tus conversaciones se guardan solo en este iPad. Si pasas más de una semana sin entrar, el navegador puede borrarlos. Desde la pantalla de inicio, eso no pasa.':
+    'Seu perfil e suas conversas ficam salvos só neste iPad. Se você passar mais de uma semana sem entrar, o navegador pode apagá-los. Pela tela de início, isso não acontece.',
+  'Pulsa Compartir en el navegador.': 'Toque em Compartilhar no navegador.',
+  'Elige «Añadir a pantalla de inicio».': 'Escolha “Adicionar à Tela de Início”.',
+  'Abre friendzz desde su icono nuevo y crea ahí tu perfil.': 'Abra o friendzz pelo novo ícone e crie seu perfil lá.',
+  'Hazlo antes de crear el perfil: la de la pantalla de inicio empieza de cero y no se lleva nada de este navegador.':
+    'Faça isso antes de criar o perfil: o da tela de início começa do zero e não leva nada deste navegador.',
+  'Continuar sin añadirla': 'Continuar sem adicionar',
+  'Entra en friendzz al menos una vez por semana.': 'Entre no friendzz pelo menos uma vez por semana.',
+  'Si no, este navegador puede borrar tu perfil y tus conversaciones. Si la añades a la pantalla de inicio, allí tendrás un perfil nuevo. Este se queda aquí y también puede borrarse si dejas de entrar por el navegador.':
+    'Caso contrário, este navegador pode apagar seu perfil e suas conversas. Se você o adicionar à tela de início, terá um perfil novo lá. Este fica aqui e também pode ser apagado se você deixar de entrar pelo navegador.',
+  'Entendido': 'Entendi',
+  'Permitir los avisos': 'Permitir os avisos',
+  'En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.':
+    'No iPad, os avisos só chegam se você abrir o friendzz pela tela de início. Lá ele começa com um perfil novo. Este fica aqui e pode ser apagado se você deixar de entrar pelo navegador.',
+  'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
+    'Está demorando mais do que o normal. Se não avançar, faça uma captura desta tela.',
+
+  // Tableta
+  'Color y grosor': 'Cor e espessura',
+  'Dibujar también con el dedo': 'Desenhar também com o dedo',
+  'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Agora a caneta desenha e o dedo move a vista.',
 };
 
 export default messages;

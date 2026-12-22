@@ -7,10 +7,14 @@
   import Chat from './components/Chat.svelte';
   import Dialogs from './components/Dialogs.svelte';
   import Home from './components/Home.svelte';
+  import HomeScreenBanner from './components/HomeScreenBanner.svelte';
+  import HomeScreenIntro from './components/HomeScreenIntro.svelte';
   import Landing from './components/Landing.svelte';
   import Onboarding from './components/Onboarding.svelte';
   import Rail from './components/Rail.svelte';
   import Sidebar from './components/Sidebar.svelte';
+  import TabletBars from './components/TabletBars.svelte';
+  import TabletHint from './components/TabletHint.svelte';
   import Titlebar from './components/Titlebar.svelte';
   import UpdateBanner from './components/UpdateBanner.svelte';
   import AccountBanner from './components/AccountBanner.svelte';
@@ -19,8 +23,12 @@
   import JoinAccount from './components/JoinAccount.svelte';
   import { account } from './lib/account.svelte';
   import { READY } from './lib/ready';
+  import { tablet } from './lib/tablet.svelte';
   import { updates } from './lib/update.svelte';
   import { inTauri, inWeb } from './lib/api';
+  import { about, ipadWebKit } from './lib/device';
+  import { failDetail } from './lib/web/client';
+  import { dataAtRisk } from './lib/homeScreen';
   import { forced, hasProfile, preloadEngine, rememberProfile } from './lib/landing';
   import { callVideo } from './lib/video.svelte';
   import { spell } from './lib/spell.svelte';
@@ -71,17 +79,34 @@
 
   /**
    * Qué se ve al abrir: mientras se mira si hay perfil, nada (son
-   * milisegundos); la portada, a quien no lo tiene; si no, la app.
+   * milisegundos); la portada, a quien no lo tiene; si no, la app. En iPad,
+   * entre la portada y la app, el consejo de instalarla.
    */
-  let stage = $state<'checking' | 'landing' | 'app'>('checking');
+  let stage = $state<'checking' | 'landing' | 'homeScreen' | 'app'>('checking');
+
+  /** Fuera de la computadora, si el motor tarda mucho se dice en qué aparato. */
+  let slow = $state(false);
 
   /** Arranca el motor y la app. */
   function start() {
     stage = 'app';
+    if (about()) setTimeout(() => (slow = true), 20_000);
     void app.init();
     callVideo.start();
     void updates.init();
     void spell.init();
+  }
+
+  /** Al salir de la portada. En un iPad, antes de arrancar se mira si conviene instalarla. */
+  let entering = false;
+  function enter() {
+    if (!ipadWebKit) return start();
+    if (entering) return;
+    entering = true;
+    void (async () => {
+      if (!(await hasProfile()) && dataAtRisk()) stage = 'homeScreen';
+      else start();
+    })();
   }
 
   // Con un perfil con nombre, la próxima vez no hay portada.
@@ -106,19 +131,29 @@
   {#if inTauri}<Titlebar />{/if}
   {#if app.ready}<UpdateBanner />{/if}
   {#if READY.devices && app.ready && app.me?.name && !account.joining}<AccountBanner />{/if}
+  {#if ipadWebKit && app.ready && app.me?.name}<HomeScreenBanner />{/if}
   <div class="content">
     {#if stage === 'checking'}
       <main class="center"></main>
     {:else if stage === 'landing'}
-      <Landing onenter={start} />
+      <Landing onenter={enter} />
+    {:else if stage === 'homeScreen'}
+      <HomeScreenIntro oncontinue={start} />
     {:else if app.fatal}
       <main class="center">
         <h1>{t('No se pudo iniciar friendzz')}</h1>
         <p class="hint">{app.fatal}</p>
+        {#if about()}<p class="hint about">{[about(), failDetail].filter(Boolean).join(' · ')}</p>{/if}
         <button class="btn quiet" onclick={() => location.reload()}>{t('Reintentar')}</button>
       </main>
     {:else if !app.ready}
-      <main class="center"><span class="spinner"></span></main>
+      <main class="center">
+        <span class="spinner"></span>
+        {#if slow}
+          <p class="hint">{t('Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.')}</p>
+          <p class="hint about">{about()}</p>
+        {/if}
+      </main>
     {:else if READY.devices && account.removedHere}
       <DeviceRemoved />
     {:else if READY.devices && account.joining}
@@ -128,6 +163,7 @@
     {:else}
       <div class="shell">
         <Rail />
+        {#if tablet.on}<TabletBars />{/if}
         {#if hasVideo}
           <div class="with-video">
             {#if app.chatKey}
@@ -151,6 +187,8 @@
     {/if}
   </div>
 </div>
+
+{#if tablet.on}<TabletHint />{/if}
 
 {#if app.toast}
   {@const toast = app.toast}
@@ -232,6 +270,10 @@
   .center .hint {
     max-width: 46ch;
     font-size: var(--t-sm);
+  }
+  .center .about {
+    overflow-wrap: anywhere;
+    user-select: text;
   }
   .toast {
     position: fixed;

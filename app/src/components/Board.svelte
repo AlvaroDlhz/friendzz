@@ -23,7 +23,7 @@
   // Tablero infinito del chat abierto. Lo dibujado se guarda en el registro
   // del chat, como los mensajes; los cursores y lo que alguien tiene a medio
   // dibujar viajan aparte y no se guardan.
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { call, inTauri, type BoardEntry } from '../lib/api';
   import { fromDroppedPath } from '../lib/files.svelte';
@@ -57,6 +57,8 @@
   } from '../lib/board';
   import { avatarColor } from '../lib/format';
   import { app, message as errorText, type BoardEvent } from '../lib/state.svelte';
+  import { BoardTouch } from '../lib/boardTouch';
+  import { drags, tablet } from '../lib/tablet.svelte';
   import Icon from './Icon.svelte';
 
   const TOOLS: { id: Tool; icon: string; label: () => string; key: string }[] = [
@@ -102,7 +104,8 @@
     } catch {
       // Sin ajustes guardados, arriba.
     }
-    return 'top';
+    // En tableta, abajo: es donde llegan los pulgares.
+    return tablet.on ? 'bottom' : 'top';
   }
 
   let edge = $state<Edge>(savedEdge());
@@ -121,6 +124,8 @@
   }
 
   function onGripDown(e: PointerEvent) {
+    // La palma, mientras se dibuja con lápiz, no se lleva la barra.
+    if (tablet.on && e.pointerType === 'touch' && touch.palm) return;
     if (e.button !== 0 || !bar || !host) return;
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -243,6 +248,15 @@
       }
     | { kind: 'marquee'; ox: number; oy: number; box: Box; keep: Set<string> };
   let gesture: Gesture | null = null;
+  // Solo en tableta, para poder dejar un gesto a medias sin pisar a nadie:
+  /** Lo que ha llegado de otros desde que empezó. */
+  const arrived = new Map<string, Item | null>();
+  /** Lo que ya he enviado yo, tal como vuelve en los avisos. */
+  const sent = new Map<string, Set<string>>();
+  /** Lo que separa el dedo de lo que lleva agarrado, para que no dé un salto. */
+  let slip: { x: number; y: number } | null = null;
+  /** Dónde está de verdad lo que ha agarrado. */
+  let held = { x: 0, y: 0 };
   /** El tirador que hay bajo el puntero, para poner su cursor. */
   let hover: Handle | null = null;
 
@@ -398,10 +412,11 @@
     const busy = gesture?.kind === 'scale' || gesture?.kind === 'rotate';
     if (tool === 'select' && !busy && !editing) {
       const f = selectionFrame();
+      const big = tablet.on ? 1.75 * px : px;
       const knob = (x: number, y: number, round = false) => {
         ctx!.beginPath();
-        if (round) ctx!.arc(x, y, 4.5 * px, 0, Math.PI * 2);
-        else ctx!.rect(x - 4 * px, y - 4 * px, 8 * px, 8 * px);
+        if (round) ctx!.arc(x, y, 4.5 * big, 0, Math.PI * 2);
+        else ctx!.rect(x - 4 * big, y - 4 * big, 8 * big, 8 * big);
         ctx!.fill();
         ctx!.stroke();
       };
@@ -641,15 +656,31 @@
     return [...corners, { hx: 0, hy: -1 }, { hx: 1, hy: 0 }, { hx: 0, hy: 1 }, { hx: -1, hy: 0 }];
   }
 
+  /** Con el dedo caen varios a la vez: gana el más cercano. */
+  function nearestHandle(lx: number, ly: number, f: Frame, pad: number, px: number): Handle | null {
+    let near = Math.min(22, Math.max(10, Math.min(f.w, f.h) / px / 3)) * px;
+    let best: Handle | null = null;
+    for (const h of scaleHandles()) {
+      const away = Math.hypot(lx - h.hx * (f.w / 2 + pad), ly - h.hy * (f.h / 2 + pad));
+      if (away > near) continue;
+      near = away;
+      best = { kind: 'scale', ...h };
+    }
+    return best;
+  }
+
   /** El tirador que hay en ese punto del tablero, si hay alguno. */
   function handleAt(x: number, y: number): Handle | null {
     if (tool !== 'select' || editing) return null;
     const px = 1 / camera.zoom;
     const reach = 8 * px;
+    // Con el dedo se apunta peor: agarres más anchos, sin comerse lo pequeño.
+    const thumb = tablet.on && touch.finger;
     const line = onlyLine();
     if (line) {
-      if (Math.hypot(x - line.x - line.w, y - line.y - line.h) <= reach) return { kind: 'end', which: 1 };
-      if (Math.hypot(x - line.x, y - line.y) <= reach) return { kind: 'end', which: 0 };
+      const tip = thumb ? Math.min(22, Math.max(10, Math.hypot(line.w, line.h) / px / 3)) * px : reach;
+      if (Math.hypot(x - line.x - line.w, y - line.y - line.h) <= tip) return { kind: 'end', which: 1 };
+      if (Math.hypot(x - line.x, y - line.y) <= tip) return { kind: 'end', which: 0 };
       return null;
     }
     const f = selectionFrame();
@@ -658,7 +689,8 @@
     const lx = at.x - f.cx;
     const ly = at.y - f.cy;
     const pad = PAD * px;
-    if (Math.hypot(lx, ly + f.h / 2 + pad + STEM * px) <= reach) return { kind: 'rotate' };
+    if (Math.hypot(lx, ly + f.h / 2 + pad + STEM * px) <= (thumb ? 18 * px : reach)) return { kind: 'rotate' };
+    if (thumb) return nearestHandle(lx, ly, f, pad, px);
     for (const h of scaleHandles()) {
       if (Math.hypot(lx - h.hx * (f.w / 2 + pad), ly - h.hy * (f.h / 2 + pad)) <= reach) {
         return { kind: 'scale', ...h };
@@ -766,6 +798,12 @@
     clearTimeout(g.timer);
     g.timer = undefined;
     if (g.pending.size === 0) return;
+    if (tablet.on) {
+      for (const [id, item] of g.pending) {
+        if (!sent.has(id)) sent.set(id, new Set());
+        sent.get(id)!.add(item ? serialize(item) : '');
+      }
+    }
     transmit(new Map(g.pending));
     g.pending.clear();
   }
@@ -809,6 +847,9 @@
   function onRemote(entries: BoardEntry[]) {
     for (const entry of entries) {
       const item = entry.deleted ? null : parse(entry.id, entry.data);
+      if (tablet.on && gesture && !sent.get(entry.id)?.has(entry.deleted ? '' : entry.data)) {
+        arrived.set(entry.id, item);
+      }
       if (item) items.set(entry.id, item);
       else {
         items.delete(entry.id);
@@ -926,6 +967,10 @@
     selected.clear();
     syncFlags();
     invalidate();
+    // Con letra más pequeña, Safari ampliaría la página entera al escribir.
+    if (tablet.on && editing.size * camera.zoom < 16) {
+      zoomAt(editing.x * camera.zoom + camera.x, editing.y * camera.zoom + camera.y, 16 / editing.size);
+    }
     await tick();
     placeEditor();
     editor?.focus();
@@ -963,10 +1008,115 @@
     commit(new Map([[item.id, item]]));
   }
 
+  // ── Dedo y lápiz ────────────────────────────────────────────────────
+
+  /** El dedo también pinta. Con un lápiz a mano, solo si se pide. */
+  let fingerPaints = $state(!BoardTouch.penKnown);
+  let penKnown = $state(BoardTouch.penKnown);
+  /** Abierto, el cuadro de color y grosor de la tableta. */
+  let inks = $state(false);
+
+  const touch = new BoardTouch({
+    abandon,
+    finish,
+    working: () => !!gesture && gesture.kind !== 'pan' && gesture.kind !== 'marquee',
+    paints: () => !['select', 'hand', 'text'].includes(tool),
+    pinch: (from, to, scale) => {
+      camera.x += to.x - from.x;
+      camera.y += to.y - from.y;
+      zoomAt(to.x, to.y, camera.zoom * scale);
+    },
+    onpen: () => {
+      penKnown = true;
+      fingerPaints = false;
+      // Quien acerca un lápiz quiere dibujar.
+      if (tool === 'select' || tool === 'hand') chooseTool('pen');
+      app.notify(t('Ahora dibuja el lápiz y el dedo mueve la vista.'));
+    },
+  });
+
+  /**
+   * Deja lo que se tenía a medias como estaba antes de empezar. Solo lo mío: lo
+   * que otra persona haya cambiado entretanto se queda con su cambio.
+   */
+  function abandon() {
+    const g = gesture;
+    gesture = null;
+    if (!g) return;
+    const back = (id: string, before: Item | null) => {
+      const item = arrived.has(id) ? arrived.get(id)! : before;
+      if (item === (items.get(id) ?? null)) return false;
+      if (item) items.set(id, item);
+      else {
+        items.delete(id);
+        selected.delete(id);
+      }
+      return true;
+    };
+    if ('originals' in g) {
+      for (const original of g.originals) back(original.id, original);
+    } else if (g.kind === 'erase') {
+      clearTimeout(g.timer);
+      // A los demás solo se les deshace lo que ya les había llegado.
+      const undone = new Map<string, Item | null>();
+      for (const [id, before] of g.before) {
+        if (back(id, before) && sent.has(id)) undone.set(id, items.get(id) ?? null);
+      }
+      if (undone.size > 0) transmit(undone);
+    }
+    syncFlags();
+    updateCursor();
+    invalidate();
+    if (peers.size) sendLive();
+  }
+
+  /** El tablero ha cambiado de tamaño y aún no se ha recolocado la vista. */
+  const resized = () => !!host && placed && (host.clientWidth !== width || host.clientHeight !== height);
+
+  // Se pone o se quita el teclado, o se pliega el aparato: ningún dedo queda
+  // apuntado y lo que estaba a medias no se pierde.
+  let wasTablet = tablet.on;
+  $effect(() => {
+    const now = tablet.on;
+    untrack(() => {
+      if (now === wasTablet) return;
+      wasTablet = now;
+      finish();
+      touch.reset();
+      host?.removeAttribute('data-palm');
+      inks = false;
+      edge = savedEdge();
+    });
+  });
+
+  /** El último toque fuera del lienzo, y si entonces era la palma. */
+  let press = { type: '', at: 0, palm: false };
+  function onAnyDown(e: PointerEvent) {
+    if (!tablet.on || e.target === canvas) return;
+    press = { type: e.pointerType, at: performance.now(), palm: e.pointerType === 'touch' && touch.palm };
+  }
+
+  /** Mientras se dibuja con lápiz, la mano apoyada no pulsa nada. */
+  function onAnyClick(e: MouseEvent) {
+    // `detail` es 0 si viene del teclado o de un programa.
+    if (!tablet.on || e.target === canvas || e.detail === 0) return;
+    const type = (e as PointerEvent).pointerType || press.type;
+    if (type !== 'touch') return;
+    const palm = touch.penDown || (press.type === 'touch' ? press.palm || touch.penAt > press.at : touch.palm);
+    if (!palm) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+
+  /** Un dedo que empezó en el lienzo puede levantarse en cualquier sitio. */
+  function onAnyUp(e: PointerEvent) {
+    if (touch.holds(e.pointerId)) onPointerUp(e);
+  }
+
   // ── Ratón ───────────────────────────────────────────────────────────
 
   function pick(x: number, y: number): Item | null {
-    const tolerance = 6 / camera.zoom;
+    const tolerance = (tablet.on && touch.finger ? 14 : 6) / camera.zoom;
     const stack = ordered();
     for (let i = stack.length - 1; i >= 0; i--) {
       if (hit(stack[i], x, y, tolerance)) return stack[i];
@@ -998,6 +1148,15 @@
   }
 
   function onPointerDown(e: PointerEvent) {
+    let panning = false;
+    if (tablet.on) {
+      const { sx, sy } = local(e);
+      const what = touch.down(e, { x: sx, y: sy }, fingerPaints);
+      inks = false;
+      host?.toggleAttribute('data-palm', touch.penDown);
+      if (what === 'ignore') return;
+      panning = what === 'pan';
+    }
     if (!canvas || gesture) return;
     if (editing) {
       finishText();
@@ -1006,8 +1165,12 @@
     const { sx, sy } = local(e);
     const at = toWorld(sx, sy);
     canvas.setPointerCapture(e.pointerId);
+    arrived.clear();
+    sent.clear();
+    slip = null;
+    held = at;
 
-    if (e.button === 1 || e.button === 2 || tool === 'hand' || spaceHeld) {
+    if (e.button === 1 || e.button === 2 || tool === 'hand' || spaceHeld || panning) {
       gesture = { kind: 'pan', sx, sy, cx: camera.x, cy: camera.y };
     } else if (e.button !== 0) {
       return;
@@ -1031,6 +1194,8 @@
       const f = selectionFrame();
       if (handle.kind === 'end') {
         gesture = { kind: 'end', which: handle.which, originals, moved: false };
+        const { x, y, w, h } = originals[0];
+        held = handle.which === 1 ? { x: x + w, y: y + h } : { x, y };
       } else if (handle.kind === 'rotate' && f) {
         gesture = {
           kind: 'rotate',
@@ -1106,9 +1271,20 @@
   function onPointerMove(e: PointerEvent) {
     if (!canvas) return;
     const { sx, sy } = local(e);
-    const at = toWorld(sx, sy);
+    if (tablet.on) {
+      // Al girar, el dedo cae en otro punto del tablero: el trazo acaba aquí.
+      if (gesture && resized()) touch.stop();
+      if (touch.move(e, { x: sx, y: sy })) return;
+    }
+    let at = toWorld(sx, sy);
     pointer = at;
     const g = gesture;
+    if (tablet.on && touch.finger && g && 'originals' in g) {
+      // Un toque tembloroso no arrastra, y al arrancar nada da un salto.
+      if (!g.moved && touch.still) return;
+      slip ??= { x: at.x - held.x, y: at.y - held.y };
+      at = { x: at.x - slip.x, y: at.y - slip.y };
+    }
     if (g?.kind === 'pan') {
       camera.x = g.cx + (sx - g.sx);
       camera.y = g.cy + (sy - g.sy);
@@ -1117,11 +1293,13 @@
     } else if (g?.kind === 'draw') {
       const item = g.item;
       if (item.t === 'pen') {
-        const n = g.points.length;
-        // Se salta lo que apenas se mueve: menos puntos y trazo más limpio.
-        if (Math.hypot(at.x - g.points[n - 2], at.y - g.points[n - 1]) >= 1.5 / camera.zoom && n < 8000) {
-          g.points.push(at.x, at.y);
-          layoutPen(item, g.points);
+        for (const spot of trail(e, at)) {
+          const n = g.points.length;
+          // Se salta lo que apenas se mueve: menos puntos y trazo más limpio.
+          if (Math.hypot(spot.x - g.points[n - 2], spot.y - g.points[n - 1]) >= 1.5 / camera.zoom && n < 8000) {
+            g.points.push(spot.x, spot.y);
+            layoutPen(item, g.points);
+          }
         }
       } else if (item.t === 'line' || item.t === 'arrow') {
         item.w = at.x - g.ox;
@@ -1143,7 +1321,7 @@
     } else if (g?.kind === 'move') {
       const dx = at.x - g.ox;
       const dy = at.y - g.oy;
-      if (!g.moved && Math.hypot(dx, dy) * camera.zoom < 3) return;
+      if (!g.moved && !slip && Math.hypot(dx, dy) * camera.zoom < 3) return;
       g.moved = true;
       for (const original of g.originals) {
         items.set(original.id, { ...original, x: original.x + dx, y: original.y + dy });
@@ -1231,6 +1409,19 @@
     live();
   }
 
+  /**
+   * Por dónde ha pasado desde el último aviso. El lápiz de una tableta mide
+   * mucho más a menudo de lo que se pinta: sin eso, las curvas salen a trozos.
+   */
+  function trail(e: PointerEvent, at: { x: number; y: number }) {
+    const spots = tablet.on ? (e.getCoalescedEvents?.() ?? []) : [];
+    if (spots.length < 2) return [at];
+    return spots.map((spot) => {
+      const { sx, sy } = local(spot);
+      return toWorld(sx, sy);
+    });
+  }
+
   function layoutPen(item: Item, points: number[]) {
     Object.assign(item, penBox(points));
   }
@@ -1245,10 +1436,21 @@
   }
 
   function onPointerUp(e: PointerEvent) {
+    if (tablet.on) {
+      const other = touch.up(e);
+      host?.toggleAttribute('data-palm', touch.penDown);
+      if (other) return;
+    }
+    if (!gesture) return;
+    if (canvas?.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    finish();
+  }
+
+  /** Da por bueno lo que se tenía a medias. */
+  function finish() {
     const g = gesture;
     if (!g) return;
     gesture = null;
-    if (canvas?.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
     if (g.kind === 'draw') {
       const item = g.item;
       const tiny = Math.hypot(item.w, item.h) * camera.zoom < 4;
@@ -1572,11 +1774,23 @@
 
     const resize = new ResizeObserver(() => {
       if (!canvas || !host) return;
+      if (tablet.on && gesture && resized()) touch.stop();
       const ratio = window.devicePixelRatio || 1;
+      // Al girar la tableta, lo que estaba en el centro sigue en el centro.
+      if (tablet.on && placed && !editing) {
+        camera.x += (host.clientWidth - width) / 2;
+        camera.y += (host.clientHeight - height) / 2;
+      }
       width = host.clientWidth;
       height = host.clientHeight;
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
+      if (tablet.on && editing) {
+        // Ha salido el teclado: lo que se escribe sube con él.
+        const foot = editing.y * camera.zoom + camera.y + (editor?.offsetHeight ?? 0);
+        if (foot > height - 90) camera.y -= foot - height + 90;
+        placeEditor();
+      }
       if (!placed && !loading && width > 0) {
         placed = true;
         fit();
@@ -1642,10 +1856,86 @@
 <svelte:window
   onkeydown={onKeyDown}
   onkeyup={onKeyUp}
+  onpointerdowncapture={onAnyDown}
+  onclickcapture={onAnyClick}
+  onpointerup={onAnyUp}
+  onpointercancel={onAnyUp}
   onpaste={onPaste}
   oncopy={(e) => onCopy(e)}
   oncut={(e) => onCopy(e, true)}
 />
+
+{#snippet swatches()}
+    <div class="swatches" role="group" aria-label={t('Color')}>
+      {#each COLORS as c (c)}
+        <button
+          class="swatch"
+          class:on={color === c}
+          style:--c={c}
+          onclick={() => restyle({ color: c })}
+          aria-label={t('Color {color}', { color: c })}
+          aria-pressed={color === c}
+        ></button>
+      {/each}
+    </div>
+{/snippet}
+{#snippet widths()}
+    <div class="sizes" role="group" aria-label={tool === 'eraser' ? t('Tamaño del borrador') : t('Grosor')}>
+      {#each SIZE_NAMES as sizeName, i (i)}
+        {@const name = sizeName()}
+        <button
+          class="tool size"
+          class:on={sizeIndex === i}
+          onclick={() => restyle({ sizeIndex: i })}
+          title={name}
+          aria-label={name}
+          aria-pressed={sizeIndex === i}
+        >
+          <span class="dot" style:width="{4 + i * 4}px" style:height="{4 + i * 4}px"></span>
+        </button>
+      {/each}
+    </div>
+{/snippet}
+{#snippet selection()}
+      <div class="tools">
+        <button class="tool" onclick={duplicate} title={t('Duplicar (Ctrl+D)')} aria-label={t('Duplicar')}>
+          <Icon name="copy" size={18} />
+        </button>
+        <button
+          class="tool"
+          onclick={() => restack(true)}
+          title={t('Traer al frente (])')}
+          aria-label={t('Traer al frente')}
+        >
+          <Icon name="toFront" size={18} />
+        </button>
+        <button
+          class="tool"
+          onclick={() => restack(false)}
+          title={t('Enviar al fondo ([)')}
+          aria-label={t('Enviar al fondo')}
+        >
+          <Icon name="toBack" size={18} />
+        </button>
+      </div>
+      <button class="tool danger" onclick={removeSelected} title={t('Eliminar (Supr)')} aria-label={t('Eliminar')}>
+        <Icon name="trash" size={18} />
+      </button>
+{/snippet}
+{#snippet history(size: number)}
+    <button class="tool" onclick={undo} disabled={!canUndo} title={t('Deshacer (Ctrl+Z)')} aria-label={t('Deshacer')}>
+      <Icon name="undo" {size} />
+    </button>
+    <button
+      class="tool"
+      onclick={redo}
+      disabled={!canRedo}
+      title={t('Rehacer (Ctrl+Mayús+Z)')}
+      aria-label={t('Rehacer')}
+    >
+      <Icon name="redo" {size} />
+    </button>
+{/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -1678,6 +1968,7 @@
   />
   <canvas
     bind:this={canvas}
+    use:drags
     style:cursor={cursorStyle}
     onpointerdown={onPointerDown}
     onpointermove={onPointerMove}
@@ -1736,6 +2027,7 @@
   >
     <button
       class="grip"
+      use:drags
       onpointerdown={onGripDown}
       onpointermove={onGripMove}
       onpointerup={onGripUp}
@@ -1769,78 +2061,57 @@
         <Icon name="image" size={18} />
       </button>
     </div>
+    {#if tablet.on}
+      <span class="rule"></span>
+      <button
+        class="tool"
+        onclick={() => (inks = !inks)}
+        aria-label={t('Color y grosor')}
+        aria-expanded={inks}
+      >
+        <span class="ink" style:--c={color}></span>
+      </button>
+      {#if inks}
+        <div class="inks">
+          {@render swatches()}
+          {@render widths()}
+        </div>
+      {/if}
+      <span class="rule"></span>
+      <div class="tools">{@render history(20)}</div>
+    {:else}
     <span class="rule"></span>
-    <div class="swatches" role="group" aria-label={t('Color')}>
-      {#each COLORS as c (c)}
-        <button
-          class="swatch"
-          class:on={color === c}
-          style:--c={c}
-          onclick={() => restyle({ color: c })}
-          aria-label={t('Color {color}', { color: c })}
-          aria-pressed={color === c}
-        ></button>
-      {/each}
-    </div>
+    {@render swatches()}
     <span class="rule"></span>
-    <div class="sizes" role="group" aria-label={tool === 'eraser' ? t('Tamaño del borrador') : t('Grosor')}>
-      {#each SIZE_NAMES as sizeName, i (i)}
-        {@const name = sizeName()}
-        <button
-          class="tool size"
-          class:on={sizeIndex === i}
-          onclick={() => restyle({ sizeIndex: i })}
-          title={name}
-          aria-label={name}
-          aria-pressed={sizeIndex === i}
-        >
-          <span class="dot" style:width="{4 + i * 4}px" style:height="{4 + i * 4}px"></span>
-        </button>
-      {/each}
-    </div>
+    {@render widths()}
     {#if selectedCount > 0}
       <span class="rule"></span>
-      <div class="tools">
-        <button class="tool" onclick={duplicate} title={t('Duplicar (Ctrl+D)')} aria-label={t('Duplicar')}>
-          <Icon name="copy" size={18} />
-        </button>
-        <button
-          class="tool"
-          onclick={() => restack(true)}
-          title={t('Traer al frente (])')}
-          aria-label={t('Traer al frente')}
-        >
-          <Icon name="toFront" size={18} />
-        </button>
-        <button
-          class="tool"
-          onclick={() => restack(false)}
-          title={t('Enviar al fondo ([)')}
-          aria-label={t('Enviar al fondo')}
-        >
-          <Icon name="toBack" size={18} />
-        </button>
-      </div>
-      <button class="tool danger" onclick={removeSelected} title={t('Eliminar (Supr)')} aria-label={t('Eliminar')}>
-        <Icon name="trash" size={18} />
-      </button>
+      {@render selection()}
+    {/if}
     {/if}
   </div>
+  {#if tablet.on && selectedCount > 0}
+    <div class="picked">{@render selection()}</div>
+  {/if}
 
   <div class="corner">
-    <button class="tool" onclick={undo} disabled={!canUndo} title={t('Deshacer (Ctrl+Z)')} aria-label={t('Deshacer')}>
-      <Icon name="undo" size={15} />
-    </button>
-    <button
-      class="tool"
-      onclick={redo}
-      disabled={!canRedo}
-      title={t('Rehacer (Ctrl+Mayús+Z)')}
-      aria-label={t('Rehacer')}
-    >
-      <Icon name="redo" size={15} />
-    </button>
+    {#if tablet.on}
+      {#if penKnown}
+        <button
+          class="tool"
+          class:on={fingerPaints}
+          onclick={() => (fingerPaints = !fingerPaints)}
+          aria-label={t('Dibujar también con el dedo')}
+          aria-pressed={fingerPaints}
+        >
+          <Icon name="hand" size={20} />
+        </button>
+        <span class="sep"></span>
+      {/if}
+    {:else}
+    {@render history(15)}
     <span class="sep"></span>
+    {/if}
     <button class="tool" onclick={() => zoomBy(1 / 1.25)} title={t('Alejar')} aria-label={t('Alejar')}>
       <Icon name="minus" size={15} />
     </button>
