@@ -8,6 +8,7 @@
   let {
     title,
     onclose,
+    onback,
     wide = false,
     unsaved = false,
     firm = false,
@@ -15,6 +16,8 @@
   }: {
     title: string;
     onclose: () => void;
+    /** Hay un paso anterior dentro de la misma ventana. */
+    onback?: () => void;
     /** Para ventanas con secciones: más ancha. */
     wide?: boolean;
     /** Hay algo escrito que se perdería: se pregunta antes de cerrar. */
@@ -95,6 +98,11 @@
 >
   <div class="panel">
     <header>
+      {#if onback}
+        <button class="icon-btn" onclick={onback} aria-label={t('Volver')}>
+          <Icon name="chevronLeft" size={22} />
+        </button>
+      {/if}
       <h2>{title}</h2>
       <button class="icon-btn" onclick={close} aria-label={t('Cerrar')}>
         <Icon name="x" />

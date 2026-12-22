@@ -4,7 +4,9 @@
   // que aparecen al pasar el ratón.
   import { onMount, tick } from 'svelte';
   import type { Message } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import { leaves } from '../lib/motion';
+  import { tablet } from '../lib/tablet.svelte';
   import Icon from './Icon.svelte';
 
   const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🎉'];
@@ -109,6 +111,13 @@
   onkeydown={onKey}
   oncontextmenu={(e) => e.preventDefault()}
 >
+  {#if tablet.phone}
+    <!-- El menú sale abajo, lejos del mensaje: aquí se dice de cuál es. -->
+    <p class="about">
+      <strong>{msg.mine ? (app.me?.name ?? msg.authorName) : msg.authorName}</strong>
+      <span>{msg.sticker ? t('Sticker') : msg.text || (msg.file?.name ?? '')}</span>
+    </p>
+  {/if}
   <div class="emojis" class:only={emojiOnly}>
     {#each emojiOnly ? EMOJIS : EMOJIS.slice(0, 6) as emoji (emoji)}
       {@const mine = msg.reactions.some((r) => r.emoji === emoji && r.mine)}
@@ -182,6 +191,28 @@
     visibility: visible;
     transform-origin: top left;
     animation: pop-in var(--enter);
+  }
+  .about {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0 0 var(--s-2);
+    padding: var(--s-2) var(--s-3);
+    border-left: 3px solid var(--n-6);
+    color: var(--n-6);
+    font-size: var(--t-sm);
+    line-height: 1.35;
+  }
+  .about strong {
+    color: var(--n-8);
+  }
+  .about span {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
   }
   .emojis {
     display: flex;

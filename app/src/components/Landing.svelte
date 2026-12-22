@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { i18n, t } from '../lib/i18n.svelte';
+  import { tablet } from '../lib/tablet.svelte';
   import Icon from './Icon.svelte';
   import SponsorHeart from './SponsorHeart.svelte';
 
@@ -58,7 +59,10 @@
 
   let enter: HTMLButtonElement | undefined = $state();
   // El foco empieza en «Abrir friendzz», arriba: con Intro ya se pasa.
-  $effect(() => enter?.focus());
+  // En teléfono no hay Intro, y el marco del foco sobraría.
+  $effect(() => {
+    if (!tablet.phone) enter?.focus();
+  });
 
   // ── Casos de uso ──────────────────────────────────────────────────────
   // Cuatro públicos con una captura real cada uno. Solo lo que existe hoy:
@@ -177,7 +181,15 @@
       </div>
 
       <figure class="shot">
-        {#if loaded && !still}
+        {#if tablet.phone}
+          <!-- La de computadora no se leería, y el vídeo gastaría datos. -->
+          <img
+            src="{import.meta.env.BASE_URL}portada/telefono-{i18n.locale === 'es' ? 'es' : 'en'}.webp"
+            width="780"
+            height="1040"
+            alt={t('Un canal de friendzz en un teléfono, con mensajes')}
+          />
+        {:else if loaded && !still}
           {#key demo}
             <video
               autoplay
@@ -213,8 +225,22 @@
   <section id="casos" class="cases" aria-labelledby="casos-titulo" bind:this={section}>
     <div class="cases-head">
       <h2 id="casos-titulo">{t('Para quién es')}</h2>
-      <p>{t('El mismo friendzz, para grupos muy distintos. Elige uno para verlo.')}</p>
+      {#if !tablet.phone}<p>{t('El mismo friendzz, para grupos muy distintos. Elige uno para verlo.')}</p>{/if}
     </div>
+    {#if tablet.phone}
+      <!-- Sin elegir: las capturas son de computadora y aquí no se leerían. -->
+      <ul class="points">
+        {#each cases as c (c.id)}
+          <li>
+            <span class="icon"><Icon name={c.icon} size={18} /></span>
+            <div>
+              <h2>{c.title}</h2>
+              <p>{c.text}</p>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {:else}
     <div class="switcher">
       <div class="list" role="tablist" aria-orientation="vertical" aria-labelledby="casos-titulo">
         {#each cases as c, i (c.id)}
@@ -255,6 +281,7 @@
         {/if}
       </div>
     </div>
+    {/if}
   </section>
 </main>
 

@@ -1097,6 +1097,12 @@ const messages: Messages = {
   'Pantalla de {name}': 'Schermo di {name}',
   'Salir de pantalla completa': 'Esci da schermo intero',
   'Pantalla completa': 'Schermo intero',
+  'Desde el navegador de un teléfono no se puede compartir la pantalla. La de los demás sí se ve.':
+    'Dal browser di un telefono non si può condividere lo schermo. Quello degli altri si vede comunque.',
+  'Subraya en rojo lo que parece mal escrito. Las sugerencias salen al tocar la palabra.':
+    'Sottolinea in rosso ciò che sembra scritto male. Tocca la parola per vedere i suggerimenti.',
+  'No has ocultado ninguno. Para quitar un servidor de tu lista, mantenlo pulsado.':
+    'Non ne hai nascosto nessuno. Per togliere un server dalla tua lista, tienilo premuto.',
   'Compartir pantalla': 'Condividi schermo',
   'Elige qué pantalla verán los demás en la llamada.': 'Scegli quale schermo vedranno gli altri nella chiamata.',
   'Pantalla {n}': 'Schermo {n}',
@@ -1664,6 +1670,8 @@ const messages: Messages = {
   'Permitir los avisos': 'Consenti le notifiche',
   'En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.':
     'Su iPad le notifiche arrivano solo se apri friendzz dalla schermata Home. Lì parte con un nuovo profilo. Questo resta qui e può essere cancellato se smetti di entrare dal browser.',
+  'Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.':
+    'Questo browser è vecchio e non può salvare i tuoi dati. Aggiornalo e torna qui.',
   'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
     'Ci sta mettendo più del solito. Se non va avanti, fai uno screenshot di questa schermata.',
 
@@ -1671,6 +1679,13 @@ const messages: Messages = {
   'Color y grosor': 'Colore e spessore',
   'Dibujar también con el dedo': 'Disegna anche con il dito',
   'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Ora la penna disegna e il dito sposta la vista.',
+
+  // Teléfono
+  'Sin conexión a internet. Lo que escribas se guarda aquí y saldrá cuando vuelva.': 'Nessuna connessione a internet. Ciò che scrivi resta salvato qui e partirà quando torna.',
+  'friendzz estaba en pausa. Los mensajes pendientes pueden tardar unos segundos en llegar.': 'friendzz era in pausa. I messaggi in sospeso possono metterci qualche secondo ad arrivare.',
+  'Los mensajes llegan con friendzz abierto': 'I messaggi arrivano con friendzz aperto',
+  'Si cierras el navegador o cambias de app, no llegan mensajes ni avisos. Al volver, los pendientes llegan cuando esté conectado alguien que los tenga.': 'Se chiudi il browser o cambi app, non arrivano né messaggi né notifiche. Quando torni, quelli in sospeso arrivano appena è connesso qualcuno che li ha.',
+  'Un canal de friendzz en un teléfono, con mensajes': 'Un canale di friendzz su un telefono, con messaggi',
 };
 
 export default messages;

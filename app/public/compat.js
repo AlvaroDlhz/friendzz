@@ -6,9 +6,12 @@
   'use strict';
 
   var agent = navigator.userAgent;
-  // La misma comprobación que `ipad` en `src/lib/device.ts`, que un navegador
+  // La misma comprobación que `ipad` e `iphone` en `src/lib/device.ts`, que un navegador
   // antiguo no puede cargar.
-  var ipad = /iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1);
+  var touchMac = /Macintosh/.test(agent) && navigator.maxTouchPoints > 1;
+  var small = Math.min(screen.width, screen.height) < 600;
+  var iphone = /iPhone|iPod/.test(agent) || (touchMac && small);
+  var ipad = /iPad/.test(agent) || (touchMac && !small);
 
   function lookbehind() {
     try {
@@ -50,8 +53,8 @@
       [/Version\/([\d.]+).*Safari/, 'Safari'],
     ];
     var parts = [];
-    var system = /(?:CPU OS|Android) ([\d_.]+)/.exec(agent);
-    var place = ipad ? 'iPad' : /Android/.test(agent) ? 'Android' : '';
+    var system = /(?:CPU OS|iPhone OS|Android) ([\d_.]+)/.exec(agent);
+    var place = iphone ? 'iPhone' : ipad ? 'iPad' : /Android/.test(agent) ? 'Android' : '';
     if (place) parts.push(place + (system ? ' ' + system[1].replace(/_/g, '.') : ''));
     var browser = '';
     for (var i = 0; i < names.length && !browser; i++) {
@@ -71,7 +74,7 @@
   // El escritorio y el modo `?api` no usan el nodo del navegador.
   if ('__TAURI_INTERNALS__' in window || /[?&]api(=|&|$)/.test(location.search)) return;
 
-  // 0 y 1: falta algo por ser antiguo (en iPad y en los demás). 2: solo falta
+  // 0 y 1: falta algo por ser antiguo (en iPad o iPhone y en los demás). 2: solo falta
   // WebAssembly. 3: el programa falló al cargar.
   var TEXTS = {
     es: [
@@ -136,7 +139,10 @@
     title.textContent = TEXTS[locale][which][0];
     var text = document.createElement('p');
     text.style.cssText = 'max-width:46ch;font-size:var(--t-md)';
-    text.textContent = TEXTS[locale][which][1];
+    // Escritos para el iPad: en un iPhone se dice su nombre.
+    text.textContent = iphone
+      ? TEXTS[locale][which][1].replace(/iPadOS/g, 'iOS').replace(/iPad/g, 'iPhone')
+      : TEXTS[locale][which][1];
     var about = document.createElement('p');
     about.style.cssText = 'max-width:60ch;margin-top:var(--s-5);font-size:var(--t-sm);overflow-wrap:anywhere';
     about.textContent = window.friendzzAbout() + (error ? ' · ' + error : '');
@@ -148,7 +154,7 @@
 
   if (!canRead || !canRun) {
     document.documentElement.setAttribute('data-incompatible', '');
-    show(canRead ? 2 : ipad ? 0 : 1);
+    show(canRead ? 2 : ipad || iphone ? 0 : 1);
     return;
   }
 

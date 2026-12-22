@@ -1,15 +1,17 @@
-// El aspecto de tableta: quién lo tiene y lo que solo hace falta con el dedo.
+// Los aspectos de tableta y de teléfono: quién los tiene y lo que solo hace
+// falta con el dedo.
 //
-// Este es el único sitio que decide si es una tableta. Los componentes miran
-// `tablet.on`, y los estilos, el atributo `data-tablet` de la página: sin él,
-// nada de `tablet.css` se aplica y el escritorio queda como siempre.
+// Este es el único sitio que decide entre escritorio, tableta y teléfono. Los
+// componentes miran `tablet.on` (se maneja con el dedo, sea cual sea el tamaño)
+// y `tablet.phone`; los estilos, el atributo `data-tablet` de la página: sin él,
+// nada de `tablet.css` ni de `phone.css` se aplica y el escritorio queda como
+// siempre. El teléfono es una disposición más, `data-tablet="phone"`: hereda lo
+// táctil de `tablet.css` y `phone.css` pone el resto.
 
-import { ipad } from './device';
+import { ipad, SMALLEST_TABLET } from './device';
 
 /** Desde este ancho caben columnas fijas junto al chat. */
 const COLUMNS_FROM = 1000;
-/** El lado corto de la pantalla, no de la ventana: por debajo es un teléfono. */
-const SMALLEST_SCREEN = 600;
 
 /** Lo que tarda una pulsación larga, algo menos que la del sistema. */
 const HOLD_MS = 420;
@@ -32,15 +34,21 @@ const coarse = matchMedia('(pointer: coarse)');
 /** En un convertible, si queda un ratón o un panel a mano, es un escritorio. */
 const fine = matchMedia('(any-pointer: fine)');
 const agent = navigator.userAgent;
-function isTablet(): boolean {
-  if (Math.min(screen.width, screen.height) < SMALLEST_SCREEN) return false;
+type Aspect = 'desktop' | 'tablet' | 'phone';
+/** El aspecto de teléfono ha fallado aquí: se usa el de tableta, que también cabe. */
+let phoneFailed = false;
+function aspect(): Aspect {
   // Solo ahí: en Android, el lápiz también cuenta como puntero fino.
-  if (/Windows|CrOS/.test(agent) && fine.matches) return false;
-  return coarse.matches || ipad;
+  if (/Windows|CrOS/.test(agent) && fine.matches) return 'desktop';
+  if (!coarse.matches && !ipad) return 'desktop';
+  return !phoneFailed && Math.min(screen.width, screen.height) < SMALLEST_TABLET ? 'phone' : 'tablet';
 }
 
 class Tablet {
+  /** Se maneja con el dedo: tableta o teléfono. */
   on = $state(false);
+  /** De las dos, un teléfono: una sola cosa en pantalla. */
+  phone = $state(false);
   width = $state(innerWidth);
   /** Lo que se mira pide toda la pantalla: las columnas se guardan. */
   roomy = $state(false);
@@ -52,9 +60,9 @@ class Tablet {
   hint = $state<{ text: string; x: number; y: number } | null>(null);
   /** La barra abierta por encima de lo demás. */
   drawer = $state<Side | null>(null);
-  /** Con columnas fijas o, si no caben, con las dos barras guardadas. */
-  layout = $derived<'columns' | 'drawers'>(
-    this.width >= COLUMNS_FROM && !this.roomy ? 'columns' : 'drawers',
+  /** Con columnas fijas o, si no caben, con las dos barras guardadas. En teléfono, ni unas ni otras. */
+  layout = $derived<'columns' | 'drawers' | 'phone'>(
+    this.phone ? 'phone' : this.width >= COLUMNS_FROM && !this.roomy ? 'columns' : 'drawers',
   );
 }
 export const tablet = new Tablet();
@@ -82,7 +90,10 @@ function measure() {
   // El campo donde se escribe, a la vista. El tablero lo hace por su cuenta.
   const field = document.activeElement;
   if (covered > 120 && writes(field) && !field!.closest('.board, .composer')) {
-    requestAnimationFrame(() => field!.scrollIntoView({ block: 'nearest' }));
+    const show = () => field!.scrollIntoView({ block: 'nearest' });
+    requestAnimationFrame(show);
+    // En teléfono los cuadros se recolocan con el teclado: se mira otra vez.
+    if (tablet.phone) setTimeout(show, 150);
   }
 }
 
@@ -90,8 +101,12 @@ function measure() {
 const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
 const plain = viewport?.content ?? '';
 
+let decided: Aspect = 'desktop';
 function decide() {
-  tablet.on = isTablet();
+  decided = aspect();
+  tablet.on = decided !== 'desktop';
+  tablet.phone = decided === 'phone';
+  if (tablet.phone) tablet.drawer = null;
   if (viewport) viewport.content = tablet.on ? `${plain}, viewport-fit=cover` : plain;
   if (!tablet.on) {
     tablet.drawer = null;
@@ -99,6 +114,18 @@ function decide() {
     root.removeAttribute('data-keyboard');
   }
   measure();
+}
+
+/** Hasta recargar, como tableta: con las barras guardadas y todo a mano. */
+export function withoutPhone() {
+  phoneFailed = true;
+  decide();
+}
+
+/** Un plegable cambia de pantalla al abrirlo: pasa de teléfono a tableta. */
+function onResize() {
+  if (aspect() === decided) measure();
+  else decide();
 }
 
 // ── Pulsación larga: el clic derecho del dedo ─────────────────────────
@@ -268,7 +295,7 @@ export function startTablet() {
   decide();
   coarse.addEventListener('change', decide);
   fine.addEventListener('change', decide);
-  addEventListener('resize', measure);
+  addEventListener('resize', onResize);
   visualViewport?.addEventListener('resize', measure);
   visualViewport?.addEventListener('scroll', measure);
   addEventListener('touchstart', onTouchStart, { passive: true, capture: true });

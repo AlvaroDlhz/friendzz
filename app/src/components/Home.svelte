@@ -7,6 +7,8 @@
   import { app, message as errorText } from '../lib/state.svelte';
   import Avatar from './Avatar.svelte';
   import FirstSteps from './FirstSteps.svelte';
+  import PhoneNote from './PhoneNote.svelte';
+  import { tablet } from '../lib/tablet.svelte';
   import SyncCard from './SyncCard.svelte';
   import { READY } from '../lib/ready';
   import Icon from './Icon.svelte';
@@ -299,6 +301,7 @@
         </p>
       </div>
       <FirstSteps />
+      {#if tablet.phone}<PhoneNote />{/if}
     </div>
     </div>
   </main>
@@ -326,6 +329,7 @@
         </div>
       </header>
 
+      {#if tablet.phone}<PhoneNote />{/if}
       {#if READY.devices}<SyncCard />{/if}
 
       {#if stepsLeft && !stepsHidden}

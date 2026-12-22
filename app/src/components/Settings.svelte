@@ -13,12 +13,14 @@
     type HiddenServer,
     type Security, inTauri } from '../lib/api';
   import { playingLabel } from '../lib/format';
+  import { Steps } from '../lib/phone.svelte';
   import { notices } from '../lib/notices.svelte';
   import { draft } from '../lib/profile.svelte';
   import { app, message as errorText, type SettingsSection } from '../lib/state.svelte';
   import { initial } from '../lib/format';
+  import { tablet } from '../lib/tablet.svelte';
   import { READY } from '../lib/ready';
-  import { noticesNeedInstall } from '../lib/device';
+  import { forThisDevice, noticesNeedInstall } from '../lib/device';
   import { updates } from '../lib/update.svelte';
   import Icon from './Icon.svelte';
   import AccountSection from './AccountSection.svelte';
@@ -57,12 +59,23 @@
   /** En «Acerca de», la lista de licencias. Al cambiar de sección se cierra. */
   let licenses = $state(false);
   let licensesButton = $state<HTMLButtonElement>();
+  function closeLicenses() {
+    licenses = false;
+    void tick().then(() => licensesButton?.focus());
+  }
   $effect(() => {
     if (section !== 'about') licenses = false;
   });
 
-  let busy = $state(false);
+  /** En teléfono, primero la lista de secciones y luego una sola. */
+  const steps = new Steps(app.settingsList, () => {
+    const open = licenses && section === 'about';
+    if (open) closeLicenses();
+    return open;
+  });
+  app.settingsList = false;
 
+  let busy = $state(false);
 
   // Lo que hay que pedir al programa. Si la petición falla se guarda el
   // motivo, para decirlo y dejar reintentar en vez de esperar sin fin.
@@ -303,14 +316,22 @@
   {/if}
 {/snippet}
 
-<Modal title={t('Ajustes')} {onclose} wide>
-  <div class="layout">
+<Modal
+  title={steps.inside ? (sections.find((s) => s.id === section)?.label ?? '') : t('Ajustes')}
+  onback={steps.inside ? steps.back : undefined}
+  {onclose}
+  wide
+>
+  <div class="layout" data-step={steps.now}>
     <div class="nav" role="tablist" aria-label={t('Secciones')} aria-orientation="vertical">
       {#each sections as s (s.id)}
         <button
           role="tab"
           aria-selected={section === s.id}
-          onclick={() => (app.settingsSection = s.id)}
+          onclick={() => {
+            app.settingsSection = s.id;
+            steps.enter();
+          }}
         >
           {s.label}
           {#if s.id === 'profile' && draft.changed}
@@ -350,9 +371,11 @@
           <span class="switch-text">
             <span class="switch-title">{t('Corregir la ortografía')}</span>
             <span class="switch-hint">
-              {t(
-                'Subraya en rojo lo que parece mal escrito. Con el botón derecho sobre la palabra salen las sugerencias.',
-              )}
+              {tablet.phone
+                ? t('Subraya en rojo lo que parece mal escrito. Las sugerencias salen al tocar la palabra.')
+                : t(
+                    'Subraya en rojo lo que parece mal escrito. Con el botón derecho sobre la palabra salen las sugerencias.',
+                  )}
             </span>
           </span>
           <span class="switch" class:on={spell.on} aria-hidden="true"></span>
@@ -516,7 +539,7 @@
         {#if notices.system && notices.blocked}
           <p class="notice">
             {#if noticesNeedInstall}
-              {t('En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.')}
+              {forThisDevice(t('En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.'))}
             {:else}
               {t('Tu sistema o tu navegador tienen bloqueados los avisos de friendzz. Permítelos en sus ajustes.')}
             {/if}
@@ -592,7 +615,9 @@
             </ul>
           {:else}
             <p class="none">
-              {t('No has ocultado ninguno. Para quitar un servidor de tu lista, haz clic derecho sobre él.')}
+              {tablet.phone
+                ? t('No has ocultado ninguno. Para quitar un servidor de tu lista, mantenlo pulsado.')
+                : t('No has ocultado ninguno. Para quitar un servidor de tu lista, haz clic derecho sobre él.')}
             </p>
           {/if}
         </div>
@@ -829,10 +854,7 @@
         </div>
       {:else if licenses}
         <Licenses
-          onback={() => {
-            licenses = false;
-            void tick().then(() => licensesButton?.focus());
-          }}
+          onback={closeLicenses}
         />
       {:else}
         <div class="field">
