@@ -1,6 +1,7 @@
 <script lang="ts">
-  // Solo en iPad y antes de crear el perfil: por qué conviene instalarla.
+  // Solo en iPad y iPhone, y antes de crear el perfil: por qué conviene instalarla.
   import { t } from '../lib/i18n.svelte';
+  import { forThisDevice } from '../lib/device';
   import { rememberRisk } from '../lib/homeScreen';
 
   let { oncontinue }: { oncontinue: () => void } = $props();
@@ -16,7 +17,7 @@
     <span class="brand">friendzz</span>
     <h1>{t('Antes de empezar, añade friendzz a la pantalla de inicio')}</h1>
     <p>
-      {t('Tu perfil y tus conversaciones se guardan solo en este iPad. Si pasas más de una semana sin entrar, el navegador puede borrarlos. Desde la pantalla de inicio, eso no pasa.')}
+      {forThisDevice(t('Tu perfil y tus conversaciones se guardan solo en este iPad. Si pasas más de una semana sin entrar, el navegador puede borrarlos. Desde la pantalla de inicio, eso no pasa.'))}
     </p>
     <ol>
       <li>{t('Pulsa Compartir en el navegador.')}</li>

@@ -12,7 +12,7 @@
   import { tablet } from '../lib/tablet.svelte';
 
   // En iPad y Android el navegador no deja compartir la pantalla: no se ofrece.
-  const canShare = $derived(!tablet.on || !!navigator.mediaDevices?.getDisplayMedia);
+  const canShare = $derived(!tablet.on || !tablet.phone && !!navigator.mediaDevices?.getDisplayMedia);
 
   /** Qué enseña la barra dentro de un servidor. */
   let tab = $state<'channels' | 'members'>('channels');
@@ -277,10 +277,15 @@
           >
             <Icon name={call.video ? 'video' : 'videoOff'} size={18} />
           </button>
-          {#if canShare}
+          {#if canShare || tablet.phone}
           <button
             class:on={call.screen}
-            onclick={() => act(call.screen ? app.setScreen(false) : app.shareScreen())}
+            onclick={() => {
+              if (!canShare) app.notify(t('Desde el navegador de un teléfono no se puede compartir la pantalla. La de los demás sí se ve.'));
+              else act(call.screen ? app.setScreen(false) : app.shareScreen());
+            }}
+            class:unable={!canShare}
+            aria-disabled={!canShare}
             aria-pressed={call.screen}
             title={call.screen ? t('Dejar de compartir la pantalla') : t('Compartir pantalla')}
             aria-label={call.screen ? t('Dejar de compartir la pantalla') : t('Compartir pantalla')}

@@ -13,6 +13,8 @@
   import Onboarding from './components/Onboarding.svelte';
   import Rail from './components/Rail.svelte';
   import Sidebar from './components/Sidebar.svelte';
+  import PhoneBars from './components/PhoneBars.svelte';
+  import PhoneStrip from './components/PhoneStrip.svelte';
   import TabletBars from './components/TabletBars.svelte';
   import TabletHint from './components/TabletHint.svelte';
   import Titlebar from './components/Titlebar.svelte';
@@ -23,10 +25,11 @@
   import JoinAccount from './components/JoinAccount.svelte';
   import { account } from './lib/account.svelte';
   import { READY } from './lib/ready';
+  import { phoneFailed } from './lib/phone.svelte';
   import { tablet } from './lib/tablet.svelte';
   import { updates } from './lib/update.svelte';
   import { inTauri, inWeb } from './lib/api';
-  import { about, ipadWebKit } from './lib/device';
+  import { about, appleWebKit } from './lib/device';
   import { failDetail } from './lib/web/client';
   import { dataAtRisk } from './lib/homeScreen';
   import { forced, hasProfile, preloadEngine, rememberProfile } from './lib/landing';
@@ -81,13 +84,19 @@
 
   /**
    * Qué se ve al abrir: mientras se mira si hay perfil, nada (son
-   * milisegundos); la portada, a quien no lo tiene; si no, la app. En iPad,
-   * entre la portada y la app, el consejo de instalarla.
+   * milisegundos); la portada, a quien no lo tiene; si no, la app. En iPad
+   * y iPhone, entre la portada y la app, el consejo de instalarla.
    */
   let stage = $state<'checking' | 'landing' | 'homeScreen' | 'app'>('checking');
 
   /** Fuera de la computadora, si el motor tarda mucho se dice en qué aparato. */
   let slow = $state(false);
+
+  /**
+   * Los móviles que no se actualizan no saben guardar los datos. El motor lo
+   * achaca a una pestaña privada; ahí la función existe, aunque se niegue.
+   */
+  const canStore = typeof navigator.storage?.getDirectory === 'function';
 
   /** Arranca el motor y la app. */
   function start() {
@@ -99,10 +108,10 @@
     void spell.init();
   }
 
-  /** Al salir de la portada. En un iPad, antes de arrancar se mira si conviene instalarla. */
+  /** Al salir de la portada. En un iPad o iPhone, antes de arrancar se mira si conviene instalarla. */
   let entering = false;
   function enter() {
-    if (!ipadWebKit) return start();
+    if (!appleWebKit) return start();
     if (entering) return;
     entering = true;
     void (async () => {
@@ -133,7 +142,10 @@
   {#if inTauri}<Titlebar />{/if}
   {#if app.ready}<UpdateBanner />{/if}
   {#if READY.devices && app.ready && app.me?.name && !account.joining}<AccountBanner />{/if}
-  {#if ipadWebKit && app.ready && app.me?.name}<HomeScreenBanner />{/if}
+  {#if appleWebKit && app.ready && app.me?.name}<HomeScreenBanner />{/if}
+  {#if tablet.phone && app.ready && app.me?.name}
+    <svelte:boundary onerror={phoneFailed}><PhoneStrip /></svelte:boundary>
+  {/if}
   <div class="content">
     {#if stage === 'checking'}
       <main class="center"></main>
@@ -144,7 +156,13 @@
     {:else if app.fatal}
       <main class="center">
         <h1>{t('No se pudo iniciar friendzz')}</h1>
-        <p class="hint">{app.fatal}</p>
+        <p class="hint">
+          {#if tablet.phone && !canStore}
+            {t('Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.')}
+          {:else}
+            {app.fatal}
+          {/if}
+        </p>
         {#if about()}<p class="hint about">{[about(), failDetail].filter(Boolean).join(' · ')}</p>{/if}
         <button class="btn quiet" onclick={() => location.reload()}>{t('Reintentar')}</button>
       </main>
@@ -165,7 +183,11 @@
     {:else}
       <div class="shell" use:enters>
         <Rail />
-        {#if tablet.on}<TabletBars />{/if}
+        {#if tablet.phone}
+          <svelte:boundary onerror={phoneFailed}><PhoneBars /></svelte:boundary>
+        {:else if tablet.on}
+          <TabletBars />
+        {/if}
         {#if hasVideo}
           <div class="with-video">
             {#if app.chatKey}
@@ -178,7 +200,8 @@
         {:else if app.chatKey}
           <Chat />
         {:else if app.view.kind === 'server'}
-          <Skeleton shape="chat" />
+          <!-- En teléfono se ve la lista de canales: solo al entrar en uno. -->
+          {#if !tablet.phone || app.entering}<Skeleton shape="chat" />{/if}
         {:else}
           <Home />
         {/if}

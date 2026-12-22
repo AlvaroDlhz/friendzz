@@ -1107,6 +1107,12 @@ const messages: Messages = {
   'Pantalla de {name}': 'Bildschirm von {name}',
   'Salir de pantalla completa': 'Vollbild beenden',
   'Pantalla completa': 'Vollbild',
+  'Desde el navegador de un teléfono no se puede compartir la pantalla. La de los demás sí se ve.':
+    'Im Browser eines Handys lässt sich der Bildschirm nicht teilen. Den der anderen siehst du trotzdem.',
+  'Subraya en rojo lo que parece mal escrito. Las sugerencias salen al tocar la palabra.':
+    'Unterstreicht rot, was falsch geschrieben aussieht. Tippe auf das Wort, um Vorschläge zu sehen.',
+  'No has ocultado ninguno. Para quitar un servidor de tu lista, mantenlo pulsado.':
+    'Du hast keinen ausgeblendet. Um einen Server aus deiner Liste zu nehmen, halte ihn gedrückt.',
   'Compartir pantalla': 'Bildschirm teilen',
   'Elige qué pantalla verán los demás en la llamada.': 'Wähle, welchen Bildschirm die anderen im Anruf sehen.',
   'Pantalla {n}': 'Bildschirm {n}',
@@ -1674,6 +1680,8 @@ const messages: Messages = {
   'Permitir los avisos': 'Benachrichtigungen erlauben',
   'En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.':
     'Auf dem iPad kommen Benachrichtigungen nur an, wenn du friendzz vom Home-Bildschirm öffnest. Dort beginnt es mit einem neuen Profil. Dieses bleibt hier und kann gelöscht werden, wenn du friendzz nicht mehr im Browser öffnest.',
+  'Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.':
+    'Dieser Browser ist veraltet und kann deine Daten nicht speichern. Aktualisiere ihn und komm dann zurück.',
   'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
     'Das dauert länger als sonst. Wenn es nicht weitergeht, mach ein Bildschirmfoto von dieser Seite.',
 
@@ -1681,6 +1689,13 @@ const messages: Messages = {
   'Color y grosor': 'Farbe und Stärke',
   'Dibujar también con el dedo': 'Auch mit dem Finger zeichnen',
   'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Jetzt zeichnet der Stift, und der Finger bewegt die Ansicht.',
+
+  // Teléfono
+  'Sin conexión a internet. Lo que escribas se guarda aquí y saldrá cuando vuelva.': 'Keine Internetverbindung. Was du schreibst, bleibt hier gespeichert und geht raus, sobald sie zurück ist.',
+  'friendzz estaba en pausa. Los mensajes pendientes pueden tardar unos segundos en llegar.': 'friendzz war pausiert. Ausstehende Nachrichten können ein paar Sekunden brauchen.',
+  'Los mensajes llegan con friendzz abierto': 'Nachrichten kommen an, solange friendzz offen ist',
+  'Si cierras el navegador o cambias de app, no llegan mensajes ni avisos. Al volver, los pendientes llegan cuando esté conectado alguien que los tenga.': 'Wenn du den Browser schließt oder die App wechselst, kommen weder Nachrichten noch Mitteilungen an. Ausstehende Nachrichten kommen, wenn du zurück bist und jemand online ist, der sie hat.',
+  'Un canal de friendzz en un teléfono, con mensajes': 'Ein friendzz-Kanal auf einem Handy, mit Nachrichten',
 };
 
 export default messages;

@@ -12,6 +12,8 @@
 // teclado y el foco, y los lectores de pantalla la leen. Pulsar, girar la rueda o
 // tocar una tecla quita la animación y hace además lo que haría siempre.
 
+import { tablet } from './tablet.svelte';
+
 /** Todo en segundos. Aquí se ajusta el ritmo. */
 const TIMING = {
   /** Lo que tarda el esqueleto en aparecer. */
@@ -513,6 +515,9 @@ export function enters(node: HTMLElement) {
   played = true;
   // En segundo plano no avanza ninguna animación: se vería al volver, tarde.
   if (reduced() || document.hidden) return;
+  // En teléfono, de momento, se abre directa: el último cuadro no coincide aún
+  // con la app y daría un salto.
+  if (tablet.phone) return;
   // La ventana entera, con las franjas de aviso que haya encima de la app.
   const root = node.closest<HTMLElement>('.frame') ?? node;
 

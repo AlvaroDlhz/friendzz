@@ -1086,6 +1086,12 @@ const messages: Messages = {
   'Pantalla de {name}': '{name}\'s screen',
   'Salir de pantalla completa': 'Exit full screen',
   'Pantalla completa': 'Full screen',
+  'Desde el navegador de un teléfono no se puede compartir la pantalla. La de los demás sí se ve.':
+    'A browser on a phone can’t share its screen. You can still see other people’s.',
+  'Subraya en rojo lo que parece mal escrito. Las sugerencias salen al tocar la palabra.':
+    'Underlines in red what looks misspelled. Tap the word to see suggestions.',
+  'No has ocultado ninguno. Para quitar un servidor de tu lista, mantenlo pulsado.':
+    'You haven’t hidden any. To take a server off your list, press and hold it.',
   'Compartir pantalla': 'Share screen',
   'Elige qué pantalla verán los demás en la llamada.': 'Choose which screen the others will see in the call.',
   'Pantalla {n}': 'Screen {n}',
@@ -1653,6 +1659,8 @@ const messages: Messages = {
   'Permitir los avisos': 'Allow notifications',
   'En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.':
     'On iPad, notifications only arrive if you open friendzz from the Home Screen. It starts there with a new profile. This one stays here, and it may be deleted if you stop opening friendzz in the browser.',
+  'Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.':
+    'This browser is out of date and can\'t store your data. Update it and come back.',
   'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
     'This is taking longer than usual. If it doesn\'t move on, take a screenshot of this screen.',
 
@@ -1660,6 +1668,13 @@ const messages: Messages = {
   'Color y grosor': 'Color and thickness',
   'Dibujar también con el dedo': 'Draw with your finger too',
   'Ahora dibuja el lápiz y el dedo mueve la vista.': 'The pencil now draws and your finger moves the view.',
+
+  // Teléfono
+  'Sin conexión a internet. Lo que escribas se guarda aquí y saldrá cuando vuelva.': 'No internet connection. What you write is saved here and will be sent when it returns.',
+  'friendzz estaba en pausa. Los mensajes pendientes pueden tardar unos segundos en llegar.': 'friendzz was paused. Pending messages may take a few seconds to arrive.',
+  'Los mensajes llegan con friendzz abierto': 'Messages arrive while friendzz is open',
+  'Si cierras el navegador o cambias de app, no llegan mensajes ni avisos. Al volver, los pendientes llegan cuando esté conectado alguien que los tenga.': 'If you close the browser or switch apps, no messages or notifications arrive. When you come back, pending ones arrive once someone who has them is online.',
+  'Un canal de friendzz en un teléfono, con mensajes': 'A friendzz channel on a phone, with messages',
 };
 
 export default messages;

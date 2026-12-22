@@ -1,0 +1,1041 @@
+/* friendzz en teléfono: una sola cosa en pantalla. Todo cuelga de
+   `data-tablet="phone"`, que solo pone `lib/tablet.svelte.ts`: ni el escritorio
+   ni las tabletas aplican una regla de aquí. Lo táctil (medidas de dedo,
+   teclado, zonas seguras) viene de `tablet.css`, que va antes.
+
+   `data-screen` dice qué se ve: `home`, `messages`, `servers`, `channels` o
+   `chat`. Lo pone `lib/phone.svelte.ts`. */
+
+:root[data-tablet='phone'] {
+  --top-h: 52px;
+  --tabs-h: 56px;
+  --sidebar-w: 100%;
+  --rail-w: 100%;
+  /* Las fotos del chat, a lo que da el ancho. */
+  --media-w: min(280px, 70vw);
+  /* Un punto más que en la computadora, y con la letra grande del sistema:
+     `--letter` la mide `lib/phone.svelte.ts`. */
+  --t-2xs: calc(11px * var(--letter, 1));
+  --t-xs: calc(13px * var(--letter, 1));
+  --t-sm: calc(15px * var(--letter, 1));
+  --t-md: calc(16px * var(--letter, 1));
+  --t-lg: calc(20px * var(--letter, 1));
+  --t-xl: calc(24px * var(--letter, 1));
+  --t-2xl: calc(30px * var(--letter, 1));
+}
+/* Apaisado hay muy poco alto. */
+@media (max-height: 480px) {
+  :root[data-tablet='phone'] {
+    --top-h: 44px;
+    --tabs-h: 44px;
+  }
+}
+:root[data-tablet='phone'] :is(input:not([type='range']), textarea, select, [contenteditable='true']) {
+  font-size: max(16px, var(--t-md));
+}
+
+/* ── Una pantalla cada vez ───────────────────────────────────────────── */
+
+:root[data-tablet='phone'] .shell {
+  flex-direction: column;
+  padding: 0;
+}
+:root[data-tablet='phone'] .shell > :is(.rail, .sidebar, .home, .chat, .with-video, .center) {
+  display: none;
+}
+:root[data-tablet='phone'][data-screen='servers'] .shell > .rail,
+:root[data-tablet='phone']:is([data-screen='messages'], [data-screen='channels']) .shell > .sidebar,
+:root[data-tablet='phone'][data-screen='home'] .shell > .home,
+:root[data-tablet='phone'][data-screen='chat'] .shell > :is(.chat, .with-video, .center) {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  animation: fade-in var(--fast);
+}
+/* La silueta del chat, mientras se abre un servidor. */
+:root[data-tablet='phone'] .shell > .skeleton > .shape {
+  width: 100%;
+}
+:root[data-tablet='phone'] .shell > :is(.rail, .sidebar) {
+  position: static;
+  max-width: none;
+  border: 0;
+  background: var(--canvas);
+}
+/* Escribiendo en un buscador, la barra de abajo solo quitaría sitio. */
+:root[data-tablet='phone'][data-keyboard] .phone-tabs {
+  display: none;
+}
+
+/* La misma cabecera en todas: el nombre de la pantalla, grande y arriba. */
+:root[data-tablet='phone'] .home > .topbar,
+:root[data-tablet='phone'] .rail > .phone-title,
+:root[data-tablet='phone'] .sidebar > header {
+  height: auto;
+  min-height: var(--top-h);
+}
+:root[data-tablet='phone'] .shell .home > .topbar {
+  padding: 0 var(--s-4);
+  font-size: var(--t-lg);
+}
+:root[data-tablet='phone'] .home > .topbar svg {
+  display: none;
+}
+:root[data-tablet='phone'] .rail > .phone-title {
+  flex: none;
+  display: flex;
+  align-items: center;
+  margin: 0 calc(-1 * var(--s-2));
+  padding: 0 var(--s-4);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--t-lg);
+}
+:root[data-tablet='phone'] .sidebar > header h2 {
+  font-size: var(--t-lg);
+}
+:root[data-tablet='phone'][data-screen='channels'] .sidebar > header {
+  padding-left: var(--touch);
+}
+
+/* ── Inicio ──────────────────────────────────────────────────────────── */
+
+:root[data-tablet='phone'] .home .page {
+  padding: var(--s-5) var(--s-4) var(--s-6);
+  gap: var(--s-5);
+}
+:root[data-tablet='phone'] .home .scroll {
+  padding-bottom: 0;
+}
+:root[data-tablet='phone'] .home .actions {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+}
+:root[data-tablet='phone'] .btn {
+  height: auto;
+  min-height: var(--touch);
+  padding-block: var(--s-1);
+  white-space: normal;
+  line-height: 1.25;
+}
+:root[data-tablet='phone'] .home .people {
+  grid-template-columns: 1fr;
+}
+:root[data-tablet='phone'] .home :is(.notice, .room) {
+  flex-wrap: wrap;
+}
+:root[data-tablet='phone'] .home .person {
+  min-height: 52px;
+}
+:root[data-tablet='phone'] .steps .act > .btn {
+  width: 100%;
+}
+
+/* ── Mensajes, servidores y canales ──────────────────────────────────── */
+
+/* «Inicio» y «Ajustes» ya están en la barra de abajo. */
+:root[data-tablet='phone'] .rail > :is(.top, .bottom) {
+  display: none;
+}
+:root[data-tablet='phone'] .rail > .search {
+  margin: var(--s-1) var(--s-2) 0;
+}
+:root[data-tablet='phone'] .rail .sponsor {
+  margin-bottom: var(--s-1);
+}
+:root[data-tablet='phone'] .rail .name {
+  font-size: var(--t-md);
+}
+:root[data-tablet='phone'] .sidebar .row {
+  height: auto;
+  min-height: 48px;
+  padding-inline: var(--s-3);
+  gap: var(--s-3);
+  font-size: var(--t-md);
+}
+:root[data-tablet='phone'] .sidebar .row.tall {
+  min-height: 60px;
+  height: auto;
+}
+:root[data-tablet='phone'] .sidebar .empty .btn {
+  width: 100%;
+}
+/* Mi perfil está en Ajustes; al pie solo queda la llamada, si la hay. */
+:root[data-tablet='phone'] .sidebar > footer .me,
+:root[data-tablet='phone'][data-screen='messages'] .sidebar > footer,
+:root[data-tablet='phone'] .sidebar > footer:not(:has(.call)) {
+  display: none;
+}
+:root[data-tablet='phone'] .sidebar > footer .call {
+  margin: 0;
+}
+:root[data-tablet='phone'] .sidebar > footer .call-actions {
+  grid-template-columns: repeat(auto-fit, minmax(var(--touch), 1fr));
+}
+:root[data-tablet='phone'][data-screen='channels'] .sidebar:not(:has(> footer .call)) > ul {
+  padding-bottom: calc(var(--s-3) + var(--safe-b));
+}
+
+/* ── El chat ─────────────────────────────────────────────────────────── */
+
+/* Volver, dónde estoy y buscar; las pestañas, en su propia fila, con nombre. */
+:root[data-tablet='phone'] .shell .chat:not(.inner) > header {
+  flex-wrap: wrap;
+  gap: 0 var(--s-2);
+  height: auto;
+  min-height: var(--top-h);
+  padding: 0 var(--s-1) 0 calc(var(--touch) + var(--s-1));
+}
+:root[data-tablet='phone'] .chat:not(.inner) > header > h1 {
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: calc(var(--top-h) - 1px);
+}
+:root[data-tablet='phone'] .chat:not(.inner) > header > .hash {
+  margin-right: 0;
+}
+:root[data-tablet='phone'] .chat:not(.inner) > header > .hint {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-tablet='phone'] .chat:not(.inner) > header > .grow {
+  display: none;
+}
+:root[data-tablet='phone'] .chat:not(.inner) > header > .tabs {
+  order: 9;
+  flex: 1 0 calc(100% + var(--touch) + var(--s-1));
+  width: calc(100% + var(--touch) + var(--s-1));
+  margin: 0 0 0 calc(-1 * (var(--touch) + var(--s-1)));
+  padding: 0 var(--s-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+:root[data-tablet='phone'] .chat:not(.inner) > header > .tabs button {
+  position: relative;
+  flex: none;
+  padding: 0 var(--s-3);
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+:root[data-tablet='phone'] .chat > header > .tabs button[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto var(--s-3) 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--n-8);
+}
+:root[data-tablet='phone'] .chat > header[data-tight] > .tabs .tab-name {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+}
+/* Buscar ocupa la fila entera, por encima del nombre. */
+:root[data-tablet='phone'] .chat > header.finding {
+  position: relative;
+}
+:root[data-tablet='phone'] .chat > header.finding > .search {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  left: var(--touch);
+  right: 0;
+  height: calc(var(--top-h) - 1px);
+  align-items: center;
+  padding-right: var(--s-2);
+  background: var(--canvas);
+}
+:root[data-tablet='phone'] .chat > header.finding > .search .find {
+  width: 100%;
+}
+:root[data-tablet='phone'] .chat > header .results {
+  left: calc(-1 * var(--touch) + var(--s-2));
+  right: var(--s-2);
+  width: auto;
+  max-height: calc(var(--seen-h, 100dvh) - var(--top-h) - var(--s-4));
+}
+/* Mientras se escribe, lo que importa es lo escrito y lo último que se dijo. */
+:root[data-tablet='phone'][data-keyboard] .chat:not(.inner) > header > .tabs {
+  display: none;
+}
+@media (max-height: 480px) {
+  :root[data-tablet='phone'] .chat:not(.inner) > header > h1 {
+    flex: 0 1 auto;
+  }
+  :root[data-tablet='phone'] .chat:not(.inner) > header > .tabs {
+    order: 0;
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    margin: 0;
+  }
+  :root[data-tablet='phone'] .chat:not(.inner) > header > .grow {
+    display: block;
+    flex: 0 1 auto;
+  }
+  :root[data-tablet='phone'] .chat:not(.inner) > header > .search {
+    margin-left: auto;
+  }
+  :root[data-tablet='phone'][data-keyboard] .chat > header:not(.finding),
+  :root[data-tablet='phone'][data-keyboard] .phone-back:not(:has(~ .chat > header.finding)) {
+    display: none;
+  }
+}
+
+:root[data-tablet='phone'] .chat .stack {
+  max-width: min(84%, 560px);
+}
+:root[data-tablet='phone'] .chat .messages {
+  padding-inline: var(--s-3);
+}
+/* Los botones de un mensaje están en su menú, al mantenerlo pulsado: al lado
+   no caben. El de la conversación solo se ve si la hay. */
+:root[data-tablet='phone'] .chat .msg > .tools,
+:root[data-tablet='phone'] .chat .msg > .spare,
+:root[data-tablet='phone'] .chat .msg > .thread-btn:not(.has, .open) {
+  display: none;
+}
+
+:root[data-tablet='phone'] .chat .compose {
+  gap: var(--s-1);
+  width: 100%;
+  margin: 0;
+  padding: var(--s-1) var(--s-2) calc(var(--s-2) + var(--safe-b)) var(--s-1);
+}
+/* Con una conversación abierta solo se escribe en ella: dos campos juntos
+   confunden y con el teclado no caben. Lo del chat sigue guardado. */
+:root[data-tablet='phone'] .chat :has(> .thread-panel) ~ .compose {
+  display: none;
+}
+/* Y ocupa la zona de mensajes entera, también apaisado. */
+:root[data-tablet='phone'] .chat .thread-panel {
+  inset: 0;
+  width: auto;
+  height: auto;
+  border: 0;
+  border-radius: 0;
+}
+:root[data-tablet='phone'] .chat .compose .extra {
+  width: var(--touch);
+  height: 54px;
+  border-color: transparent;
+  background: none;
+}
+:root[data-tablet='phone'] .chat .composer {
+  gap: 0;
+  border-radius: var(--r-lg);
+}
+:root[data-tablet='phone'] .chat .composer textarea {
+  max-height: min(200px, calc(var(--seen-h, 100dvh) * 0.3));
+}
+/* La pista, en una línea: si salta a dos, la barra crece y se queda alta. */
+:root[data-tablet='phone'] .chat .composer textarea::placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Con texto, enviar; sin él, grabar. Los dos a la vez estrechan el campo. */
+:root[data-tablet='phone'] .chat .composer:has(> .send:disabled) > .send,
+:root[data-tablet='phone'] .chat .composer:has(> .send:enabled) > .send ~ .emoji,
+:root[data-tablet='phone'] .chat .composer:has(> .send:enabled) > textarea ~ .emoji {
+  display: none;
+}
+:root[data-tablet='phone'] .chat .composer .send {
+  border-radius: var(--r-md);
+}
+
+/* ── Cuadros, menús y paneles: desde abajo, a todo el ancho ──────────── */
+
+:root[data-tablet='phone'] dialog[open] {
+  inset: auto 0 var(--keyboard, 0px) !important;
+  width: 100%;
+  max-width: none;
+  max-height: calc(var(--seen-h, 100dvh) - var(--safe-t) - var(--s-4));
+  margin: 0 !important;
+  border-width: 1px 0 0;
+  border-radius: var(--r-xl) var(--r-xl) 0 0;
+  animation-name: phone-sheet;
+}
+:root[data-tablet='phone'] dialog.wide[open] {
+  height: calc(var(--seen-h, 100dvh) - var(--safe-t) - var(--s-4));
+}
+/* Con la letra grande, los títulos y las pestañas pasan a dos líneas. */
+:root[data-tablet='phone'] dialog .icon-btn {
+  flex: none;
+}
+:root[data-tablet='phone'] dialog .tabs:has(> [role='tab']) {
+  height: auto;
+}
+:root[data-tablet='phone'] dialog .tabs > [role='tab'] {
+  height: auto;
+  min-height: var(--touch);
+  padding-block: var(--s-1);
+  line-height: 1.25;
+}
+:root[data-tablet='phone'] dialog > .panel {
+  padding: var(--s-4);
+  padding-bottom: calc(var(--s-4) + var(--safe-b));
+}
+:root[data-tablet='phone'] dialog .layout {
+  display: block;
+  height: auto;
+}
+:root[data-tablet='phone'] dialog .layout > .content {
+  padding: 0;
+  overflow: visible;
+}
+/* El título y «Cerrar» no se van al deslizar un cuadro largo. */
+:root[data-tablet='phone'] dialog > .panel {
+  min-height: 100%;
+  padding-top: 0;
+}
+:root[data-tablet='phone'] dialog > .panel > header {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  gap: var(--s-1);
+  min-height: 56px;
+  margin: 0 calc(-1 * var(--s-4)) calc(-1 * var(--s-2));
+  padding: 0 var(--s-1) 0 var(--s-4);
+  background: var(--raised);
+}
+:root[data-tablet='phone'] dialog > .panel > header:has(> .icon-btn + h2) {
+  padding-left: var(--s-1);
+}
+:root[data-tablet='phone'] dialog > .panel > header > h2 {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Los ajustes: una lista de secciones y, al tocar, solo esa. */
+:root[data-tablet='phone'] .layout[data-step='list'] > .content,
+:root[data-tablet='phone'] .layout[data-step='section'] > .nav {
+  display: none;
+}
+:root[data-tablet='phone'] .layout > .nav {
+  flex-direction: column;
+  gap: 0;
+  overflow: visible;
+}
+:root[data-tablet='phone'] .layout > .nav button {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  height: auto;
+  min-height: 56px;
+  padding: var(--s-2) 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  color: var(--n-8);
+  font-size: var(--t-md);
+  white-space: normal;
+}
+:root[data-tablet='phone'] .layout > .nav button:last-child {
+  border-bottom: 0;
+}
+:root[data-tablet='phone'] .layout > .nav button::after {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 var(--s-2) 0 auto;
+  border: solid var(--n-6);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+:root[data-tablet='phone'] .layout > .nav .pending-dot {
+  order: 1;
+}
+/* Una sola zona que se desliza: el cuadro entero. */
+:root[data-tablet='phone'] dialog :is(.rows, .channels, .people, form ul) {
+  max-height: none;
+}
+:root[data-tablet='phone'] dialog .pair {
+  grid-template-columns: 1fr;
+}
+:root[data-tablet='phone'] dialog .statuses {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+/* Lo que se escribe no queda detrás del título ni del botón de guardar. */
+:root[data-tablet='phone'] dialog :is(input, textarea, select) {
+  scroll-margin-block: 72px var(--s-3);
+}
+:root[data-tablet='phone'] dialog .panel:has(.bar > .primary) :is(input, textarea) {
+  scroll-margin-bottom: 84px;
+}
+:root[data-tablet='phone'] dialog .bar > p[role='status'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+:root[data-tablet='phone'] dialog .bar {
+  padding: var(--s-2);
+}
+:root[data-tablet='phone'] dialog .bar > .btn {
+  flex: 1 0 auto;
+  padding-inline: var(--s-2);
+  white-space: nowrap;
+}
+:root[data-tablet='phone'] dialog .inline.new:has(> .pick) {
+  flex-wrap: wrap;
+}
+:root[data-tablet='phone'] dialog .inline.new:has(> .pick) > .btn {
+  flex: 1 1 100%;
+  justify-content: center;
+}
+/* Al pasar el ratón no hay nada: lo escondido se ve siempre. */
+:root[data-tablet='phone'] dialog .source {
+  min-height: var(--touch);
+}
+:root[data-tablet='phone'] dialog .card .remove {
+  opacity: 1;
+}
+/* Poco alto y con el teclado: antes el botón que la explicación. */
+@media (max-height: 700px) {
+  :root[data-tablet='phone'][data-keyboard] dialog form:has(> .field:first-child + [type='submit']:last-child) .hint {
+    display: none;
+  }
+}
+/* Con el teclado y apaisado queda sitio para una línea: campo y botón juntos. */
+@media (max-height: 480px) {
+  /* El título se desliza con lo demás: aquí no sobra ni una línea. */
+  :root[data-tablet='phone'][data-keyboard] dialog > .panel > header {
+    position: static;
+    min-height: var(--touch);
+  }
+  :root[data-tablet='phone'][data-keyboard] dialog :is(input, textarea, select) {
+    scroll-margin-top: var(--s-2);
+  }
+  :root[data-tablet='phone'][data-keyboard] dialog .tabs,
+  :root[data-tablet='phone'][data-keyboard] dialog .field > .hint {
+    display: none;
+  }
+  :root[data-tablet='phone'][data-keyboard] dialog form:has(> .field:first-child + [type='submit']:last-child) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--s-3);
+  }
+  :root[data-tablet='phone'][data-keyboard] dialog form > .field + [type='submit'] {
+    margin: 0;
+  }
+}
+/* La acción, a todo el ancho y al alcance del pulgar. */
+:root[data-tablet='phone'] dialog :is(.confirm, .answers, .actions, .host-actions, .add-actions) > .btn {
+  flex: 1;
+  justify-content: center;
+}
+:root[data-tablet='phone'] dialog form > .btn[type='submit'] {
+  align-self: stretch;
+  justify-content: center;
+}
+:root[data-tablet='phone'] .menu.placed,
+:root[data-tablet='phone'] .menu[inert] {
+  inset: auto 0 var(--keyboard, 0px) !important;
+  width: 100%;
+  max-width: none;
+  max-height: calc(var(--seen-h, 100dvh) - var(--safe-t) - var(--s-6));
+  overflow-y: auto;
+  padding: var(--s-2) var(--s-2) calc(var(--s-3) + var(--safe-b));
+  border-width: 1px 0 0;
+  border-radius: var(--r-xl) var(--r-xl) 0 0;
+  animation-name: phone-sheet;
+}
+/* Lo de detrás se oscurece, para que se vea que tocar fuera cierra. */
+:root[data-tablet='phone'] .menu.placed:not([inert]) {
+  box-shadow: 0 0 0 200vmax var(--scrim);
+}
+/* Si no caben, se desliza la lista: no se aplastan unos contra otros. */
+:root[data-tablet='phone'] .menu :is(button, .items) {
+  flex-shrink: 0;
+}
+:root[data-tablet='phone'] .menu > button {
+  min-height: 56px;
+}
+:root[data-tablet='phone'] .menu .items button {
+  height: 52px;
+  font-size: var(--t-md);
+}
+:root[data-tablet='phone'] .menu .emojis button {
+  min-width: 0;
+  height: 52px;
+  font-size: 26px;
+}
+/* Los grupos de emojis no se aprietan: la fila se desliza. */
+:root[data-tablet='phone'] .picker nav:not(.nav) {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+:root[data-tablet='phone'] .picker nav:not(.nav) button {
+  flex: 1 0 var(--touch);
+}
+:root[data-tablet='phone'] .picker {
+  inset: auto 0 var(--keyboard, 0px) !important;
+  width: 100%;
+  max-height: calc(var(--seen-h, 100dvh) * 0.7);
+  padding-bottom: var(--safe-b);
+  border-width: 1px 0 0;
+  border-radius: var(--r-xl) var(--r-xl) 0 0;
+}
+@keyframes phone-sheet {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+/* ── Portada ─────────────────────────────────────────────────────────── */
+
+:root[data-tablet='phone'] main:has(> .first) {
+  padding-bottom: calc(var(--touch) + 2 * var(--s-4) + var(--safe-b));
+}
+/* La cabecera se reparte: la marca arriba y los enlaces al final. */
+:root[data-tablet='phone'] main:has(> .first) > header {
+  display: contents;
+}
+:root[data-tablet='phone'] main:has(> .first) > header > .brand {
+  flex: none;
+  padding: var(--s-4) var(--s-4) 0;
+}
+:root[data-tablet='phone'] main:has(> .first) > header > nav {
+  order: 9;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s-1);
+  margin: 0 var(--s-4);
+  padding: var(--s-4) 0;
+  border-top: 1px solid var(--line);
+}
+:root[data-tablet='phone'] main:has(> .first) > header > nav > .btn {
+  margin: 0;
+}
+/* Entrar, siempre al alcance del pulgar. */
+:root[data-tablet='phone'] main:has(> .first) > header > nav > .btn.primary {
+  position: fixed;
+  z-index: 2;
+  left: calc(var(--s-4) + var(--safe-l));
+  right: calc(var(--s-4) + var(--safe-r));
+  bottom: calc(var(--s-4) + var(--safe-b));
+  min-height: 52px;
+  border-radius: var(--r-md);
+  font-size: var(--t-md);
+}
+/* Lo que pasa por debajo del botón se apaga antes de llegar. */
+:root[data-tablet='phone'] main:has(> .first)::after {
+  content: '';
+  position: fixed;
+  z-index: 1;
+  inset: auto 0 0;
+  height: calc(52px + 3 * var(--s-4) + var(--safe-b));
+  background: linear-gradient(transparent, var(--canvas) 40%);
+  pointer-events: none;
+}
+:root[data-tablet='phone'] main:has(> .first) .first {
+  min-height: 0;
+}
+:root[data-tablet='phone'] main:has(> .first) .hero {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s-4);
+  padding: var(--s-5) var(--s-4) var(--s-6);
+}
+:root[data-tablet='phone'] main:has(> .first) .copy {
+  display: contents;
+}
+:root[data-tablet='phone'] main:has(> .first) .hero h1 {
+  font-size: var(--t-2xl);
+  text-wrap: balance;
+}
+:root[data-tablet='phone'] main:has(> .first) .shot {
+  order: 1;
+  align-self: center;
+  width: min(100%, 340px);
+  margin-block: var(--s-3);
+}
+:root[data-tablet='phone'] main:has(> .first) .points {
+  order: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+:root[data-tablet='phone'] main:has(> .first) .first .more {
+  display: none;
+}
+:root[data-tablet='phone'] main:has(> .first) .cases {
+  padding: var(--s-6) var(--s-4);
+  gap: var(--s-5);
+}
+:root[data-tablet='phone'] main:has(> .first) .points > li > .icon {
+  width: 36px;
+  height: 36px;
+}
+@media (max-height: 480px) {
+  /* Apaisado, la captura al lado y no una pantalla entera de imagen. */
+  :root[data-tablet='phone'] main:has(> .first) .shot {
+    width: 200px;
+  }
+}
+
+/* ── Alta ────────────────────────────────────────────────────────────── */
+
+:root[data-tablet='phone'] main:has(> form #name) {
+  padding: var(--s-6) var(--s-4) calc(var(--s-4) + var(--safe-b));
+  place-items: start stretch;
+}
+:root[data-tablet='phone'] main:has(> form #name) form {
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+:root[data-tablet='phone'] main:has(> form #name) :is(.input, .btn.primary) {
+  min-height: 52px;
+  border-radius: var(--r-md);
+}
+:root[data-tablet='phone'][data-keyboard] main:has(> form #name) {
+  padding-top: var(--s-4);
+}
+/* Con el teclado abierto y poco alto, el botón tiene que caber. */
+@media (max-height: 700px) {
+  :root[data-tablet='phone'][data-keyboard] main:has(> form #name) :is(.brand, .lead) {
+    display: none;
+  }
+}
+/* Apaisado queda sitio para una línea: el campo y el botón, uno al lado del otro. */
+@media (max-height: 480px) {
+  :root[data-tablet='phone'][data-keyboard] main:has(> form #name) {
+    padding-top: var(--s-2);
+  }
+  :root[data-tablet='phone'][data-keyboard] main:has(> form #name) form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--s-2) var(--s-3);
+    max-width: 640px;
+  }
+  :root[data-tablet='phone'][data-keyboard] main:has(> form #name) form > :not(.field, .btn) {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  :root[data-tablet='phone'][data-keyboard] main:has(> form #name) form > :is(.field, .btn) {
+    margin: 0;
+  }
+  :root[data-tablet='phone'][data-keyboard] main:has(> form #name) .hint {
+    display: none;
+  }
+}
+:root[data-tablet='phone'] main:has(> section ol) {
+  padding: var(--s-5) var(--s-4) calc(var(--s-4) + var(--safe-b));
+  place-items: start stretch;
+}
+:root[data-tablet='phone'] main:has(> section ol) > section {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+/* Los avisos con texto largo: el botón, en su línea. */
+:root[data-tablet='phone'] .banner:has(> .act) {
+  align-items: flex-start;
+}
+
+/* ── Llamadas ────────────────────────────────────────────────────────── */
+
+/* Se puede tocar: explica por qué no. */
+:root[data-tablet='phone'] .sidebar .call-actions .unable {
+  opacity: 0.45;
+}
+:root[data-tablet='phone'] .toast {
+  width: max-content;
+}
+/* La flecha de volver queda sobre el vídeo: el nombre del canal no le guarda sitio. */
+:root[data-tablet='phone'] .with-video > .chat:not(.inner) > header:not(.finding) > :first-child {
+  margin-left: calc(var(--s-3) - var(--touch));
+}
+/* El vídeo de la llamada: sin esquinas ni márgenes que roben pantalla. */
+:root[data-tablet='phone'] .with-video {
+  flex-direction: column;
+  padding: 0;
+}
+:root[data-tablet='phone'] .with-video .stage {
+  padding: var(--s-1);
+}
+
+/* ── Fotos, audios y archivos ────────────────────────────────────────── */
+
+:root[data-tablet='phone'] .viewer {
+  background: var(--n-0);
+}
+/* La foto, de lado a lado: se pasa deslizando y las flechas la taparían. */
+:root[data-tablet='phone'] .viewer .stage {
+  padding: 0;
+}
+:root[data-tablet='phone'] .viewer .stage > .nav {
+  display: none;
+}
+:root[data-tablet='phone'] .viewer .stage > .media {
+  border-radius: 0;
+}
+:root[data-tablet='phone'] .viewer > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--touch) var(--touch);
+  gap: 0 var(--s-1);
+  height: auto;
+  min-height: 56px;
+  padding: 0 var(--s-1) 0 var(--s-4);
+}
+:root[data-tablet='phone'] .viewer > header > .size {
+  grid-area: 2 / 1;
+  align-self: start;
+}
+:root[data-tablet='phone'] .viewer > header > .name {
+  align-self: end;
+}
+/* Guardar, con su dibujo: el nombre lo sigue diciendo el lector de pantalla. */
+:root[data-tablet='phone'] .viewer > header > .btn {
+  grid-area: 1 / 2 / span 2;
+  justify-content: center;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  font-size: 0;
+}
+:root[data-tablet='phone'] .viewer > header > .icon-btn {
+  grid-area: 1 / 3 / span 2;
+  align-self: center;
+}
+:root[data-tablet='phone'] .viewer .strip {
+  padding: var(--s-2) var(--s-3);
+}
+:root[data-tablet='phone'] .media-view .bar {
+  flex-wrap: wrap;
+}
+:root[data-tablet='phone'] .media-view .bar > .grow {
+  display: none;
+}
+:root[data-tablet='phone'] .media-view .bar > :is(.kinds, .filter) {
+  flex: 1 1 100%;
+  width: 100%;
+}
+:root[data-tablet='phone'] .media-view .kinds {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+:root[data-tablet='phone'] .media-view .kinds button {
+  flex: 1 0 auto;
+}
+:root[data-tablet='phone'] .media-view .file {
+  flex-wrap: wrap;
+}
+:root[data-tablet='phone'] .media-view .file > .info {
+  flex: 1 1 60%;
+}
+:root[data-tablet='phone'] .media-view .file > .btn {
+  flex: 1;
+  justify-content: center;
+}
+
+/* ── Tablero ─────────────────────────────────────────────────────────── */
+
+/* La barra, pegada abajo y con todos los botones a la vista en dos filas. */
+:root[data-tablet='phone'] .board .toolbar[data-edge] {
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  justify-items: center;
+  gap: 0;
+  width: auto;
+  max-width: none;
+  max-height: none;
+  padding: var(--s-1) var(--s-2) calc(var(--s-1) + var(--safe-b));
+  border-width: 1px 0 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+:root[data-tablet='phone'] .board .toolbar > :is(.grip, .rule) {
+  display: none;
+}
+:root[data-tablet='phone'] .board .toolbar > .tools {
+  display: contents;
+}
+:root[data-tablet='phone'] .board .toolbar[data-edge] .inks {
+  inset: auto var(--s-2) calc(100% + var(--s-2)) auto;
+}
+/* En vertical no caben los dos: con algo elegido, sus botones en vez del zoom. */
+@media (orientation: portrait) {
+  :root[data-tablet='phone'] .board:has(.picked) .corner {
+    display: none;
+  }
+}
+/* Escribiendo un texto, el tablero entero para verlo. */
+:root[data-tablet='phone'][data-keyboard] .board :is(.toolbar, .corner, .picked) {
+  display: none;
+}
+@media (orientation: landscape) {
+  :root[data-tablet='phone'] .board .toolbar[data-edge] {
+    grid-template-columns: repeat(13, minmax(0, 1fr));
+  }
+}
+
+/* ── Calendario, tareas y wiki ───────────────────────────────────────── */
+
+:root[data-tablet='phone'] :is(.calendar .main, .calendar .agenda, .tasks .inner, .wiki .inner) {
+  padding: var(--s-3);
+}
+:root[data-tablet='phone'] .calendar {
+  padding-bottom: var(--safe-b);
+}
+:root[data-tablet='phone'] .tasks,
+:root[data-tablet='phone'] .wiki {
+  padding-bottom: var(--safe-b);
+}
+/* El mes y sus flechas en una línea; añadir, al alcance del pulgar. */
+:root[data-tablet='phone'] .calendar .bar {
+  flex-wrap: wrap;
+  gap: var(--s-2) 0;
+}
+:root[data-tablet='phone'] .calendar .bar > h2 {
+  flex: 1 1 0;
+  min-width: 0;
+}
+:root[data-tablet='phone'] .calendar .bar > .grow {
+  display: none;
+}
+:root[data-tablet='phone'] .calendar .bar > .primary {
+  flex: 1 1 100%;
+  justify-content: center;
+}
+:root[data-tablet='phone'] .tasks .bar {
+  flex-wrap: wrap;
+}
+/* Escribir en la wiki: las pestañas del canal estorban, se sale con «Salir». */
+:root[data-tablet='phone'] .chat:has(.wiki.writing) > header > .tabs {
+  display: none;
+}
+:root[data-tablet='phone'][data-keyboard] .chat:has(.wiki.writing) > header,
+:root[data-tablet='phone'][data-keyboard] .phone-back:has(~ .chat .wiki.writing) {
+  display: none;
+}
+/* Salir, deshacer y publicar arriba; debajo, las pestañas de la cinta. */
+:root[data-tablet='phone'] .wiki .word .tabs {
+  flex-wrap: wrap;
+  height: auto;
+  padding: 0 var(--s-1);
+}
+:root[data-tablet='phone'] .wiki .word .tabs > [role='tablist'] {
+  order: 9;
+  flex: 1 1 100%;
+  justify-content: space-around;
+  border-top: 1px solid var(--line);
+}
+:root[data-tablet='phone'][data-keyboard] .wiki .word .tabs > [role='tablist'] {
+  display: none;
+}
+:root[data-tablet='phone'] .wiki .word .tabs .back-text,
+:root[data-tablet='phone'] .wiki .publish .short {
+  display: inline;
+}
+:root[data-tablet='phone'] .wiki .publish .long,
+:root[data-tablet='phone'] .wiki .word .tabs .ask span {
+  display: none;
+}
+:root[data-tablet='phone'] .wiki .word .tabs .ask {
+  justify-content: center;
+  width: var(--touch);
+  height: var(--touch);
+  margin-left: auto;
+}
+:root[data-tablet='phone'] .wiki .word .tabs .back {
+  margin-left: 0;
+}
+/* Apaisado, todo en una línea: lo que manda es la hoja. */
+@media (max-height: 480px) {
+  :root[data-tablet='phone'] .chat:has(.wiki.writing) > header,
+  :root[data-tablet='phone'] .phone-back:has(~ .chat .wiki.writing) {
+    display: none;
+  }
+  :root[data-tablet='phone'] .wiki .word .tabs {
+    flex-wrap: nowrap;
+  }
+  :root[data-tablet='phone'] .wiki .word .tabs > [role='tablist'] {
+    order: 0;
+    flex: 0 1 auto;
+    border-top: 0;
+  }
+  :root[data-tablet='phone'] .wiki .word .status {
+    display: none;
+  }
+}
+/* Debajo de la hoja, cuánto se lleva escrito y el tamaño. */
+:root[data-tablet='phone'] .wiki .word .status {
+  height: var(--touch);
+  gap: var(--s-1);
+}
+:root[data-tablet='phone'] .wiki .word .status > span:not(.grow, .warn) {
+  display: none;
+}
+:root[data-tablet='phone'][data-keyboard] .wiki .word .status {
+  display: none;
+}
+:root[data-tablet='phone'] .wiki .word .status .tool {
+  width: var(--touch);
+  height: var(--touch);
+}
+:root[data-tablet='phone'] .wiki .word .nav {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  width: auto;
+}
+:root[data-tablet='phone'] .wiki .word .menu {
+  max-width: calc(100vw - 2 * var(--s-2));
+}
+/* La cinta, en una fila que se desliza. */
+:root[data-tablet='phone'] .wiki .word .groups {
+  align-items: center;
+  min-height: 0;
+  padding-block: var(--s-1);
+  scrollbar-width: none;
+}
+/* Tan anchos como lo más largo que ofrecen: la fila se desliza y nada se corta. */
+:root[data-tablet='phone'] .wiki .word .groups select {
+  width: auto;
+}
+:root[data-tablet='phone'] .wiki .word .group > .name {
+  display: none;
+}
+:root[data-tablet='phone'] .wiki .word .rows {
+  flex-direction: row;
+  align-items: center;
+}
+:root[data-tablet='phone'] .wiki .word .big {
+  flex-direction: row;
+  height: var(--touch);
+  font-size: var(--t-sm);
+}
+:root[data-tablet='phone'] .wiki .word .tile {
+  height: var(--touch);
+  line-height: 1.2;
+}
+:root[data-tablet='phone'] .wiki .word .tile > :is(.sample, .label) {
+  line-height: 1.2;
+}

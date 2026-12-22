@@ -23,9 +23,10 @@ await recorrido(async ({ a, leo, T }) => {
   await a.load();
   await a.tap(a.boton('/^Prueba/')).catch(() => {});
   await sleep(600);
-  await a.tap(
-    `([...document.querySelectorAll('.chat header .tabs button')].find(b=>/Tablero/.test(b.title+b.innerText)))`,
-  );
+  // Las pestañas salen cuando el canal ha cargado.
+  const pestaña = `([...document.querySelectorAll('.chat header .tabs button')].find(b=>/Tablero/.test(b.title+b.innerText)))`;
+  await until('la pestaña del tablero', () => a.at(pestaña));
+  await a.tap(pestaña);
   await sleep(1200);
   // Lo que recibe la página, para saber qué pasó si un toque no hace nada.
   await a.run(`(() => {

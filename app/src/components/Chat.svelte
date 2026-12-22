@@ -188,6 +188,9 @@
       : []),
   ]);
 
+  /** En teléfono, el botón de adjuntar ofrece también los artefactos. */
+  const plus = $derived(tablet.phone && !thread);
+
   function openArtifact(kind: string) {
     if (kind === 'calendar') app.openCalendar().catch((e) => app.notify(errorText(e), 'error'));
     if (kind === 'board') app.openBoard().catch((e) => app.notify(errorText(e), 'error'));
@@ -642,6 +645,8 @@
       picking = null;
       return;
     }
+    // En teléfono el panel ocupa el sitio del teclado.
+    if (tablet.phone) input?.blur();
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     picking = { x: rect.left - 8, y: rect.top - 12 };
   }
@@ -969,7 +974,8 @@
         return;
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    // El teclado de un teléfono no tiene Mayús+Intro: ahí Intro baja de línea.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !tablet.phone) {
       e.preventDefault();
       void send();
     } else if (e.key === 'Escape' && (editing || replyingTo)) {
@@ -1602,7 +1608,8 @@
     <p class="silenced" role="status"><Icon name="micOff" size={18} /> {silencedNote}</p>
   {/if}
   <div class="compose" hidden={silenced}>
-    {#if !thread}
+    <!-- En teléfono, un solo botón para las dos cosas: el sitio es para escribir. -->
+    {#if !thread && !tablet.phone}
     <button
       bind:this={artifactsBtn}
       class="extra"
@@ -1623,12 +1630,12 @@
       class:open={extras === 'attach'}
       type="button"
       onclick={() => (extras = extras === 'attach' ? null : 'attach')}
-      title={t('Adjuntar')}
-      aria-label={t('Adjuntar')}
+      title={plus ? t('Añadir') : t('Adjuntar')}
+      aria-label={plus ? t('Añadir') : t('Adjuntar')}
       aria-haspopup="menu"
       aria-expanded={extras === 'attach'}
     >
-      <Icon name="paperclip" size={20} />
+      <Icon name={plus ? 'plus' : 'paperclip'} size={20} />
     </button>
     <div class="bar">
     {#if mentionOptions.length > 0}
@@ -1796,6 +1803,10 @@
       <button
         class="send"
         type="submit"
+        onmousedown={(e) => {
+          // Sin esto se cerraría el teclado tras cada mensaje.
+          if (tablet.phone) e.preventDefault();
+        }}
         disabled={upload !== null || (staged.length === 0 && !draft.trim())}
         title={editing ? t('Guardar (Intro)') : t('Enviar (Intro)')}
         aria-label={editing ? t('Guardar cambios') : t('Enviar mensaje')}
@@ -1837,10 +1848,10 @@
 
 {#if extras === 'attach' && attachBtn}
   <ComposerMenu
-    title={t('Adjuntar')}
-    options={ATTACH}
+    title={plus ? t('Añadir') : t('Adjuntar')}
+    options={plus ? [...ATTACH, ...ARTIFACTS] : ATTACH}
     anchor={attachBtn}
-    onpick={(o) => pickFile(o.id)}
+    onpick={(o) => (ARTIFACTS.includes(o) ? openArtifact(o.id) : pickFile(o.id))}
     onclose={() => (extras = null)}
   />
 {:else if extras === 'artifacts' && artifactsBtn}
@@ -1881,7 +1892,8 @@
     ongif={(id) => sendPicked('sendGif', { id })}
     onclose={() => {
       picking = null;
-      input?.focus();
+      // En teléfono volvería a salir el teclado sin pedirlo.
+      if (!tablet.phone) input?.focus();
     }}
   />
 {/if}

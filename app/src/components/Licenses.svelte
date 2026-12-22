@@ -1,5 +1,6 @@
 <script lang="ts">
   // Las licencias de lo que friendzz usa de otros. Se piden al abrir la lista.
+  import { tablet } from '../lib/tablet.svelte';
   import { onMount } from 'svelte';
   import { openLink } from '../lib/api';
   import { t } from '../lib/i18n.svelte';
@@ -57,10 +58,12 @@
   onMount(() => back?.focus());
 </script>
 
-<button class="back" bind:this={back} onclick={onback}>
-  <Icon name="chevronLeft" size={16} />
-  {t('Acerca de')}
-</button>
+{#if !tablet.phone}
+  <button class="back" bind:this={back} onclick={onback}>
+    <Icon name="chevronLeft" size={16} />
+    {t('Acerca de')}
+  </button>
+{/if}
 <div class="intro">
   <span class="label">{t('Licencias de terceros')}</span>
   <p class="hint">{t('friendzz usa el trabajo de estos proyectos. Pulsa uno para leer su licencia.')}</p>
