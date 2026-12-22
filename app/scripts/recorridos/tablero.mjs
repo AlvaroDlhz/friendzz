@@ -1,6 +1,6 @@
 // El tablero con el dedo y con lápiz, mientras Leo cambia lo mismo a la vez.
 // necesita: app/src/lib/tablet.svelte.ts
-import { aviso, ok, recorrido, sleep, until } from './comun/recorrido.mjs';
+import { ok, recorrido, sleep, until } from './comun/recorrido.mjs';
 
 await recorrido(async ({ a, leo, T }) => {
   const items = async () =>
@@ -102,7 +102,7 @@ await recorrido(async ({ a, leo, T }) => {
   );
   await a.T('touchStart', [[600, 300]]);
   await linea(600, 300, b[0], b[1]);
-  await a.suelta();
+  await a.T('touchEnd', []);
   await sleep(500);
   await tool('/Lápiz|libre/');
   c = await n();
@@ -127,8 +127,9 @@ await recorrido(async ({ a, leo, T }) => {
   c = await n();
   await a.swipe(100, 220, 300, 230);
   ok(await esp(async () => (await n()) === c + 1), 'y el siguiente dedo dibuja');
-  // Un trazo rápido y, enseguida, un toque en la barra. Chrome 158 no genera el
-  // clic (sí en el 159), así que no es seguro que le pase a una tableta de verdad.
+  // Un trazo soltado en plena carrera y, enseguida, un toque en la barra. Si el
+  // lienzo no se queda con el movimiento del dedo (`drags`), Chrome 158 calcula una
+  // inercia que se come el toque.
   const antesDe = (await items()).map((x) => x.id);
   await a.T('touchStart', [[100, 480]]);
   await linea(100, 480, 450, 500);
@@ -137,9 +138,9 @@ await recorrido(async ({ a, leo, T }) => {
   await a.tap(
     `([...document.querySelectorAll('.board .toolbar button')].find(b=>/Rectángulo/.test(b.title)))`,
   );
-  aviso(
+  ok(
     /Rect/.test(await activa()) || `sigue elegida: ${await activa()}`,
-    'el toque que sigue a un trazo rápido se pierde',
+    'el toque que sigue a un trazo rápido llega',
   );
   await sleep(1500);
   await del((await items()).map((x) => x.id).filter((i) => !antesDe.includes(i)));
@@ -154,7 +155,7 @@ await recorrido(async ({ a, leo, T }) => {
     [700, 500, 1],
   ]);
   await linea(200, 260, 400, 270, 0, 8, [[700, 500, 1]]);
-  await a.suelta();
+  await a.T('touchEnd', []);
   await sleep(900);
   t = (await items()).sort((x, y) => x.z - y.z).at(-1);
   ok(
@@ -299,7 +300,7 @@ await recorrido(async ({ a, leo, T }) => {
   const f = [pt[0] + 4, pt[1] + 13];
   await a.T('touchStart', [[...f]]);
   await linea(...f, f[0] + 16, f[1], 0, 4);
-  await a.suelta();
+  await a.T('touchEnd', []);
   await sleep(900);
   const li = await cual(id(2));
   ok(

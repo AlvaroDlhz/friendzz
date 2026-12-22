@@ -1,0 +1,20 @@
+import {tableta,sleep,ok} from './tl.mjs';
+const a=await tableta();await a.size(1180,820);await a.run("localStorage.removeItem('friendzz.tablero.lapiz')");await a.load();
+await a.tap(a.boton('/^Prueba/'));await sleep(700);
+ok(await a.run('document.activeElement.tagName')!=='TEXTAREA','entrar en un canal no abre el teclado');
+const msg=`([...document.querySelectorAll('.msg .stack')].find(m=>/Podemos salir/.test(m.innerText)))`;
+const vis=()=>a.run(`(()=>{const t=${msg}.closest('.msg').querySelector('.tools');return !!t&&getComputedStyle(t).visibility==='visible'&&t.offsetWidth>0})()`);
+await a.run(`${msg}.scrollIntoView({block:'center'})`);await sleep(400);ok(!(await vis()),'los botones del mensaje empiezan escondidos');await a.tap(msg);ok(await vis(),'tocar un mensaje enseña sus botones');await a.shot('g-tocar');
+await a.hold(msg);await sleep(250);ok(await a.run(`!!document.querySelector('[role=menu]')`),'pulsación larga abre el menú y no se cierra al soltar');await a.shot('g-menu');
+await a.key('Escape');await sleep(200);
+await a.hold(`([...document.querySelectorAll('.rail .row')].find(b=>/Senderismo/.test(b.title)))`);ok(await a.run(`!!document.querySelector('[role=menu]')&&/general/.test(document.querySelector('.chat header').innerText)&&/Prueba/.test(document.querySelector('.sidebar header').innerText)`),'pulsación larga en un servidor abre su menú sin entrar');await a.key('Escape');await sleep(200);
+await a.tap('.opener.left');ok(await a.run(`document.querySelector('.rail').offsetWidth>250`),'el botón abre la barra de servidores con nombres');await a.shot('g-barra-h');await a.key('Escape');await sleep(300);ok(await a.run(`!document.documentElement.dataset.drawer&&document.activeElement.className.includes('opener')`),'Escape la cierra y devuelve el foco');
+await a.size(820,1180);
+const d=()=>a.run('document.documentElement.dataset.drawer??null');
+await a.swipe(200,500,420,510);ok(await d()==='left','deslizar a la derecha abre servidores');await a.swipe(300,500,100,505);ok(await d()===null,'deslizar al revés la cierra');
+await a.swipe(600,500,400,505);ok(await d()==='right','deslizar a la izquierda abre canales');await a.tap(a.boton('/^otro/'));await sleep(500);ok(await d()===null&&await a.run(`/otro/.test(document.querySelector('.chat header').innerText)`),'elegir canal cierra la barra');
+await a.swipe(8,500,300,505);ok(await d()===null,'desde el borde no hace nada (gesto de volver)');await a.swipe(300,300,310,600);ok(await d()===null,'desplazar en vertical no abre nada');
+// teclado: la altura encoge
+await a.tap('.opener.right');await a.tap(a.boton('/^general/'));await sleep(500);await a.tap('.composer textarea');await a.size(820,760,820,1180);await sleep(300);
+ok(await a.run(`(()=>{const s=document.querySelector('.chat .scroller');const c=document.querySelector('.composer').getBoundingClientRect();return s.scrollHeight-s.scrollTop-s.clientHeight<4&&c.bottom<=innerHeight&&document.activeElement.tagName==='TEXTAREA'})()`),'con el teclado, el chat sigue abajo y se ve la barra de escribir');await a.shot('g-teclado');
+console.log(a.errors.slice(0,5));process.exit(process.exitCode);

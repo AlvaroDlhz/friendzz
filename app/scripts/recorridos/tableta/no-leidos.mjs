@@ -1,0 +1,12 @@
+import {tableta,sleep,ok,until,D,BASE,NUEVA} from './tl.mjs';import {rmSync,symlinkSync} from 'node:fs';
+const R={base:BASE+'/dist',rama:NUEVA+'/dist'};const pon=(m)=>{rmSync(D+'/cambio/dist',{force:true});symlinkSync(R[m],D+'/cambio/dist')};
+const a=await tableta('antes');await a.raton(1440,900);
+const limpia=()=>a.run(`(async()=>{for(const r of await navigator.serviceWorker?.getRegistrations()??[])await r.unregister();for(const k of await caches.keys())await caches.delete(k)})()`);
+const abre=async(m)=>{pon(m);await a.send('Page.navigate',{url:`http://ana.localhost:${a.port}/`});await until('listo',()=>a.run(`!!document.querySelector('.shell')`),40);await limpia();await sleep(1500);await a.send('Page.navigate',{url:`http://ana.localhost:${a.port}/`});await sleep(300);await until('abre',()=>a.run(`!!document.querySelector('.shell')`),40);await sleep(2500);return a.run(`(document.querySelector('.rail').innerText.replace(/\\s+/g,' ').match(/P (\\d+) Prueba/)??[])[1]??'nada'`)};
+const px=`(()=>{const c=document.querySelector('.board canvas');if(!c)return -1;const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=0;i<d.length;i+=4)if(d[i]+d[i+1]+d[i+2]>200)n++;return n})()`;
+const tablero=async()=>{await a.run(`[...document.querySelectorAll('.rail .row')].find(b=>/Prueba/.test(b.textContent+b.title)).click()`);await sleep(800);await a.run(`[...document.querySelectorAll('.chat header .tabs button')].find(b=>/Tablero/.test(b.title+b.innerText)).click()`);const s=[];for(let i=0;i<20;i++){s.push(await a.run(px));await sleep(250)}return s};
+// Sin entrar al chat: el número no puede cambiar por cambiar de versión.
+const n1=await abre('base'),n2=await abre('rama'),n3=await abre('base');console.log('sin leer, sin entrar: main',n1,'· nueva',n2,'· main otra vez',n3);ok(n1!=='nada'&&n1===n2&&n2===n3,'cambiar de versión conserva los no leídos');
+const t={};for(const [k,m] of [['main','base'],['nueva','rama'],['main2','base'],['nueva2','rama']]){await abre(m);const s=await tablero();t[k]=s.at(-1);console.log(' tablero',k,s.slice(0,8).join(' '),'… final',s.at(-1))}
+const n4=await abre('base');console.log('sin leer tras entrar, en main:',n4);ok(t.main>0&&t.main===t.nueva&&t.main===t.main2&&t.main===t.nueva2,'el dibujo es el mismo en las dos versiones');for(const m of ['base','rama']){await abre(m);const v=await a.run(`[...document.scripts].some(s=>/compat/.test(s.src))?'nueva':'main'`);console.log('  comprobado: sirve',v)}
+console.log(a.errors.slice(0,5));process.exit(process.exitCode);

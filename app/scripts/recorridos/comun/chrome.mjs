@@ -55,10 +55,15 @@ export async function launch() {
     }
   });
   const file = join(dir, 'DevToolsActivePort');
-  const [port, route] = await until('que arranque Chrome', () => {
-    const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n') : [];
-    return lines.length > 1 && lines;
-  });
+  const [port, route] = await until(
+    'que arranque Chrome',
+    () => {
+      const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n') : [];
+      return lines.length > 1 && lines;
+      // En una máquina recién encendida, el primer arranque puede pasar de 20 s.
+    },
+    60,
+  );
   const ws = new WebSocket(`ws://127.0.0.1:${port}${route}`);
   await new Promise((ok, no) => ((ws.onopen = ok), (ws.onerror = no)));
   let next = 1;

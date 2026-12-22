@@ -241,7 +241,7 @@ async function hands(a, web, origin) {
     await sleep(300);
   };
   /** Levanta el dedo ya parado: Chrome 158 se come el toque que sigue a un
-   * dedo levantado en plena carrera (ver el aviso de tablero.mjs). */
+   * dedo levantado en plena carrera, salvo donde la app lo evita (tablero.mjs). */
   const suelta = async () => {
     await sleep(100);
     await T('touchEnd', []);
