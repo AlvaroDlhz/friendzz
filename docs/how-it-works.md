@@ -113,9 +113,16 @@ the computer's microphone and speakers; voice channels still work, in silence.
 ## Publishing (maintainers)
 
 ```bash
-app/scripts/deploy-web.sh           # a preview on Vercel
-app/scripts/deploy-web.sh --prod    # the main address
+app/scripts/deploy-web.sh              # a preview on Vercel
+app/scripts/deploy-web.sh --prod       # the main address
+app/scripts/deploy-web.sh --comprobar  # download and check, upload nothing
 ```
+
+Run it from the latest commit on `main`, once its checks are green. Nothing is
+compiled on your computer: the script downloads the site GitHub built for that
+exact commit, checks where it came from and uploads it. It needs `gh` signed in;
+the Vercel key stays on your computer. If GitHub is down, add `--aqui` ("here")
+to build and upload what is in your folder instead.
 
 There is nothing to install or update: everyone gets the new version when they
 reload. Before publishing, check that

@@ -1,6 +1,7 @@
 # Comprueba cada pull request y cada cambio en main: las pruebas del nodo, que
 # compile para el navegador, los tipos de la interfaz y las traducciones. En
-# main pasa además las pruebas largas, para no cargar el ordenador de nadie.
+# main pasa además las pruebas largas, para no cargar el ordenador de nadie, y
+# compila la web que luego se publica.
 name: CI
 
 on:
@@ -130,3 +131,57 @@ jobs:
       - name: Compila la web
         run: pnpm build
         working-directory: app
+
+  # La web optimizada, tal como se publica. app/scripts/deploy-web.sh la baja, ve
+  # que es la de su commit y la sube a Vercel desde el ordenador de quien
+  # publica: aquí no hay ninguna llave. Se compila de cero, sin nada guardado de
+  # otras pasadas.
+  publicable:
+    name: Web para publicar
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compilador para wasm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      # Tiene que coincidir con la versión de wasm-bindgen de Cargo.lock.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - run: app/scripts/build-wasm.sh
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+        working-directory: app
+      - run: pnpm build
+        working-directory: app
+      - name: Sin rutas privadas
+        run: app/scripts/check-paths.sh app/dist
+      # Las demás pruebas usan una compilación rápida: aquí se abre esta misma.
+      - name: Se abre
+        run: node app/scripts/recorridos/recargas.mjs app/dist app/dist "$RUNNER_TEMP/salida"
+        env:
+          PARTE: escritorio
+      - name: De qué commit sale
+        run: echo "$(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')" > origen.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-para-publicar
+          path: |
+            origen.txt
+            app/dist
+            target/wasm-con-nombres
+          if-no-files-found: error
+          retention-days: 30
