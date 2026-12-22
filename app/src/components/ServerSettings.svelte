@@ -9,6 +9,7 @@
   import { fold } from '../lib/emoji';
   import { DEFAULT_FILE_LIMIT, FILE_LIMITS, formatSize } from '../lib/files.svelte';
   import { copy } from '../lib/format';
+  import { Steps } from '../lib/phone.svelte';
   import { READY } from '../lib/ready';
   import { app, message as errorText, type ServerSection } from '../lib/state.svelte';
   import { account } from '../lib/account.svelte';
@@ -36,6 +37,9 @@
   const section = $derived(
     sections.some((s) => s.id === app.serverSection) ? app.serverSection : 'general',
   );
+
+  /** En teléfono, primero la lista; a «Invitaciones» se llega directamente. */
+  const steps = new Steps(app.serverSection === 'general');
 
   let busy = $state(false);
 
@@ -429,14 +433,22 @@
   }
 </script>
 
-<Modal title={t('Ajustes del servidor')} {onclose} wide>
-  <div class="layout">
+<Modal
+  title={steps.inside ? (sections.find((s) => s.id === section)?.label ?? '') : t('Ajustes del servidor')}
+  onback={steps.inside ? steps.back : undefined}
+  {onclose}
+  wide
+>
+  <div class="layout" data-step={steps.now}>
     <div class="nav" role="tablist" aria-label={t('Secciones')} aria-orientation="vertical">
       {#each sections as s (s.id)}
         <button
           role="tab"
           aria-selected={section === s.id}
-          onclick={() => (app.serverSection = s.id)}
+          onclick={() => {
+            app.serverSection = s.id;
+            steps.enter();
+          }}
         >
           {s.label}
         </button>

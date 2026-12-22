@@ -5,6 +5,7 @@
   import { initial } from '../lib/format';
   import type { Server } from '../lib/api';
   import { READY } from '../lib/ready';
+  import { tablet } from '../lib/tablet.svelte';
   import ComposerMenu, { type ComposerOption } from './ComposerMenu.svelte';
   import Icon from './Icon.svelte';
   import SponsorHeart from './SponsorHeart.svelte';
@@ -70,6 +71,7 @@
 </script>
 
 <nav class="rail" aria-label={t('Servidores')}>
+  {#if tablet.phone}<h1 class="phone-title">{t('Servidores')}</h1>{/if}
   <div class="top">
     <button class="row" class:active={app.view.kind !== 'server'} onclick={() => app.openHome()}>
       <span class="item plain">

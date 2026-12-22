@@ -11,6 +11,7 @@
   import { spell } from '../lib/spell.svelte';
   import { FONTS, LINE_HEIGHTS, SIZES, titleKey, words } from '../lib/wiki';
   import { BY_ID, COLORS, COMMANDS, SYMBOLS, type Cmd, type Screen, type Ui } from '../lib/wikiCommands';
+  import { tablet } from '../lib/tablet.svelte';
   import {
     commands,
     createEditor,
@@ -62,7 +63,8 @@
       return {};
     }
   })();
-  let nav = $state(saved.nav !== false);
+  // En teléfono el índice taparía media hoja: se abre desde «Vista».
+  let nav = $state(!tablet.phone && saved.nav !== false);
   let marks = $state(saved.marks === true);
   let zoom = $state(ZOOMS.includes(saved.zoom as number) ? (saved.zoom as number) : 1);
   let focus = $state(false);

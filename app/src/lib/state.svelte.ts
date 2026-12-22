@@ -123,6 +123,13 @@ class AppState {
   members = $state<Member[]>([]);
 
   view = $state<View>({ kind: 'home' });
+  /**
+   * Al entrar en un servidor se abre también un canal. En teléfono no: antes se
+   * ve la lista, y abrirlo sin verlo lo daría por leído.
+   */
+  opensChannel = true;
+  /** Se está entrando en un canal concreto de un servidor que aún carga. */
+  entering = $state(false);
   messages = $state<Message[]>([]);
   messagesLoading = $state(false);
   hasOlder = $state(false);
@@ -181,6 +188,8 @@ class AppState {
   serverSection = $state<ServerSection>('general');
   /** Sección de los ajustes del programa que se abre o está abierta. */
   settingsSection = $state<SettingsSection>('profile');
+  /** En teléfono: abrir Ajustes por la lista de secciones y no por una. */
+  settingsList = false;
   toast = $state<{
     text: string;
     kind: 'ok' | 'error';
@@ -341,8 +350,10 @@ class AppState {
         const first = channels.find((c) => c.kind === 'text');
         // Sin canal abierto, o con uno que se acaba de eliminar, se abre el primero.
         const open = this.view.channel;
-        if ((!open || !channels.some((c) => c.id === open)) && first) {
-          await this.openChannel(first.id);
+        if (!open || !channels.some((c) => c.id === open)) {
+          if (first && this.opensChannel) await this.openChannel(first.id);
+          // El que se estaba leyendo ya no está: se vuelve a la lista.
+          else if (open) this.leaveChannel();
         }
       }
     }
@@ -504,8 +515,17 @@ class AppState {
     await this.#loadMessages();
   }
 
-  async openServer(server: string) {
+  /** Del canal a la lista de canales, sin salir del servidor. */
+  leaveChannel() {
+    if (this.view.kind !== 'server') return;
+    this.view = { kind: 'server', server: this.view.server, channel: null };
+    this.messages = [];
+    this.thread = null;
+  }
+
+  async openServer(server: string, enter = this.opensChannel) {
     if (this.view.kind === 'server' && this.view.server === server) return;
+    this.entering = enter;
     this.view = { kind: 'server', server, channel: null };
     this.channels = [];
     this.members = [];
@@ -523,9 +543,12 @@ class AppState {
       const remembered = this.#lastChannel[server];
       const text = channels.filter((c) => c.kind === 'text');
       const target = text.find((c) => c.id === remembered) ?? text[0];
-      if (target) await this.openChannel(target.id);
+      if (target && enter) await this.openChannel(target.id);
     } catch (e) {
       this.notify(message(e), 'error');
+    } finally {
+      // Si mientras cargaba se ha ido a otro servidor, manda ese.
+      if (this.view.kind !== 'server' || this.view.server === server) this.entering = false;
     }
   }
 
@@ -543,7 +566,7 @@ class AppState {
       return;
     }
     this.#lastChannel[server] = channel;
-    await this.openServer(server);
+    await this.openServer(server, true);
   }
 
   #chatArgs(): { chat: string; channel?: string } | null {

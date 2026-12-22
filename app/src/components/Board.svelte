@@ -98,6 +98,8 @@
   const BAR_KEY = 'friendzz.tablero.barra';
 
   function savedEdge(): Edge {
+    // En teléfono ocupa todo el ancho de abajo: no hay otra orilla donde quepa.
+    if (tablet.phone) return 'bottom';
     try {
       const saved = localStorage.getItem(BAR_KEY) as Edge | null;
       if (saved && EDGES.includes(saved)) return saved;

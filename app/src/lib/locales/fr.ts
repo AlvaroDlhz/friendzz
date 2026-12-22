@@ -1105,6 +1105,12 @@ const messages: Messages = {
   'Pantalla de {name}': 'Écran de {name}',
   'Salir de pantalla completa': 'Quitter le plein écran',
   'Pantalla completa': 'Plein écran',
+  'Desde el navegador de un teléfono no se puede compartir la pantalla. La de los demás sí se ve.':
+    'Le navigateur d’un téléphone ne permet pas de partager l’écran. Vous voyez quand même celui des autres.',
+  'Subraya en rojo lo que parece mal escrito. Las sugerencias salen al tocar la palabra.':
+    'Souligne en rouge ce qui semble mal écrit. Touchez le mot pour voir les suggestions.',
+  'No has ocultado ninguno. Para quitar un servidor de tu lista, mantenlo pulsado.':
+    'Vous n’en avez masqué aucun. Pour retirer un serveur de votre liste, maintenez-le appuyé.',
   'Compartir pantalla': 'Partager l\'écran',
   'Elige qué pantalla verán los demás en la llamada.': 'Choisissez l\'écran que les autres verront pendant l\'appel.',
   'Pantalla {n}': 'Écran {n}',
@@ -1672,6 +1678,8 @@ const messages: Messages = {
   'Permitir los avisos': 'Autoriser les notifications',
   'En iPad, los avisos solo llegan si abres friendzz desde la pantalla de inicio. Allí empieza con un perfil nuevo. Este se queda aquí y puede borrarse si dejas de entrar por el navegador.':
     'Sur iPad, les notifications n\'arrivent que si vous ouvrez friendzz depuis l\'écran d\'accueil. Là, il démarre avec un nouveau profil. Celui-ci reste ici et peut être effacé si vous n\'ouvrez plus friendzz dans le navigateur.',
+  'Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.':
+    'Ce navigateur est trop ancien et ne peut pas enregistrer vos données. Mettez-le à jour et revenez.',
   'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
     'Cela prend plus de temps que d\'habitude. Si rien n\'avance, faites une capture de cet écran.',
 
@@ -1679,6 +1687,13 @@ const messages: Messages = {
   'Color y grosor': 'Couleur et épaisseur',
   'Dibujar también con el dedo': 'Dessiner aussi avec le doigt',
   'Ahora dibuja el lápiz y el dedo mueve la vista.': 'Désormais, le stylet dessine et le doigt déplace la vue.',
+
+  // Teléfono
+  'Sin conexión a internet. Lo que escribas se guarda aquí y saldrá cuando vuelva.': 'Pas de connexion à Internet. Ce que vous écrivez est gardé ici et partira à son retour.',
+  'friendzz estaba en pausa. Los mensajes pendientes pueden tardar unos segundos en llegar.': 'friendzz était en pause. Les messages en attente peuvent mettre quelques secondes à arriver.',
+  'Los mensajes llegan con friendzz abierto': 'Les messages arrivent quand friendzz est ouvert',
+  'Si cierras el navegador o cambias de app, no llegan mensajes ni avisos. Al volver, los pendientes llegan cuando esté conectado alguien que los tenga.': 'Si vous fermez le navigateur ou changez d’application, aucun message ni notification n’arrive. À votre retour, les messages en attente arrivent dès qu’une personne qui les a est connectée.',
+  'Un canal de friendzz en un teléfono, con mensajes': 'Un salon de friendzz sur un téléphone, avec des messages',
 };
 
 export default messages;
