@@ -15,6 +15,7 @@
 #
 # Desde una rama que aún no tiene esta versión de la orden:
 #
+#   git fetch -q origin main
 #   bash <(git show origin/main:app/scripts/prueba-en-github.sh) tablero
 #
 # EL REPOSITORIO ES PÚBLICO: lo que se prueba queda a la vista en una rama
