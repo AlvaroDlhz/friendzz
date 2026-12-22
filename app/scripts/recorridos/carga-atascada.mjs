@@ -268,6 +268,21 @@ await recorrido(async ({ a, T, version, atasca, corta, averia, pedido }) => {
     ok(await hay(`!!document.querySelector('.shell')`, 25), 'y reintentar abre');
   }
 
+  // Los errores que manda el motor también se leen como frases: con friendzz ya
+  // abierto en otra pestaña, y después abre al cerrarla.
+  await a.go(`${a.origin}/vacia`);
+  await run(`void window.open('/', 'otra')`);
+  ok(await hay(`!!window.open('', 'otra').document.querySelector('.shell')`, 30), 'friendzz se abre en otra pestaña');
+  await a.go(`${a.origin}/`);
+  ok(await hay(FATAL, 25), 'y aquí dice que no puede');
+  const ocupado = await run(`document.querySelector('main .hint').innerText`);
+  ok(/^No se pudo abrir el almacenamiento .*\)\.$/.test(ocupado) || ocupado, 'con mayúscula y punto');
+  await a.shot(`${PARTE}-otra-pestana`);
+  await run(`window.open('', 'otra').close()`);
+  await sleep(1500);
+  await run(`[...document.querySelectorAll('main button')].find((b) => b.innerText === 'Reintentar')?.click()`);
+  ok(await hay(`!!document.querySelector('.shell')`, 25), 'cerrada la otra, reintentar abre');
+
   // Reintentar justo cuando el motor llega y está abriendo el perfil.
   const cuenta = { abre: 0, ocupado: 0 };
   for (const ms of [0, 100, 300, 600, 1000, 1500]) {

@@ -135,3 +135,9 @@ export function playingFor(activity: Activity, now = Date.now()): string {
   if (minutes < 60) return tn(minutes, 'desde hace {n} minuto', 'desde hace {n} minutos');
   return tn(Math.floor(minutes / 60), 'desde hace {n} hora', 'desde hace {n} horas');
 }
+
+/** Un error del motor, que llega en minúscula y sin punto, escrito como una frase. El nombre de la app va siempre en minúscula. */
+export function sentence(text: string): string {
+  const first = text.startsWith('friendzz') ? text : text.charAt(0).toLocaleUpperCase() + text.slice(1);
+  return /[.!?…]$/.test(first) ? first : `${first}.`;
+}

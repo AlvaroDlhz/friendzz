@@ -33,6 +33,7 @@
   import { about, appleWebKit } from './lib/device';
   import { failDetail } from './lib/web/client';
   import { dataAtRisk } from './lib/homeScreen';
+  import { sentence } from './lib/format';
   import { forced, hasProfile, preloadEngine, rememberProfile, retrying, retryStart } from './lib/landing';
   import { callVideo } from './lib/video.svelte';
   import Skeleton from './components/Skeleton.svelte';
@@ -162,7 +163,7 @@
           {#if tablet.phone && !canStore}
             {t('Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.')}
           {:else}
-            {app.fatal}
+            {sentence(app.fatal)}
           {/if}
         </p>
         {#if about()}<p class="hint about">{[about(), failDetail].filter(Boolean).join(' · ')}</p>{/if}
