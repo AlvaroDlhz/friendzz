@@ -1,6 +1,7 @@
 // La página habla con el nodo del navegador (ver `worker.ts`) como si
 // fuera el de escritorio: órdenes que devuelven una promesa y eventos.
 
+import { attachments } from './attachments.svelte';
 import { startAudio, stopAudio } from './audio';
 import { capturing, startCapture, stopCapture, type SendFrame } from './capture';
 import type { FromWorker, ToWorker } from './worker';
@@ -15,6 +16,16 @@ export interface FileChunk {
   to: number;
   body: Uint8Array;
 }
+
+/** Lo más que la app espera a `sw.js` antes de abrir, desde que empieza a cargar. */
+const SW_WAIT = 3000;
+/** Los intentos de registrarlo si falla: a los 2 s, 4 s, 8 s… */
+const SW_TRIES = 6;
+
+/** Lo que llega cuando la descarga del motor falla o se corta: del navegador o, si el servidor da un error, de wasm-bindgen. */
+const CUT = /^(TypeError.*(fetch|network|load failed|HTTP status)|Error: failed to fetch Wasm)/i;
+const CUT_TEXT =
+  'La descarga no se completó. Mira si tienes conexión y reintenta: no se borra nada.';
 
 let worker: Worker | null = null;
 let ready: Promise<void> | null = null;
@@ -40,7 +51,10 @@ function boot(): Promise<void> {
           break;
         case 'failed':
           failDetail = msg.detail ?? '';
-          reject(new Error(msg.error));
+          if (CUT.test(msg.error)) {
+            failDetail = msg.error;
+            reject(new Error(CUT_TEXT));
+          } else reject(new Error(msg.error));
           break;
         case 'video':
           for (const l of videoListeners) l(msg.data);
@@ -65,10 +79,13 @@ function boot(): Promise<void> {
         }
       }
     };
-    worker!.onerror = (e) => reject(new Error(e.message || 'el nodo no pudo arrancar'));
+    // Sin mensaje es que no bajó el propio programa del worker.
+    worker!.onerror = (e) => reject(new Error(e.message || CUT_TEXT));
   });
-  // Sin el service worker los adjuntos no se ven, pero lo demás funciona.
-  ready = Promise.all([ready, serveFiles().catch(() => {})]).then(() => {});
+  // Se espera un poco a `sw.js` para que los adjuntos salgan desde el principio.
+  // Si su descarga se atasca, la app abre igual y ellos salen cuando llegue.
+  const late = new Promise<void>((resolve) => setTimeout(resolve, SW_WAIT));
+  ready = Promise.all([ready, Promise.race([serveFiles(), late])]).then(() => {});
   return ready;
 }
 
@@ -151,10 +168,14 @@ export function webEvents(handler: (data: string) => void): void {
 /**
  * Pone en marcha `sw.js`, que da a cada adjunto una dirección
  * (`archivo/<id>`) para `<img>` y `<video>`, y le contesta lo que pida.
+ * Termina cuando la página está a su cargo, que puede ser nunca.
  */
-async function serveFiles(): Promise<void> {
+function serveFiles(): Promise<void> {
   const sw = navigator.serviceWorker;
-  if (!sw) return;
+  if (!sw) {
+    attachments.failed = true;
+    return Promise.resolve();
+  }
   sw.addEventListener('message', (e: MessageEvent) => {
     const msg = e.data;
     const port = e.ports[0];
@@ -169,16 +190,34 @@ async function serveFiles(): Promise<void> {
     );
   });
   sw.startMessages();
-  const base = import.meta.env.BASE_URL;
-  const reg = await sw.register(`${base}sw.js`, { scope: base });
-  if (sw.controller) return;
-  // La primera vez, o tras una recarga forzada, la página aún no está a su
-  // cargo: se le pide que la tome y se espera un poco.
-  await new Promise<void>((resolve) => {
-    sw.addEventListener('controllerchange', () => resolve(), { once: true });
-    (reg.active ?? reg.installing ?? reg.waiting)?.postMessage('claim');
-    setTimeout(resolve, 3000);
+  const taken = new Promise<void>((resolve) => {
+    const look = () => {
+      if (!sw.controller) return;
+      attachments.served = true;
+      resolve();
+    };
+    sw.addEventListener('controllerchange', look);
+    look();
   });
+  void register(sw);
+  return taken;
+}
+
+async function register(sw: ServiceWorkerContainer): Promise<void> {
+  const base = import.meta.env.BASE_URL;
+  for (let i = 1; i <= SW_TRIES; i++) {
+    try {
+      const reg = await sw.register(`${base}sw.js`, { scope: base });
+      // La primera vez, o tras una recarga forzada, la página aún no está a su
+      // cargo: se le pide que la tome.
+      if (!sw.controller) (reg.active ?? reg.installing ?? reg.waiting)?.postMessage('claim');
+      return;
+    } catch {
+      if (i < SW_TRIES) await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** i));
+    }
+  }
+  // Sin él no se ven los stickers ni las fotos en grande dentro del chat; lo demás funciona.
+  attachments.failed = true;
 }
 
 /** Las imágenes de vídeo de la llamada, como las da el escritorio. */

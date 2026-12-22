@@ -216,7 +216,6 @@ const messages: Messages = {
   'el nombre debe tener entre 1 y 64 caracteres': 'le nom doit comporter entre 1 et 64 caractères',
   'El orden y los nombres cambian para todos los miembros.':
     'L\'ordre et les noms changent pour tous les membres.',
-  'el nodo no pudo arrancar': 'le nœud n\'a pas pu démarrer',
   'el servidor es tuyo: no puedes salir de él': 'le serveur est à toi : tu ne peux pas le quitter',
   'El servidor es tuyo: no puedes salir de él.':
     'Le serveur est à toi : tu ne peux pas le quitter.',
@@ -1680,8 +1679,16 @@ const messages: Messages = {
     'Sur iPad, les notifications n\'arrivent que si vous ouvrez friendzz depuis l\'écran d\'accueil. Là, il démarre avec un nouveau profil. Celui-ci reste ici et peut être effacé si vous n\'ouvrez plus friendzz dans le navigateur.',
   'Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.':
     'Ce navigateur est trop ancien et ne peut pas enregistrer vos données. Mettez-le à jour et revenez.',
-  'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
-    'Cela prend plus de temps que d\'habitude. Si rien n\'avance, faites une capture de cet écran.',
+  'Preparando friendzz…':
+    'Préparation de friendzz…',
+  'La primera vez tarda un poco más.':
+    'La première fois prend un peu plus de temps.',
+  'Está tardando más de lo normal. Si tu conexión es lenta, espera un poco más. Si no avanza, reintenta: no se borra nada.':
+    'Cela prend plus de temps que d’habitude. Si votre connexion est lente, attendez encore un peu. Si rien n’avance, réessayez : rien n’est supprimé.',
+  'La descarga no se completó. Mira si tienes conexión y reintenta: no se borra nada.':
+    'Le téléchargement est resté incomplet. Vérifiez votre connexion et réessayez : rien n’est supprimé.',
+  'Si sigue igual, haz una captura de esta pantalla.':
+    'Si rien ne change, faites une capture de cet écran.',
 
   // Tableta
   'Color y grosor': 'Couleur et épaisseur',

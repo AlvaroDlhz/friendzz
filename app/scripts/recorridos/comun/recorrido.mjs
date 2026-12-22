@@ -53,7 +53,8 @@ const TYPES = {
 async function serve() {
   const config = new URL('../../../vercel.json', import.meta.url);
   const headers = JSON.parse(readFileSync(config)).headers.find((h) => h.source === '/(.*)').headers;
-  const box = { dist: rama };
+  // `hold`: lo que coincida se queda sin contestar hasta soltarlo. `asked`: lo pedido.
+  const box = { dist: rama, broken: null, hold: null, held: [], cut: [], asked: [] };
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     for (const h of headers) res.setHeader(h.key, h.value);
@@ -62,10 +63,17 @@ async function serve() {
       res.setHeader('Content-Type', TYPES['.html']);
       return res.end('<!doctype html><title>prueba</title>');
     }
+    box.asked.push(path);
     const file = join(box.dist, normalize(path === '/' ? '/index.html' : path));
     if (!file.startsWith(box.dist) || !existsSync(file)) return res.writeHead(404).end();
     res.setHeader('Content-Type', TYPES[extname(file)] ?? 'application/octet-stream');
-    res.end(readFileSync(file));
+    if (box.broken?.test(path)) return res.writeHead(503).end();
+    const send = () => res.end(readFileSync(file));
+    if (!box.hold?.test(path)) return send();
+    // Llegan las cabeceras y nada más, como una descarga atascada.
+    res.flushHeaders();
+    box.held.push(send);
+    box.cut.push(() => res.destroy());
   });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   box.port = server.address().port;
@@ -301,6 +309,25 @@ export async function recorrido(steps) {
       T: at,
       /** Cambia la versión que se sirve; vale desde la siguiente carga. */
       version: (name) => (web.dist = name === 'base' ? base : rama),
+      /** Atasca las descargas que coincidan. Devuelve cómo soltarlas. */
+      atasca: (hold) => {
+        web.hold = hold;
+        return () => {
+          web.hold = null;
+          web.cut.length = 0;
+          for (const send of web.held.splice(0)) send();
+        };
+      },
+      /** El servidor contesta con un error a lo que coincida; sin nada, vuelve a ir bien. */
+      averia: (re = null) => (web.broken = re),
+      /** Corta a medias las que estén atascadas. */
+      corta: () => {
+        web.hold = null;
+        web.held.length = 0;
+        for (const cut of web.cut.splice(0)) cut();
+      },
+      /** Lo que se ha pedido al servidor desde la última vez que se preguntó. */
+      pedido: () => web.asked.splice(0),
       permiso: (name) =>
         a.send('Browser.setPermission', { permission: { name }, setting: 'granted', origin }),
     });

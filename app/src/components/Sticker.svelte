@@ -3,6 +3,7 @@
   // La imagen de un sticker, o cómo va su descarga si aún no está aquí.
   import { call, fileUrl } from '../lib/api';
   import { transfers } from '../lib/files.svelte';
+  import { attachments } from '../lib/web/attachments.svelte';
   import Icon from './Icon.svelte';
   import Skeleton from './Skeleton.svelte';
 
@@ -20,6 +21,7 @@
   const transfer = $derived(transfers[id]);
   const here = $derived(ready || transfer?.state === 'ready');
   const failed = $derived(!here && transfer?.state === 'failed');
+  const url = $derived(fileUrl(id));
   let broken = $state(false);
 
   /** Vuelve a pedirlo, por si ahora hay alguien conectado que lo tenga. */
@@ -28,8 +30,12 @@
   }
 </script>
 
-{#if here && !broken}
-  <img src={fileUrl(id)} alt={name} draggable="false" loading="lazy" onerror={() => (broken = true)} />
+{#if here && !broken && url}
+  <img src={url} alt={name} draggable="false" loading="lazy" onerror={() => (broken = true)} />
+{:else if here && !broken && attachments.failed}
+  <span class="missing" title={t('No se pudo leer el archivo.')}>
+    <Icon name="image" size={22} />
+  </span>
 {:else if failed || broken}
   <span class="missing" title={t('No disponible ahora: nadie conectado lo tiene')}>
     <Icon name="image" size={22} />

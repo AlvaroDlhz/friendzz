@@ -78,7 +78,7 @@
       <div class="tile">
         <button class="gif" onclick={() => pick(gif)} title={name} aria-label={t('Enviar el GIF {name}', { name })}>
           {#if here(gif.file)}
-            <img src={fileUrl(gif.file.id)} alt="" loading="lazy" draggable="false" />
+            <img src={fileUrl(gif.file.id) ?? gif.file.thumb} alt="" loading="lazy" draggable="false" />
           {:else if gif.file.thumb}
             <img class="pending" src={gif.file.thumb} alt="" draggable="false" />
             <span class="get"><Icon name="download" size={18} /></span>

@@ -3,7 +3,7 @@
   import { t } from '../lib/i18n.svelte';
   // Visor de una imagen o un vídeo ya descargado, con paso a los demás del
   // chat. Ocupa la ventana menos su barra, que sigue sirviendo para moverla.
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { fileUrl, inTauri, type FileInfo } from '../lib/api';
   import { formatSize, readBlob, save } from '../lib/files.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
@@ -48,7 +48,9 @@
     const current = file;
     let alive = true;
     let made: string | null = null;
-    url = fileUrl(current.id);
+    // Sin seguirla: si llega con el visor abierto, no se empieza de nuevo.
+    const address = untrack(() => fileUrl(current.id));
+    url = address ?? null;
     error = '';
     loaded = false;
     // Si la vista web no sabe cargarlo así, se lee entero como antes.
@@ -66,6 +68,7 @@
         },
       );
     };
+    if (!address) retry();
     return () => {
       alive = false;
       retry = null;

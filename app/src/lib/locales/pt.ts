@@ -217,7 +217,6 @@ const messages: Messages = {
   'el nombre debe tener entre 1 y 64 caracteres': 'o nome deve ter entre 1 e 64 caracteres',
   'El orden y los nombres cambian para todos los miembros.':
     'A ordem e os nomes mudam para todos os membros.',
-  'el nodo no pudo arrancar': 'o nó não conseguiu iniciar',
   'el servidor es tuyo: no puedes salir de él': 'o servidor é seu: você não pode sair dele',
   'El servidor es tuyo: no puedes salir de él.': 'O servidor é seu: você não pode sair dele.',
   'el servidor necesita al menos un canal de texto':
@@ -1666,8 +1665,16 @@ const messages: Messages = {
     'No iPad, os avisos só chegam se você abrir o friendzz pela tela de início. Lá ele começa com um perfil novo. Este fica aqui e pode ser apagado se você deixar de entrar pelo navegador.',
   'Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.':
     'Este navegador é antigo e não consegue guardar seus dados. Atualize-o e volte a entrar.',
-  'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
-    'Está demorando mais do que o normal. Se não avançar, faça uma captura desta tela.',
+  'Preparando friendzz…':
+    'Preparando o friendzz…',
+  'La primera vez tarda un poco más.':
+    'A primeira vez demora um pouco mais.',
+  'Está tardando más de lo normal. Si tu conexión es lenta, espera un poco más. Si no avanza, reintenta: no se borra nada.':
+    'Está demorando mais do que o normal. Se sua conexão for lenta, espere mais um pouco. Se não avançar, tente de novo: nada é apagado.',
+  'La descarga no se completó. Mira si tienes conexión y reintenta: no se borra nada.':
+    'O download não foi concluído. Verifique sua conexão e tente de novo: nada é apagado.',
+  'Si sigue igual, haz una captura de esta pantalla.':
+    'Se continuar igual, faça uma captura desta tela.',
 
   // Tableta
   'Color y grosor': 'Cor e espessura',

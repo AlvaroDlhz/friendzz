@@ -5,6 +5,7 @@ import { t } from './i18n.svelte';
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { webCall, webEvents } from './web/client';
+import { attachments } from './web/attachments.svelte';
 
 /** Estado que elijo yo. */
 export type OwnStatus = 'online' | 'away' | 'dnd' | 'invisible';
@@ -526,12 +527,13 @@ export const devBase = `http://127.0.0.1:${devPort}`;
 
 /**
  * Dirección de la que la vista web puede cargar un adjunto ya descargado.
- * El nodo lo sirve por tramos, así que un vídeo no se carga entero.
+ * El nodo lo sirve por tramos, así que un vídeo no se carga entero. En el
+ * navegador puede no haberla todavía: al leerla en un componente, llega sola.
  */
-export function fileUrl(id: string): string {
+export function fileUrl(id: string): string | undefined {
   if (inTauri) return convertFileSrc(id, 'media');
   // En el navegador lo sirve `public/sw.js`.
-  if (inWeb) return `${import.meta.env.BASE_URL}archivo/${id}`;
+  if (inWeb) return attachments.served ? `${import.meta.env.BASE_URL}archivo/${id}` : undefined;
   return `${devBase}/file/${id}`;
 }
 

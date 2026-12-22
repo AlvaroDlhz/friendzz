@@ -214,7 +214,6 @@ const messages: Messages = {
   'el nombre debe tener entre 1 y 64 caracteres': 'the name must be between 1 and 64 characters',
   'El orden y los nombres cambian para todos los miembros.':
     'The order and the names change for all members.',
-  'el nodo no pudo arrancar': 'the node couldn\'t start',
   'el servidor es tuyo: no puedes salir de él': 'the server is yours: you can\'t leave it',
   'El servidor es tuyo: no puedes salir de él.': 'The server is yours: you can\'t leave it.',
   'el servidor necesita al menos un canal de texto': 'the server needs at least one text channel',
@@ -1661,8 +1660,16 @@ const messages: Messages = {
     'On iPad, notifications only arrive if you open friendzz from the Home Screen. It starts there with a new profile. This one stays here, and it may be deleted if you stop opening friendzz in the browser.',
   'Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.':
     'This browser is out of date and can\'t store your data. Update it and come back.',
-  'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
-    'This is taking longer than usual. If it doesn\'t move on, take a screenshot of this screen.',
+  'Preparando friendzz…':
+    'Getting friendzz ready…',
+  'La primera vez tarda un poco más.':
+    'The first time takes a little longer.',
+  'Está tardando más de lo normal. Si tu conexión es lenta, espera un poco más. Si no avanza, reintenta: no se borra nada.':
+    'This is taking longer than usual. If your connection is slow, wait a little longer. If it doesn’t move on, try again: nothing gets deleted.',
+  'La descarga no se completó. Mira si tienes conexión y reintenta: no se borra nada.':
+    'It couldn’t be downloaded completely. Check your connection and try again: nothing gets deleted.',
+  'Si sigue igual, haz una captura de esta pantalla.':
+    'If it stays the same, take a screenshot of this screen.',
 
   // Tableta
   'Color y grosor': 'Color and thickness',

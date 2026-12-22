@@ -18,6 +18,7 @@
   import TabletBars from './components/TabletBars.svelte';
   import TabletHint from './components/TabletHint.svelte';
   import Titlebar from './components/Titlebar.svelte';
+  import Updating from './components/Updating.svelte';
   import UpdateBanner from './components/UpdateBanner.svelte';
   import AccountBanner from './components/AccountBanner.svelte';
   import AccountDialogs from './components/AccountDialogs.svelte';
@@ -32,7 +33,7 @@
   import { about, appleWebKit } from './lib/device';
   import { failDetail } from './lib/web/client';
   import { dataAtRisk } from './lib/homeScreen';
-  import { forced, hasProfile, preloadEngine, rememberProfile } from './lib/landing';
+  import { forced, hasProfile, preloadEngine, rememberProfile, retrying, retryStart } from './lib/landing';
   import { callVideo } from './lib/video.svelte';
   import Skeleton from './components/Skeleton.svelte';
   import { spell } from './lib/spell.svelte';
@@ -88,9 +89,8 @@
    * y iPhone, entre la portada y la app, el consejo de instalarla.
    */
   let stage = $state<'checking' | 'landing' | 'homeScreen' | 'app'>('checking');
-
-  /** Fuera de la computadora, si el motor tarda mucho se dice en qué aparato. */
-  let slow = $state(false);
+  /** Aquí no se había abierto nunca: el arranque tarda más y se avisa. */
+  let first = $state(false);
 
   /**
    * Los móviles que no se actualizan no saben guardar los datos. El motor lo
@@ -101,7 +101,6 @@
   /** Arranca el motor y la app. */
   function start() {
     stage = 'app';
-    if (about()) setTimeout(() => (slow = true), 20_000);
     void app.init();
     callVideo.start();
     void updates.init();
@@ -128,8 +127,11 @@
   onMount(() => {
     // La portada es de la web; el escritorio y el modo `?api` van directos.
     if (!inWeb) return start();
-    void (forced ? Promise.resolve(false) : hasProfile()).then((found) => {
-      if (found) return start();
+    // Al reintentar ya se había pasado de la portada: se sigue donde iba.
+    const again = retrying();
+    void hasProfile().then((found) => {
+      first = !found;
+      if (again || (found && !forced)) return start();
       stage = 'landing';
       preloadEngine();
     });
@@ -164,16 +166,10 @@
           {/if}
         </p>
         {#if about()}<p class="hint about">{[about(), failDetail].filter(Boolean).join(' · ')}</p>{/if}
-        <button class="btn quiet" onclick={() => location.reload()}>{t('Reintentar')}</button>
+        <button class="btn quiet" onclick={retryStart}>{t('Reintentar')}</button>
       </main>
     {:else if !app.ready}
-      <main class="center">
-        <span class="spinner"></span>
-        {#if slow}
-          <p class="hint">{t('Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.')}</p>
-          <p class="hint about">{about()}</p>
-        {/if}
-      </main>
+      <Updating {first} />
     {:else if READY.devices && account.removedHere}
       <DeviceRemoved />
     {:else if READY.devices && account.joining}

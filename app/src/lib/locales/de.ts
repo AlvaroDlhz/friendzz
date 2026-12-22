@@ -217,7 +217,6 @@ const messages: Messages = {
     'der Name muss zwischen 1 und 64 Zeichen lang sein',
   'El orden y los nombres cambian para todos los miembros.':
     'Reihenfolge und Namen ändern sich für alle Mitglieder.',
-  'el nodo no pudo arrancar': 'der Knoten konnte nicht starten',
   'el servidor es tuyo: no puedes salir de él':
     'der Server gehört dir: du kannst ihn nicht verlassen',
   'El servidor es tuyo: no puedes salir de él.':
@@ -1682,8 +1681,16 @@ const messages: Messages = {
     'Auf dem iPad kommen Benachrichtigungen nur an, wenn du friendzz vom Home-Bildschirm öffnest. Dort beginnt es mit einem neuen Profil. Dieses bleibt hier und kann gelöscht werden, wenn du friendzz nicht mehr im Browser öffnest.',
   'Este navegador es antiguo y no puede guardar tus datos. Actualízalo y vuelve a entrar.':
     'Dieser Browser ist veraltet und kann deine Daten nicht speichern. Aktualisiere ihn und komm dann zurück.',
-  'Está tardando más de lo normal. Si no avanza, haz una captura de esta pantalla.':
-    'Das dauert länger als sonst. Wenn es nicht weitergeht, mach ein Bildschirmfoto von dieser Seite.',
+  'Preparando friendzz…':
+    'friendzz wird vorbereitet…',
+  'La primera vez tarda un poco más.':
+    'Beim ersten Mal dauert es etwas länger.',
+  'Está tardando más de lo normal. Si tu conexión es lenta, espera un poco más. Si no avanza, reintenta: no se borra nada.':
+    'Das dauert länger als sonst. Wenn deine Verbindung langsam ist, warte noch etwas. Wenn es nicht weitergeht, versuch es erneut: Es wird nichts gelöscht.',
+  'La descarga no se completó. Mira si tienes conexión y reintenta: no se borra nada.':
+    'Es konnte nicht vollständig geladen werden. Prüfe deine Verbindung und versuche es erneut: Es wird nichts gelöscht.',
+  'Si sigue igual, haz una captura de esta pantalla.':
+    'Wenn es so bleibt, mach ein Bildschirmfoto von dieser Seite.',
 
   // Tableta
   'Color y grosor': 'Farbe und Stärke',

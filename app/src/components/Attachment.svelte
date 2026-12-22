@@ -70,6 +70,7 @@
       file.mime !== 'image/gif' &&
       file.size <= 10 * 1024 * 1024,
   );
+  const url = $derived(fileUrl(file.id));
   /** El archivo cuyo original no se pudo enseñar: se queda la miniatura. */
   let broken = $state<string | null>(null);
   /** Con el original a la vista sobra la miniatura, que asomaría por debajo. */
@@ -140,9 +141,9 @@
   >
     {#if file.thumb && (file.trusted || ready)}
       <img class:under={shown === file.id} src={file.thumb} alt="" draggable="false" onload={measure} />
-      {#if sharp && broken !== file.id}
+      {#if sharp && broken !== file.id && url}
         <img
-          src={fileUrl(file.id)}
+          src={url}
           alt=""
           draggable="false"
           loading="lazy"

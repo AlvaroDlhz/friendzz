@@ -48,6 +48,33 @@ export function rememberProfile(): void {
   }
 }
 
+/** Se recargó desde «Reintentar», ya pasada la portada. Solo cuenta una vez. */
+const RETRY = 'friendzz.reintento';
+
+/**
+ * Vuelve a empezar el arranque. Al recargar, el navegador corta las descargas
+ * a medias y cierra el motor de esta página antes de abrir la nueva: nunca hay
+ * dos con el mismo perfil.
+ */
+export function retryStart(): void {
+  try {
+    sessionStorage.setItem(RETRY, '1');
+  } catch {
+    // Sin la marca, quien no tenga perfil vuelve a ver la portada.
+  }
+  location.reload();
+}
+
+export function retrying(): boolean {
+  try {
+    const again = sessionStorage.getItem(RETRY) !== null;
+    sessionStorage.removeItem(RETRY);
+    return again;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Descarga el motor a la caché del navegador sin arrancarlo: no crea ningún
  * dato, así que quien solo mira la portada la vuelve a ver la próxima vez.
