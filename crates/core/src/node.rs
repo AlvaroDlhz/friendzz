@@ -40,7 +40,7 @@ use crate::{
     games::{self, ManualGame, Playing},
     phrase::{Lang, Phrase},
     proto::{
-        ACTIVITY_VERSION, ALPN, BATCH_BYTES, CLAIMS_VERSION, Msg, PROTO_VERSION, SCREEN_VERSION, VIDEO_VERSION,
+        ACTIVITY_VERSION, ALPN, BATCH_BYTES, CLAIMS_VERSION, LogClock, Msg, PROTO_VERSION, SCREEN_VERSION, VIDEO_VERSION,
         handshake, read_msg,
         write_msg,
     },
@@ -59,6 +59,12 @@ use crate::{
 const RECONNECT_EVERY: Duration = Duration::from_secs(10);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 const JOIN_WAIT: Duration = Duration::from_secs(15);
+/// Tiempo sin que un equipo me dé eventos tras el que se da por acabado lo que
+/// me estaba mandando. Por el repetidor, entre dos tandas pasan unos dos segundos.
+const QUIET: Duration = Duration::from_secs(4);
+/// Personas de las que se apunta que se dejó pasar algo. Nadie puede llenar la
+/// memoria inventándose autores.
+const MAX_SKIPPED: usize = 4096;
 /// Veces que se repite a un equipo, en una conexión, qué equipos tiene alguien.
 const TELL_TIMES: u8 = 3;
 /// Cuánto tiempo después de una baja se pasa a los demás el perfil nuevo de
@@ -270,6 +276,19 @@ struct Inner {
     /// actual.
     asked_keys: Mutex<HashSet<(DeviceId, EpochId)>>,
     asked_profiles: Mutex<HashSet<(DeviceId, Id32)>>,
+    /// Cuándo me dio eventos por última vez cada equipo conectado, o se los pedí.
+    given: Mutex<HashMap<DeviceId, Instant>>,
+    /// Hasta dónde sé que me falta de cada autor en un servidor, por algo que
+    /// un equipo me dio en vivo mientras aún me mandaba lo anterior. Se le
+    /// pide cuando acabe, si no ha llegado ya: ver `late_due`. Con el máximo,
+    /// se le dice en todo caso por dónde voy.
+    late: Mutex<HashMap<(DeviceId, Id32), HashMap<AuthorId, u64>>>,
+    late_kick: Notify,
+    /// De quién dejé pasar algún evento por no tener su clave, o tener otra.
+    unread_keys: Mutex<HashSet<Id32>>,
+    /// Hasta dónde dijo tener un servidor cada equipo conectado, por si luego
+    /// pide entrar: ver `ask_join`.
+    offered: Mutex<HashMap<(DeviceId, Id32), Vec<(AuthorId, u64)>>>,
     /// Servidores en los que, en la tanda que estoy atendiendo, se ha hecho
     /// sitio en la espera: al acabarla, si se rechazó algo por no caber, se
     /// vuelve a pedir a quien me la dio.
@@ -428,6 +447,11 @@ impl Node {
             waiting: Mutex::new(HashMap::new()),
             asked_keys: Mutex::new(HashSet::new()),
             asked_profiles: Mutex::new(HashSet::new()),
+            given: Mutex::new(HashMap::new()),
+            late: Mutex::new(HashMap::new()),
+            late_kick: Notify::new(),
+            unread_keys: Mutex::new(HashSet::new()),
+            offered: Mutex::new(HashMap::new()),
             room: Mutex::new(HashSet::new()),
             recent_gone: Mutex::new(HashMap::new()),
             key_waiting: Mutex::new(HashMap::new()),
@@ -464,6 +488,7 @@ impl Node {
 
         rt::spawn(accept_loop(inner.clone()));
         rt::spawn(connect_loop(inner.clone()));
+        rt::spawn(late_loop(inner.clone()));
         if config.games {
             rt::spawn(games_loop(inner.clone()));
         }
@@ -474,6 +499,7 @@ impl Node {
     pub async fn shutdown(&self) {
         self.inner.endpoint.close().await;
         self.inner.kick.notify_one();
+        self.inner.late_kick.notify_one();
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<NodeEvent> {
@@ -1619,10 +1645,8 @@ impl Node {
         // Si ya hay conexión, se pide ahora; si no, se pedirá al conectar.
         for (peer, out) in self.inner.links_of(&inviter) {
             if first || peer.certified() {
-                let _ = out.send(Msg::Join {
-                    server: invite.server,
-                    token: invite.token,
-                });
+                let store = self.inner.store();
+                ask_join(&store, invite.server, invite.token, &out)?;
             }
         }
         self.inner.kick.notify_one();
@@ -4558,7 +4582,7 @@ impl Inner {
         if applied.unknown {
             self.set_outdated();
         }
-        let (author, recipients) = {
+        let (author, recipients, reading) = {
             let store = self.store();
             let author = ev.person();
             if applied.effective {
@@ -4569,7 +4593,13 @@ impl Inner {
             if applied.new_log {
                 self.emit(NodeEvent::Changed);
             }
-            (author, store.recipients(&b.log, &self.me)?)
+            // Lo de un servidor en el que aún no estoy: leo su historial para
+            // entrar. Los demás ya lo tienen; reenviárselo es repetirlo
+            // entero, y todo lo que les diga espera detrás.
+            let reading = source.is_some()
+                && store.log_info(&b.log)?.is_some_and(|i| i.is_server)
+                && !store.is_member(&b.log, &self.me)?;
+            (author, store.recipients(&b.log, &self.me)?, reading)
         };
 
         // Una clave recién creada llega a cada miembro antes que el primer
@@ -4601,7 +4631,7 @@ impl Inner {
         }
 
         for peer in recipients.iter().flat_map(|p| self.online_devices(p)) {
-            if Some(peer) != source && peer != ev.device() {
+            if !reading && Some(peer) != source && peer != ev.device() {
                 self.send_device(&peer, Msg::Push(ev.raw.clone()));
             }
         }
@@ -4611,15 +4641,12 @@ impl Inner {
             && *member != self.me
         {
             // Puede que ya estuviéramos conectados antes de saber que era
-            // miembro: le digo qué tengo para ponernos al día mutuamente.
-            let clock = self.store().clock(&b.log)?;
-            self.send_to(
-                member,
-                Msg::Summary {
-                    full: false,
-                    logs: vec![clock],
-                },
-            );
+            // miembro: le digo qué tengo para ponernos al día mutuamente. Si
+            // estoy leyendo el historial, al entrar.
+            if !reading {
+                let clock = self.store().clock(&b.log)?;
+                self.send_to(member, Msg::Summary { full: false, logs: vec![clock] });
+            }
             for device in self.online_devices(member) {
                 self.voice_hello(&Peer { device, person: *member })?;
             }
@@ -4628,6 +4655,22 @@ impl Inner {
             && applied.effective
             && *member == self.me
         {
+            // A los que ya estaban conectados, qué tengo: así cada uno pide o
+            // manda lo que falte. A quien me está mandando el historial desde
+            // que saludó, cuando acabe: ahora empezaría otra vez.
+            for device in recipients.iter().flat_map(|p| self.online_devices(p)) {
+                if Some(device) == source {
+                    continue;
+                }
+                if self.busy_giving(&device) {
+                    let mut late = self.late.lock().unwrap();
+                    late.entry((device, b.log)).or_default().insert(b.author, u64::MAX);
+                    self.late_kick.notify_one();
+                } else {
+                    let clock = self.store().clock(&b.log)?;
+                    self.send_device(&device, Msg::Summary { full: false, logs: vec![clock] });
+                }
+            }
             // Acabo de entrar: digo cuál es mi @.
             self.bring_handle(b.log, false);
         }
@@ -5077,8 +5120,9 @@ impl Inner {
             .map(|log| store.clock(log))
             .collect::<Result<Vec<_>>>()?;
         let _ = out.send(Msg::Summary { full: true, logs });
+        self.given.lock().unwrap().insert(peer.device, Instant::now());
         for (server, token) in store.pending_joins_for(&peer.person, peer.certified())? {
-            let _ = out.send(Msg::Join { server, token });
+            ask_join(&store, server, token, out)?;
         }
         let missing = store.missing_blobs(&self.me)?;
         if !missing.is_empty() {
@@ -5190,7 +5234,9 @@ impl Inner {
                         continue;
                     }
                     let (saved, key) = self.store().upsert_profile(&p)?;
-                    new_key |= key;
+                    // Sin nada suyo pendiente no hay que pedir otra vez lo que
+                    // quizá ya está llegando: puede ser el historial entero.
+                    new_key |= key && self.had_skipped(&p.id);
                     if saved {
                         changed = true;
                         let name = self.store().own_profile(&p.id)?.name;
@@ -5400,6 +5446,11 @@ impl Inner {
                     let store = self.store();
                     let mut pending: HashSet<Id32> = store.shared_logs(&peer.person)?.into_iter().collect();
                     for theirs in logs {
+                        // Si pide entrar, irá justo detrás (`ask_join`).
+                        if !full && store.log_info(&theirs.log)?.is_some() {
+                            let key = (peer.device, theirs.log);
+                            self.offered.lock().unwrap().insert(key, theirs.clock.clone());
+                        }
                         if !pending.remove(&theirs.log) {
                             // Lo expulsaron estando desconectado: que se entere.
                             events.extend(store.kick_events(&theirs.log, &peer.person, &theirs.clock)?);
@@ -5436,7 +5487,9 @@ impl Inner {
                 }
             }
             Msg::Events(events) => {
+                self.given.lock().unwrap().insert(peer.device, Instant::now());
                 self.ingest_all(peer, events, false, out)?;
+                self.given.lock().unwrap().insert(peer.device, Instant::now());
             }
             Msg::Push(raw) => self.ingest_all(peer, vec![raw], true, out)?,
             Msg::Join { server, token } => self.handle_join(peer, server, token, out)?,
@@ -5714,6 +5767,47 @@ impl Inner {
         }
     }
 
+    /// Si ese equipo me ha dado eventos hace muy poco, o se los acabo de pedir.
+    fn busy_giving(&self, device: &DeviceId) -> bool {
+        self.given.lock().unwrap().get(device).is_some_and(|t| t.elapsed() < QUIET)
+    }
+
+    /// A quién toca pedirle lo que falta: lleva `quiet` sin mandarme nada y lo
+    /// que me dio en vivo sigue sin entrar.
+    fn late_due(&self, quiet: Duration) -> Result<Vec<(DeviceId, LogClock)>> {
+        let due: Vec<_> = {
+            let (mut late, given) = (self.late.lock().unwrap(), self.given.lock().unwrap());
+            late.extract_if(|(device, _), _| given.get(device).is_none_or(|t| t.elapsed() >= quiet)).collect()
+        };
+        let store = self.store();
+        let mut out = Vec::new();
+        for ((device, log), seqs) in due {
+            for (author, seq) in seqs {
+                if store.author_seq(&log, &author)? < seq {
+                    out.push((device, store.clock(&log)?));
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Apunta que dejé pasar un evento de esa persona por no tener su clave.
+    fn skipped(&self, author: Id32) {
+        let mut authors = self.unread_keys.lock().unwrap();
+        if authors.len() < MAX_SKIPPED {
+            authors.insert(author);
+        }
+    }
+
+    /// Si pude dejar pasar algo de esa persona. Con la lista llena no se sabe:
+    /// entonces, sí.
+    fn had_skipped(&self, author: &Id32) -> bool {
+        let mut authors = self.unread_keys.lock().unwrap();
+        let full = authors.len() >= MAX_SKIPPED;
+        authors.remove(author) || full
+    }
+
     /// Pide otra vez lo que me falta de lo que compartimos.
     fn catch_up(&self, peer: &Peer, out: &Outbox) -> Result<()> {
         let store = self.store();
@@ -5892,11 +5986,13 @@ impl Inner {
         match key {
             Some(key) => {
                 if !event.pq_ok(&key) {
+                    self.skipped(event.body.author.0);
                     debug!("evento con firma post-cuántica no válida de {}", hex(&peer.person));
                     return Ok(());
                 }
             }
             None => {
+                self.skipped(event.body.author.0);
                 if self.asked_profiles.lock().unwrap().insert((peer.device, event.body.author.0)) {
                     let _ = out.send(Msg::ProfileRequest(vec![author]));
                 }
@@ -5930,7 +6026,18 @@ impl Inner {
             // Solo se pide ponerse al día ante un evento en vivo; así una
             // respuesta de sincronización nunca provoca otra en bucle.
             Ingest::Held { last } => self.hold(peer, &event, last, out)?,
+            // Si aún me está mandando lo de antes, pedírselo sería recibirlo
+            // todo otra vez: se mira cuando acabe.
+            Ingest::NotReady if live && self.busy_giving(&peer.device) => {
+                let b = &event.body;
+                let mut late = self.late.lock().unwrap();
+                let seqs = late.entry((peer.device, b.log)).or_default();
+                let seq = seqs.entry(b.author).or_default();
+                *seq = b.seq.max(*seq);
+                self.late_kick.notify_one();
+            }
             Ingest::NotReady if live => {
+                self.given.lock().unwrap().insert(peer.device, Instant::now());
                 let clock = self.store().clock(&event.body.log)?;
                 let _ = out.send(Msg::Summary {
                     full: false,
@@ -6014,7 +6121,9 @@ impl Inner {
         }
         send_profiles(out, store.profiles_for(&peer.person, &self.me)?);
         self.send_addrs(&store, peer, out)?;
-        send_events(out, store.events_after(&server, &[])?);
+        // Quien vuelve dijo antes hasta dónde tiene: solo lo que le falta.
+        let theirs = self.offered.lock().unwrap().remove(&(peer.device, server)).unwrap_or_default();
+        send_events(out, store.events_after(&server, &theirs)?);
         Ok(())
     }
 
@@ -6118,6 +6227,9 @@ impl Inner {
         self.asked.lock().unwrap().retain(|(p, _)| p != device);
         self.asked_keys.lock().unwrap().retain(|(p, _)| p != device);
         self.asked_profiles.lock().unwrap().retain(|(p, _)| p != device);
+        self.offered.lock().unwrap().retain(|(p, _), _| p != device);
+        self.given.lock().unwrap().remove(device);
+        self.late.lock().unwrap().retain(|(p, _), _| p != device);
     }
 }
 
@@ -6144,6 +6256,18 @@ fn send_claims(out: &Outbox, claims: Vec<SignedClaim>) {
     for batch in claims.chunks(CLAIMS_BATCH) {
         let _ = out.send(Msg::Claims(batch.to_vec()));
     }
+}
+
+/// Pide entrar en un servidor. Si ya estuve y lo tengo guardado, delante va
+/// hasta dónde: quien me deja entrar me manda solo lo que falta, en vez del
+/// historial entero, que puede tardar minutos y retrasa todo lo demás. Las
+/// versiones que no lo esperan no hacen caso y lo mandan entero.
+fn ask_join(store: &Store, server: Id32, token: [u8; 16], out: &Outbox) -> Result<()> {
+    if store.log_info(&server)?.is_some() {
+        let _ = out.send(Msg::Summary { full: false, logs: vec![store.clock(&server)?] });
+    }
+    let _ = out.send(Msg::Join { server, token });
+    Ok(())
 }
 
 /// Envía eventos troceados en lotes de tamaño razonable.
@@ -6252,6 +6376,30 @@ async fn games_loop(inner: Arc<Inner>) {
         tokio::select! {
             _ = inner.games_kick.notified() => {}
             _ = rt::sleep(GAMES_EVERY) => {}
+        }
+    }
+}
+
+/// Pide lo que falta a quien ya acabó de mandarme lo anterior.
+async fn late_loop(inner: Arc<Inner>) {
+    while !inner.endpoint.is_closed() {
+        let waiting = !inner.late.lock().unwrap().is_empty();
+        if waiting {
+            rt::sleep(Duration::from_secs(1)).await;
+            match inner.late_due(QUIET) {
+                Ok(due) => {
+                    for (device, clock) in due {
+                        inner.given.lock().unwrap().insert(device, Instant::now());
+                        inner.send_device(&device, Msg::Summary { full: false, logs: vec![clock] });
+                    }
+                }
+                Err(e) => warn!("no se pudo mirar qué falta por llegar: {e}"),
+            }
+        } else {
+            tokio::select! {
+                _ = inner.late_kick.notified() => {}
+                _ = rt::sleep(RECONNECT_EVERY) => {}
+            }
         }
     }
 }
@@ -6733,6 +6881,204 @@ mod baja_tests {
         b.mark_read(&server, Some(&channel)).unwrap();
         assert_eq!(unread(), 0);
         b.shutdown().await;
+    }
+
+    /// Si falta algo mientras aún me mandan lo anterior, no se pide otra vez
+    /// todo: se espera a que acabe y solo si sigue faltando.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lo_que_aun_esta_llegando_no_se_pide_otra_vez() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        let channel = a.channels(&server).unwrap()[0].id.clone();
+        b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        eventually("Beto entra", || {
+            b.inner.store().is_member(&log, &b.inner.me).unwrap() && b.channels(&server).is_ok_and(|c| !c.is_empty())
+        })
+        .await;
+        // Desde aquí se entrega a mano: Ana ya no está conectada.
+        a.shutdown().await;
+        let ana = Peer { device: a.inner.device, person: a.inner.me };
+        eventually("Ana se va", || !b.inner.device_online(&ana.device)).await;
+        let write = |text: &str| {
+            let payload = Payload::Message { channel: unhex(&channel).unwrap(), text: text.into() };
+            a.inner.store().append(&a.inner.sk, &a.inner.pq, log, payload, now_ms()).unwrap().0.raw
+        };
+        let asks = |msg: Msg| {
+            let (out, mut got) = mpsc::unbounded_channel();
+            b.inner.handle(&ana, msg, &out).unwrap();
+            let mut n = 0;
+            while let Ok(msg) = got.try_recv() {
+                n += usize::from(matches!(msg, Msg::Summary { .. }));
+            }
+            n
+        };
+        let (one, two) = (write("uno"), write("dos"));
+        assert_eq!(asks(Msg::Push(two.clone())), 1, "no me estaba mandando nada: se pide ya");
+        assert_eq!(asks(Msg::Push(two.clone())), 0, "ya está pedido");
+        assert!(b.inner.late_due(QUIET).unwrap().is_empty(), "aún puede estar llegando");
+        let due = b.inner.late_due(Duration::ZERO).unwrap();
+        assert_eq!(due.len(), 1, "acabó y sigue faltando");
+        assert_eq!((due[0].0, due[0].1.log), (ana.device, log));
+        assert!(b.inner.late_due(Duration::ZERO).unwrap().is_empty(), "una sola vez");
+
+        assert_eq!(asks(Msg::Push(two.clone())), 0);
+        assert_eq!(asks(Msg::Events(vec![one, two])), 0);
+        assert!(b.inner.late_due(Duration::ZERO).unwrap().is_empty(), "llegó entretanto");
+        b.shutdown().await;
+    }
+
+    /// Quien entra no reenvía el historial que está leyendo. A quien ya se lo
+    /// está mandando no le dice por dónde va hasta que acabe: volvería a
+    /// mandarlo todo. Y si a uno le faltaba algo, le llega igual.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn quien_entra_no_pide_otra_vez_a_quien_ya_le_manda() {
+        for busy in [true, false] {
+            let dirs: Vec<_> = (0..3).map(|_| tempfile::TempDir::new().unwrap()).collect();
+            let a = start(&dirs[0], "Ana").await;
+            let b = start(&dirs[1], "Beto").await;
+            let c = start(&dirs[2], "Carla").await;
+            b.add_contact(&c.friend_code().await).unwrap();
+            c.add_contact(&b.friend_code().await).unwrap();
+            let carla = c.inner.device;
+            eventually("Beto y Carla conectan", || b.inner.device_online(&carla)).await;
+            let log = parse_id(&a.create_server("Amikos").unwrap()).unwrap();
+            let other = *SecretKey::from_bytes(&[41; 32]).public().as_bytes();
+            a.inner.publish(log, Payload::MemberAdd { member: c.inner.me }).unwrap();
+            let first = a.inner.store().events_after(&log, &[]).unwrap();
+            for member in [other, b.inner.me] {
+                a.inner.publish(log, Payload::MemberAdd { member }).unwrap();
+            }
+            let ana = Peer { device: a.inner.device, person: a.inner.me };
+            let events = a.inner.store().events_after(&log, &[]).unwrap();
+            let profiles = a.inner.store().profiles_for(&b.inner.me, &a.inner.me).unwrap();
+            let out = mpsc::unbounded_channel().0;
+            // Carla está en el servidor, pero le falta lo último de Ana.
+            b.inner.store().add_pending_join(&log, &[1; 16], &ana.person, true, &[ana.device]).unwrap();
+            c.inner.store().add_pending_join(&log, &[2; 16], &ana.person, true, &[ana.device]).unwrap();
+            c.inner.handle(&ana, Msg::Profiles(profiles.clone()), &out).unwrap();
+            c.inner.handle(&ana, Msg::Events(first), &out).unwrap();
+            assert!(c.inner.store().is_member(&log, &c.inner.me).unwrap());
+            b.inner.handle(&ana, Msg::Profiles(profiles), &out).unwrap();
+            if busy {
+                b.inner.given.lock().unwrap().insert(carla, Instant::now());
+            } else {
+                b.inner.given.lock().unwrap().remove(&carla);
+            }
+            b.inner.handle(&ana, Msg::Events(events), &out).unwrap();
+            assert!(b.inner.store().is_member(&log, &b.inner.me).unwrap());
+            assert_eq!(b.inner.late.lock().unwrap().contains_key(&(carla, log)), busy);
+            if busy {
+                let due = b.inner.late_due(Duration::ZERO).unwrap();
+                assert_eq!(due.len(), 1, "se le dice al acabar");
+                assert_eq!(due[0].1.clock, b.inner.store().clock(&log).unwrap().clock, "con todo lo que ya tiene");
+                assert!(b.inner.late_due(Duration::ZERO).unwrap().is_empty(), "una sola vez");
+            }
+            eventually("a Carla le llega lo que le faltaba", || {
+                let store = c.inner.store();
+                store.is_member(&log, &other).unwrap() && store.is_member(&log, &b.inner.me).unwrap()
+            })
+            .await;
+            for n in [a, b, c] {
+                n.shutdown().await;
+            }
+        }
+    }
+
+    /// Al conocer la clave de alguien se pide otra vez lo suyo solo si antes se
+    /// dejó pasar algo por no tenerla.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn con_una_clave_nueva_solo_se_pide_lo_que_se_dejo_pasar() {
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let c = start(&dirs[2], "Carla").await;
+        let log = parse_id(&a.create_server("Amikos").unwrap()).unwrap();
+        a.inner.publish(log, Payload::MemberAdd { member: b.inner.me }).unwrap();
+        let ana = Peer { device: a.inner.device, person: a.inner.me };
+        let events = a.inner.store().events_after(&log, &[]).unwrap();
+        let profiles = a.inner.store().profiles_for(&b.inner.me, &a.inner.me).unwrap();
+        assert!(profiles.iter().any(|p| p.id == a.inner.me));
+        let asks = |n: &Node, msg: Msg| {
+            let (out, mut got) = mpsc::unbounded_channel();
+            n.inner.handle(&ana, msg, &out).unwrap();
+            let mut n = 0;
+            while let Ok(msg) = got.try_recv() {
+                n += usize::from(matches!(msg, Msg::Summary { .. }));
+            }
+            n
+        };
+        assert_eq!(asks(&b, Msg::Profiles(profiles.clone())), 0, "no le faltaba nada");
+        assert_eq!(asks(&c, Msg::Events(events)), 0);
+        assert_eq!(asks(&c, Msg::Profiles(profiles.clone())), 1, "dejó pasar lo de Ana");
+        assert_eq!(asks(&c, Msg::Profiles(profiles)), 0, "ya lo pidió");
+        for n in [a, b, c] {
+            n.shutdown().await;
+        }
+    }
+
+    /// Quien vuelve a un servidor dice hasta dónde lo tiene y recibe solo lo
+    /// que le falta. Quien no lo dice (una versión anterior), todo.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn quien_vuelve_recibe_solo_lo_que_le_falta() {
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::TempDir::new().unwrap()).collect();
+        let a = start(&dirs[0], "Ana").await;
+        let b = start(&dirs[1], "Beto").await;
+        let server = a.create_server("Amikos").unwrap();
+        let log = parse_id(&server).unwrap();
+        b.join_server(&a.create_invite(&server, None, None).await.unwrap()).await.unwrap();
+        let channel = a.channels(&server).unwrap()[0].id.clone();
+        let count = |n: &Node| {
+            n.messages(&server, Some(&channel), None, 200).map_or(0, |m| m.len())
+        };
+        let inside = |n: &Node| n.inner.store().is_member(&log, &b.inner.me).unwrap();
+        eventually("Beto entra", || inside(&b) && b.channels(&server).is_ok_and(|c| !c.is_empty())).await;
+        for n in 0..100 {
+            a.send_message(&server, Some(&channel), &format!("mensaje {n}"), None).unwrap();
+        }
+        eventually("Beto los tiene", || count(&b) == 100).await;
+        b.leave_server(&server).unwrap();
+        eventually("Ana lo ve salir", || !inside(&a)).await;
+        a.send_message(&server, Some(&channel), "sin Beto", None).unwrap();
+        let invite = a.create_invite(&server, None, None).await.unwrap();
+        b.join_server(&invite).await.unwrap();
+        eventually("Beto lo tiene todo", || inside(&b) && inside(&a) && count(&b) == 101).await;
+        b.send_message(&server, Some(&channel), "de vuelta", None).unwrap();
+        eventually("A Ana le llega", || count(&a) == 102).await;
+
+        // Y ahora a mano, para contar lo que Ana le manda.
+        b.leave_server(&server).unwrap();
+        eventually("Ana lo ve salir otra vez", || !inside(&a)).await;
+        let token = ServerInvite::decode(&invite).unwrap().token;
+        let peer = Peer { device: DeviceId([7; 32]), person: b.inner.me };
+        let clock = b.inner.store().clock(&log).unwrap();
+        let sent = |says: bool| {
+            let (out, mut got) = mpsc::unbounded_channel();
+            if says {
+                let logs = vec![clock.clone()];
+                a.inner.handle(&peer, Msg::Summary { full: false, logs }, &out).unwrap();
+            }
+            a.inner.handle(&peer, Msg::Join { server: log, token }, &out).unwrap();
+            let mut n = 0;
+            while let Ok(msg) = got.try_recv() {
+                if let Msg::Events(evs) = msg {
+                    n += evs.len();
+                }
+            }
+            n
+        };
+        let some = sent(true);
+        assert!(inside(&a), "Ana le da el alta");
+        assert!((1..10).contains(&some), "a quien lo dice, lo que falta: {some}");
+        assert!(sent(false) > 100, "a quien no lo dice, todo");
+        let again = sent(true);
+        assert!(again < 10, "si repite la petición, tampoco entero: {again}");
+        assert!(!a.inner.offered.lock().unwrap().contains_key(&(peer.device, log)));
+        for n in [a, b] {
+            n.shutdown().await;
+        }
     }
 
     /// Beto escribe en un servidor y da de baja ese equipo. Quien entra
