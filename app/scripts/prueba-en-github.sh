@@ -1,61 +1,210 @@
 #!/usr/bin/env bash
-# Pasa la tanda completa de pruebas del nodo en GitHub, repartida en varias
-# máquinas, en vez de en este ordenador.
+# Pasa las pruebas en GitHub, repartidas en varias máquinas a la vez, en vez de
+# en este ordenador. Prueba lo que hay ahora mismo en la carpeta, también lo que
+# no tiene commit, sin tocar la rama, el índice ni los archivos.
 #
-#   app/scripts/prueba-en-github.sh [rama-local]   (por defecto, la actual)
+#   app/scripts/prueba-en-github.sh                    # todo
+#   app/scripts/prueba-en-github.sh tablero ipad       # solo esos grupos
+#   app/scripts/prueba-en-github.sh --rama otra nodo   # lo guardado en otra rama
+#   app/scripts/prueba-en-github.sh --revisar          # solo mira qué subiría
 #
-# Sube la rama como prueba/<nombre>, espera al resultado, dice en una línea si
-# salió bien y borra la rama de GitHub al acabar. Solo sube lo que ya está en
-# commits: lo que no hayas guardado con commit no se prueba.
+# Grupos: nodo, interfaz y los recorridos de app/scripts/recorridos (tablero,
+# convertible, ipad, escritorio, perfil, recargas). Las capturas y los
+# registros quedan en <carpeta>/<número de pasada>, con la carpeta de --salida o
+# una temporal; la orden dice cuál.
+#
+# Desde una rama que aún no tiene esta versión de la orden:
+#
+#   bash <(git show origin/main:app/scripts/prueba-en-github.sh) tablero
+#
+# EL REPOSITORIO ES PÚBLICO: lo que se prueba queda a la vista en una rama
+# prueba/<nombre> hasta que acaba, y los registros y capturas, unos días más.
+# Sube un solo commit temporal que sale de main (sin los commits intermedios ni
+# sus autores) y solo con archivos de la lista permitida. Si algo parece una
+# clave o un dato privado, para sin enseñarlo.
 set -euo pipefail
 
-rama="${1:-$(git rev-parse --abbrev-ref HEAD)}"
-case "$rama" in
-  HEAD) echo "Estás fuera de una rama: di cuál quieres probar." >&2; exit 2 ;;
-  prueba/*) echo "Elige otra rama: «$rama» no se sube como prueba." >&2; exit 2 ;;
-esac
-commit="$(git rev-parse --verify "$rama^{commit}")"
-remota="prueba/${rama//\//-}"
-repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
-# El nombre que tiene en .github/workflows/pruebas-completas.yml.
-nombre="Pruebas completas"
+# Lo único que puede subir: estas carpetas y archivos, con estas extensiones.
+CARPETAS='^(app/(src|public|scripts|ejemplos|licenses)/|crates/|docs/|\.github/)'
+EXTENSIONES='\.(svelte|ts|rs|js|mjs|json|css|html|md|txt|toml|sh|yml|yaml|sql|webmanifest|webp|png|gif|svg|ttf|woff2|webm|mp4|docx)$'
+SUELTOS='^(Cargo\.(toml|lock)|README(\.es)?\.md|CONTRIBUTING\.md|CODE_OF_CONDUCT\.md|SECURITY\.md|LICENSE-(APACHE|MIT)|\.gitignore|\.coderabbit\.yaml|\.config/nextest\.toml|\.github/CODEOWNERS|app/(\.gitignore|app-icon\.png|index\.html|licenses\.ts|package\.json|pnpm-(lock|workspace)\.yaml|svelte\.config\.js|tsconfig\.json|vercel\.json|vite\.config\.ts))$'
+# Ni siquiera dentro de esas carpetas.
+NUNCA='(^|/)(\.env|\.vercel|\.claude|\.git/|node_modules/|target/|dist/|pkg/|perfil-)|(^|/)\.[^/]+/.*\.(json|txt)$|\.(key|pem|p12|pfx|db|sqlite)'
+# Formas de claves y de rutas o correos personales, en lo que se añade.
+SECRETOS='-----BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9_-]{24,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|vc[pkar]_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.|[u]ntrusted comment: .*secret key|/(home|Users)/(?!web_user\b|runner\b)[A-Za-z0-9._-]+/|\.[c]laude/worktrees|/tmp/[c]laude-|[A-Za-z0-9._%+-]+@(gmail|hotmail|outlook|yahoo|icloud|proton|protonmail)\.[a-z]{2,}|(?i:api[_-]?key|secret|token|password|passwd)["'"'"']?\s*[:=]\s*["'"'"'][A-Za-z0-9+/_=-]{24,}["'"'"']'
+# La propia automatización: si la rama no la ha cambiado, se usa la de main.
+AUTOMATICA=(.github/workflows/pruebas-completas.yml .config/nextest.toml app/scripts/perfiles.mjs app/scripts/recorridos)
+NOMBRE="Pruebas completas"
 
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "Aviso: hay cambios sin commit; se prueba solo lo guardado en «$rama»." >&2
-fi
+para() { echo "✗ $*" >&2; exit 1; }
 
-borra() { git push -q origin --delete "$remota" 2>/dev/null || true; }
-trap borra EXIT
+main() {
+  local rama="" salida="" revisar=false grupos=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --rama) rama="${2:?falta la rama}"; shift ;;
+      --salida) salida="${2:?falta la carpeta}"; shift ;;
+      --revisar) revisar=true ;;
+      -h | --help) echo "Uso: prueba-en-github.sh [--rama rama] [--salida carpeta] [--revisar] [grupo…]"; exit 0 ;;
+      -*) para "no conozco la opción $1" ;;
+      *) [[ "$1" =~ ^[a-z0-9-]+$ ]] || para "«$1» no es un grupo. Para otra rama: --rama $1"; grupos+=("$1") ;;
+    esac
+    shift
+  done
 
-inicio=$(date +%s)
-# Sustituye una prueba/<nombre> anterior, si la hay; main nunca se toca.
-git push -q --force origin "$commit:refs/heads/$remota"
-echo "Subida $remota ($(git rev-parse --short "$commit")). Esperando a GitHub…"
+  salida="${salida:+$(realpath -m "$salida")}"
+  cd "$(git rev-parse --show-toplevel)"
+  trabajo="$(mktemp -d)"
+  remota="" pasada="" acabada=false
+  trap limpia EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  git fetch -q origin main
 
-# Busca la pasada de este commit; tarda unos segundos en aparecer.
-id=""
-for _ in $(seq 1 30); do
-  id="$(gh run list -R "$repo" --branch "$remota" --commit "$commit" \
-        --json databaseId,workflowName \
-        -q "[.[] | select(.workflowName == \"$nombre\")][0].databaseId // empty" \
-        2>/dev/null || true)"
-  [ -n "$id" ] && break
-  sleep 4
-done
-if [ -z "$id" ]; then
-  echo "✗ GitHub no empezó la pasada. Mira https://github.com/$repo/actions" >&2
-  exit 1
-fi
-echo "https://github.com/$repo/actions/runs/$id"
+  arma "$rama" "${grupos[*]}"
+  revisa
+  if $revisar; then
+    echo "Subiría, además de lo que ya está en main ($(git rev-parse --short "$base")):"
+    git diff --stat=100 "$base" "$commit"
+    return
+  fi
+  sube "${rama:-$(git rev-parse --abbrev-ref HEAD)}"
+  espera
+}
 
-gh run watch -R "$repo" "$id" --interval 20 > /dev/null || true
-minutos=$(( ($(date +%s) - inicio + 30) / 60 ))
-estado="$(gh run view -R "$repo" "$id" --json conclusion -q .conclusion)"
-if [ "$estado" = success ]; then
-  echo "✓ Todo bien en $minutos min."
-else
-  fallos="$(gh run view -R "$repo" "$id" --json jobs \
-    -q '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .name] | join(", ")')"
-  echo "✗ Falló ($estado) en $minutos min: ${fallos:-sin detalle}. Detalle: gh run view $id --log-failed -R $repo" >&2
-  exit 1
-fi
+# Construye el commit temporal en $commit, con un índice aparte.
+arma() {
+  local rama="$1" grupos="$2" ruta fuera=()
+  export GIT_INDEX_FILE="$trabajo/indice"
+  local punta="${rama:-HEAD}"
+  punta="$(git rev-parse --verify -q "$punta^{commit}")" || para "no existe la rama «$rama»."
+  base="$(git merge-base origin/main "$punta")"
+  git read-tree "$punta"
+  if [ -z "$rama" ]; then
+    git add -u
+    # Los archivos nuevos, solo los de la lista permitida. Los demás se dicen.
+    while IFS= read -r -d '' ruta; do
+      if permitida "$ruta"; then git add -- "$ruta"; else fuera+=("$ruta"); fi
+    done < <(git ls-files -z --others --exclude-standard)
+    [ ${#fuera[@]} -eq 0 ] || printf 'Aviso: no se sube, no está en la lista permitida: %s\n' "${fuera[@]}" >&2
+  fi
+  # La automatización al día, salvo lo que la rama haya cambiado en ella.
+  while IFS= read -r ruta; do
+    [ "$(objeto "" "$ruta")" = "$(objeto "$base" "$ruta")" ] || continue
+    if [ -n "$(objeto origin/main "$ruta")" ]; then
+      git update-index --add --cacheinfo "$(git ls-tree origin/main -- "$ruta" | awk '{print $1","$3}'),$ruta"
+    else
+      git update-index --force-remove -- "$ruta"
+    fi
+  done < <({ git ls-files -- "${AUTOMATICA[@]}"; git ls-tree -r --name-only origin/main -- "${AUTOMATICA[@]}"; } | sort -u)
+  # Sin el nombre ni el correo de nadie.
+  local quien=friendzz correo=pruebas@friendzz.invalid
+  commit="$(printf 'Prueba temporal\n\nGrupos: %s\n' "$grupos" |
+    GIT_AUTHOR_NAME=$quien GIT_AUTHOR_EMAIL=$correo GIT_COMMITTER_NAME=$quien GIT_COMMITTER_EMAIL=$correo \
+      git commit-tree --no-gpg-sign -p "$base" "$(git write-tree)")"
+  unset GIT_INDEX_FILE
+}
+
+permitida() { [[ ! "$1" =~ $NUNCA ]] && { [[ "$1" =~ $SUELTOS ]] || [[ "$1" =~ $CARPETAS && "$1" =~ $EXTENSIONES ]]; }; }
+
+# El archivo tal como está en un commit o, sin commit, en el índice temporal.
+objeto() { git rev-parse -q --verify "$1:$2" 2>/dev/null || true; }
+
+# Lo que se añade a main tiene que ser de la lista y no parecer privado.
+revisa() {
+  local modo tipo ruta mal=0 codigo
+  while IFS= read -r -d '' tipo && IFS= read -r -d '' ruta; do
+    modo="$(cut -d' ' -f2 <<<"$tipo")"
+    [ "$modo" != 000000 ] || continue
+    if ! permitida "$ruta" || [[ "$modo" != 100644 && "$modo" != 100755 ]]; then
+      echo "No está en la lista permitida: $ruta" >&2
+      mal=1
+      continue
+    fi
+    # Solo lo que cambia: lo demás ya es público. De un binario, entero.
+    codigo=0
+    if [ "$(git diff --numstat "$base" "$commit" -- "$ruta" | cut -f1)" = - ]; then
+      git cat-file blob "$commit:$ruta" > "$trabajo/trozo"
+    else
+      git diff --no-ext-diff --no-textconv -U0 "$base" "$commit" -- "$ruta" | grep -a '^+' > "$trabajo/trozo" || true
+    fi
+    LC_ALL=C grep -a -q -P -e "$SECRETOS" "$trabajo/trozo" || codigo=$?
+    case $codigo in
+      0) echo "Parece llevar una clave o un dato privado: $ruta" >&2; mal=1 ;;
+      1) ;;
+      *) para "no se pudo revisar $ruta" ;;
+    esac
+  done < <(git diff-tree -r -z --no-renames "$base" "$commit")
+  [ $mal -eq 0 ] || para "No se sube nada. Quita eso de la rama o avisa a Publicación y GitHub."
+}
+
+sube() {
+  repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+  # Un nombre por pasada: dos a la vez de la misma rama no se estorban.
+  remota="prueba/$(tr -c 'A-Za-z0-9\n' - <<<"${1#prueba/}" | cut -c1-40)-$(date +%H%M%S)-$$"
+  inicio=$(date +%s)
+  git push -q origin "$commit:refs/heads/$remota" 2> "$trabajo/push" || { cat "$trabajo/push" >&2; exit 1; }
+  echo "Subida $remota. Esperando a GitHub…"
+  local _
+  for _ in $(seq 1 30); do
+    pasada="$(gh run list -R "$repo" --branch "$remota" --commit "$commit" --json databaseId,workflowName \
+      -q "[.[] | select(.workflowName == \"$NOMBRE\")][0].databaseId // empty" 2>/dev/null || true)"
+    [ -z "$pasada" ] || break
+    sleep 4
+  done
+  [ -n "$pasada" ] || para "GitHub no empezó la pasada. Mira https://github.com/$repo/actions"
+  echo "https://github.com/$repo/actions/runs/$pasada"
+}
+
+espera() {
+  local estado="" trabajos fallos
+  # Un corte de red no da la pasada por acabada.
+  until [ "$estado" = completed ]; do
+    sleep 15
+    [ $(($(date +%s) - inicio)) -lt 7200 ] || para "Lleva dos horas: se cancela."
+    estado="$(gh run view -R "$repo" "$pasada" --json status -q .status 2>/dev/null || true)"
+  done
+  acabada=true
+  local segundos=$(($(date +%s) - inicio))
+  local dura="$((segundos / 60)) min $((segundos % 60)) s"
+  trabajos="$(gh run view -R "$repo" "$pasada" --json jobs \
+    -q '.jobs[] | select(.conclusion != "skipped") | [.conclusion, .name] | @tsv')"
+  sort <<<"$trabajos" | sed 's/^success\t/  ✓ /; s/^\([a-z_]*\)\t/  ✗ (\1) /'
+
+  if grep -q 'Recorrido (' <<<"$trabajos"; then
+    salida="${salida:-${TMPDIR:-/tmp}/friendzz-pruebas}/$pasada"
+    if gh run download -R "$repo" "$pasada" -p 'recorrido-*' -D "$salida" 2>/dev/null; then
+      echo "Capturas y registros: $salida"
+      # Todo lo que fue mal y los avisos, con el recorrido delante y sin alargarse.
+      (cd "$salida" && grep -rs -e '^  MAL ' -e '^  AVISO ' -e '^ *✗' --include=registro.txt . |
+        sed 's|^\./recorrido-||; s|/registro.txt: *|: |' | cut -c1-300 | head -60) || true
+    else
+      echo "Aviso: no se pudieron descargar las capturas." >&2
+    fi
+  fi
+  estado="$(gh run view -R "$repo" "$pasada" --json conclusion -q .conclusion)"
+  if [ "$estado" = success ]; then
+    echo "✓ Todo bien en $dura."
+  else
+    fallos="$(grep -v ^success <<<"$trabajos" | cut -f2 | paste -sd, | sed 's/,/, /g')"
+    para "Falló ($estado) en $dura: ${fallos:-sin detalle}. Detalle: gh run view $pasada --log-failed -R $repo"
+  fi
+}
+
+# Al acabar, fallar o interrumpirse: fuera la rama y, si sigue, la pasada.
+limpia() {
+  local codigo=$?
+  trap '' INT TERM HUP
+  set +e
+  if [ -n "$pasada" ] && ! $acabada; then gh run cancel -R "$repo" "$pasada" > /dev/null 2>&1; fi
+  if [ -n "$remota" ] && [ -n "$(git ls-remote origin "refs/heads/$remota")" ]; then
+    git push -q origin --delete "$remota" ||
+      echo "¡Atención! No se pudo borrar $remota: git push origin --delete $remota" >&2
+  fi
+  rm -rf "$trabajo"
+  exit $codigo
+}
+
+# En una línea con su salida: bash lee el archivo a trozos, y así da igual que
+# cambie mientras se espera.
+main "$@"; exit

@@ -111,9 +111,28 @@ pnpm --dir app build             # the web compiles
 With [cargo-nextest](https://nexte.st) installed, `cargo nextest run -p friendzz-core`
 runs the same tests faster, as CI does. The slow tests marked `#[ignore]` run in CI
 on every push to `main`, so you don't need to run them on your computer.
-If you can push to this repository, `app/scripts/prueba-en-github.sh [branch]` runs
-the whole set, slow tests included, on several GitHub machines at once and tells
-you the result.
+
+If you can push to this repository, one command runs everything on several GitHub
+machines at once, uncommitted work included, without touching your branch or files:
+
+```bash
+app/scripts/prueba-en-github.sh                  # everything
+app/scripts/prueba-en-github.sh interfaz perfil  # only these groups
+app/scripts/prueba-en-github.sh --revisar        # only show what it would upload
+```
+
+The groups are `nodo` (the node's tests, slow ones included), `interfaz` (types,
+translations, Word to PDF) and one per file in `app/scripts/recorridos/`: walks
+through the real web app in a headless Chrome, with made-up people. They check the
+touch screen, that the desktop looks the same as in `main`, and that a profile
+created by `main` still opens. If you change the desktop on purpose, `escritorio`
+fails and its `*-diferencia.png` screenshots show what changed. To add a walk, add a
+file to that folder.
+
+**What you test becomes public**: a temporary `prueba/…` branch until it ends, and
+the logs and screenshots for three days. The command only uploads files from an
+allowed list and stops if something looks like a key or private data, but don't use
+it for security fixes that aren't published yet.
 
 And check these by hand:
 

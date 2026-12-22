@@ -1,14 +1,22 @@
-# La tanda completa de pruebas del nodo, repartida en varias máquinas de GitHub
-# para no cargar el ordenador de nadie: la librería, la red (tests/network.rs)
-# y las largas marcadas con #[ignore]. Corre al subir una rama prueba/<nombre>
-# (app/scripts/prueba-en-github.sh lo hace solo) o a mano sobre cualquier rama.
-# No publica nada ni usa secretos: solo compila y prueba.
+# La tanda completa, repartida en varias máquinas de GitHub para no cargar el
+# ordenador de nadie: las pruebas del nodo (la librería, la red de
+# tests/network.rs y las largas marcadas con #[ignore]), las comprobaciones de la
+# interfaz y los recorridos por la web en un Chrome sin ventana
+# (app/scripts/recorridos). Corre al subir una rama prueba/<nombre>, que es lo
+# que hace app/scripts/prueba-en-github.sh, o a mano sobre cualquier rama.
+#
+# Una línea «Grupos: tablero ipad» en el mensaje del commit elige qué se pasa;
+# sin ella se pasa todo. No publica nada ni usa secretos: solo compila y prueba.
 name: Pruebas completas
 
 on:
   push:
     branches: ['prueba/**']
   workflow_dispatch:
+    inputs:
+      grupos:
+        description: 'Qué pasar, separado por espacios (vacío: todo)'
+        default: ''
 
 permissions:
   contents: read
@@ -22,11 +30,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Decide qué se pasa y con qué versión de main se compara.
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    outputs:
+      nodo: ${{ steps.plan.outputs.nodo }}
+      interfaz: ${{ steps.plan.outputs.interfaz }}
+      recorridos: ${{ steps.plan.outputs.recorridos }}
+      versiones: ${{ steps.plan.outputs.versiones }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          MENSAJE: ${{ github.event.head_commit.message }}
+          PEDIDOS: ${{ inputs.grupos }}
+        run: app/scripts/recorridos/plan.sh >> "$GITHUB_OUTPUT"
+
   # Compila las pruebas una sola vez y las guarda para las máquinas que las
   # pasan. Se llama igual que el trabajo de ci.yml para aprovechar lo que main
   # ya dejó compilado.
   nodo:
     name: Compila las pruebas
+    needs: plan
+    if: needs.plan.outputs.nodo == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +83,8 @@ jobs:
   # Clippy va en su propia máquina, a la vez que el resto.
   clippy:
     name: Clippy
+    needs: plan
+    if: needs.plan.outputs.nodo == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -103,3 +135,127 @@ jobs:
         env:
           # Cuántos casos al azar prueba cinco_equipos_acaban_igual.
           SEMILLAS: 30
+
+  # La web de la rama y la de main, compiladas una sola vez para todas las
+  # máquinas de abajo. Se llama igual que el trabajo de ci.yml para aprovechar lo
+  # que main ya dejó compilado.
+  web:
+    name: Compila la web (${{ matrix.version }})
+    needs: plan
+    if: needs.plan.outputs.versiones != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.versiones) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.commit }}
+          persist-credentials: false
+      - name: Compilador para wasm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm
+          save-if: false
+      # Tiene que coincidir con la versión de wasm-bindgen de Cargo.lock.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - run: app/scripts/build-wasm.sh --dev
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: app
+      - run: pnpm build
+        working-directory: app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-${{ matrix.version }}
+          path: |
+            app/dist
+            app/src/lib/web/pkg
+          retention-days: 1
+
+  interfaz:
+    name: Interfaz (${{ matrix.orden }})
+    needs: [plan, web]
+    if: ${{ !cancelled() && needs.plan.outputs.interfaz == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Tipos, traducciones y conversión de Word a PDF en un Chrome real.
+        orden: [check, i18n, convertir]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-rama
+          path: app
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: app
+      - run: pnpm ${{ matrix.orden }}
+        working-directory: app
+
+  # Un recorrido por máquina. Sin reintentos: si uno falla a veces, se apunta.
+  recorridos:
+    name: Recorrido (${{ matrix.recorrido }})
+    needs: [plan, web]
+    if: ${{ !cancelled() && needs.plan.outputs.recorridos != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        recorrido: ${{ fromJSON(needs.plan.outputs.recorridos) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: web-*
+          path: webs
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Recorrido
+        shell: bash
+        env:
+          RECORRIDO: ${{ matrix.recorrido }}
+        run: |
+          mkdir -p salida
+          google-chrome --version | tee salida/registro.txt
+          node "app/scripts/recorridos/$RECORRIDO.mjs" webs/web-rama/dist webs/web-main/dist salida 2>&1 | tee -a salida/registro.txt
+      - name: Capturas y registro
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: recorrido-${{ matrix.recorrido }}
+          path: salida
+          retention-days: 3
