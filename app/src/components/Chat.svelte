@@ -11,6 +11,7 @@
   import { entries, shape } from '../lib/album';
   import * as files from '../lib/files.svelte';
   import { app, message as errorText, SEARCH_PAGE, type Tab } from '../lib/state.svelte';
+  import { voiceNote } from '../lib/voiceNote.svelte';
   import {
     avatarColor,
     copy,
@@ -41,6 +42,7 @@
   import Picker from './Picker.svelte';
   import Modal from './Modal.svelte';
   import Rich from './Rich.svelte';
+  import VoiceRecorder from './VoiceRecorder.svelte';
   import Self from './Chat.svelte';
 
   /** Es el panel de la conversación de un mensaje, no el chat entero. */
@@ -780,6 +782,65 @@
     void attach(dropped);
   }
 
+  // ── Mensajes de audio ───────────────────────────────────────────────
+  // La grabación la lleva `voiceNote.svelte.ts`; aquí, su sitio en la barra.
+
+  const recording = $derived(key !== null && voiceNote.key === key);
+  /** Por qué no se puede grabar aquí ahora, o `null` si se puede. */
+  const recordBlock = $derived(
+    app.server && !app.server.canSendFiles
+      ? t('En este servidor solo el dueño y los administradores envían archivos.')
+      : app.voice.current
+        ? t('Sal de la llamada para grabar un audio.')
+        : null,
+  );
+
+  /** Vuelve el cuadro de texto, con lo que tenía. */
+  async function backToText() {
+    await tick();
+    resize();
+    // Si ya se está en otra cosa, el foco no se le quita.
+    if (document.activeElement === document.body) input?.focus();
+  }
+
+  async function record() {
+    if (recordBlock) return app.notify(recordBlock, 'error');
+    if (!place || upload || staging) return;
+    try {
+      await voiceNote.start(place);
+    } catch (e) {
+      app.notify(errorText(e), 'error');
+      void backToText();
+    }
+  }
+
+  function cancelAudio() {
+    voiceNote.cancel();
+    void backToText();
+  }
+
+  async function sendAudio() {
+    if (voiceNote.phase !== 'recording') return;
+    const at = hereKey;
+    const reply = editing ? null : replyingTo;
+    if (reply) replyingTo = null;
+    pinned = true;
+    await voiceNote.send(reply, fileLimit);
+    if (hereKey === at) void backToText();
+  }
+
+  // Un audio que se cortó, o que no salió, queda con los archivos preparados.
+  onMount(() =>
+    voiceNote.onstash((at, item) => {
+      if (at !== hereKey) return;
+      if (!staged.includes(item)) staged = [...staged, item];
+      const reply = (here && drafts.get(here)?.reply) ?? null;
+      if (!editing) replyingTo ??= reply;
+      else if (aside) aside.reply ??= reply;
+      void backToText();
+    }),
+  );
+
   /** Envía los archivos preparados, uno por mensaje; el texto va con el primero. */
   async function sendFiles() {
     const target = app.target;
@@ -1409,10 +1470,18 @@
                     <Sticker id={msg.file.id} ready={msg.file.ready} />
                   </button>
                 {:else if msg.file}
-                  <Attachment file={msg.file} quiet={photo?.narrow} onview={(f) => (viewing = f)} />
+                  {#snippet stamp()}
+                    <span class="meta">{#if msg.edited}{t('editado')} ·{/if} <time>{formatTime(msg.ts)}</time></span>
+                  {/snippet}
+                  <Attachment
+                    file={msg.file}
+                    quiet={photo?.narrow}
+                    onview={(f) => (viewing = f)}
+                    stamp={msg.text ? undefined : stamp}
+                  />
                 {/if}
                 {#if msg.poll}<Poll {msg} poll={msg.poll} />{/if}
-                <div class="line">
+                <div class="line" class:alone={!msg.text}>
                   <span class="text"
                     >{#each msg.poll ? [] : parts(msg, people) as piece, i (i)}{#if piece.url}<a
                           href={piece.url}
@@ -1641,6 +1710,7 @@
     {/if}
     <form
       class="composer"
+      class:recording
       onsubmit={(e) => {
         e.preventDefault();
         void send();
@@ -1692,6 +1762,19 @@
         placeholder={staged.length > 0 ? t('Añade un mensaje (opcional)') : placeholder}
         aria-label={placeholder}
       ></textarea>
+      {#if !editing}
+        <button
+          class="emoji"
+          type="button"
+          onclick={record}
+          disabled={!!upload || voiceNote.phase !== 'idle'}
+          aria-disabled={!!recordBlock}
+          title={recordBlock ?? t('Grabar un audio')}
+          aria-label={recordBlock ? `${t('Grabar un audio')}. ${recordBlock}` : t('Grabar un audio')}
+        >
+          <Icon name="mic" />
+        </button>
+      {/if}
       <button
         class="send"
         type="submit"
@@ -1701,6 +1784,15 @@
       >
         <Icon name={editing ? 'check' : 'send'} />
       </button>
+      {#if recording}
+        <VoiceRecorder
+          away={silenced || (!thread && app.tab !== 'chat')}
+          onsend={sendAudio}
+          oncancel={cancelAudio}
+          editing={!!editing}
+          onstopedit={cancelCompose}
+        />
+      {/if}
     </form>
     </div>
   </div>
@@ -2386,6 +2478,24 @@
     border-radius: inherit;
     pointer-events: none;
   }
+  /* Un audio: el propio globo es el reproductor, de borde a borde y del ancho
+     de las fotos. Si no se puede reproducir, vuelve a ser un globo normal. */
+  .bubble:has(> :global(.audio)) {
+    width: var(--media-w);
+    gap: 0;
+    padding: 0 0 var(--s-2);
+  }
+  .bubble:has(> :global(.audio)) > :global(:not(.audio)) {
+    max-width: calc(100% - 2 * var(--s-3));
+    margin-inline: var(--s-3);
+  }
+  .bubble:has(> :global(.audio)) > .quote {
+    margin-top: var(--s-2);
+  }
+  /* La hora ya va en la última fila del reproductor. */
+  .bubble:has(> :global(.audio)) > .line.alone {
+    display: none;
+  }
   .bare .quote {
     background: var(--n-2);
   }
@@ -2915,6 +3025,10 @@
     border-radius: var(--r-md);
     transition: border-color var(--fast);
   }
+  /* Lo escrito sigue ahí debajo, esperando a que se acabe de grabar. */
+  .composer.recording > :global(:not(.recorder)) {
+    display: none;
+  }
   .composer:focus-within {
     border-color: var(--line-focus);
   }
@@ -2947,7 +3061,8 @@
     background: var(--n-4);
     color: var(--n-8);
   }
-  .emoji:disabled {
+  .emoji:disabled,
+  .emoji[aria-disabled='true'] {
     opacity: 0.5;
   }
   textarea::placeholder {

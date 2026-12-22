@@ -1,10 +1,12 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { t } from '../lib/i18n.svelte';
-  // Archivo adjunto dentro de un mensaje: imagen, vídeo o tarjeta de archivo.
+  // Archivo adjunto dentro de un mensaje: imagen, vídeo, audio o tarjeta de archivo.
   import { fileUrl, type FileInfo } from '../lib/api';
-  import { download, formatSize, isProgram, save, splitName, transfers } from '../lib/files.svelte';
+  import { download, formatSize, isAudio, isProgram, save, splitName, transfers } from '../lib/files.svelte';
   import { app, message as errorText } from '../lib/state.svelte';
   import { shape } from '../lib/album';
+  import AudioPlayer from './AudioPlayer.svelte';
   import FileGlyph from './FileGlyph.svelte';
   import Icon from './Icon.svelte';
 
@@ -13,6 +15,7 @@
     onview,
     tiled = false,
     quiet = tiled,
+    stamp,
   }: {
     file: FileInfo;
     onview: (file: FileInfo) => void;
@@ -20,6 +23,8 @@
     tiled?: boolean;
     /** Sin sitio para avisos debajo: van en el rótulo. */
     quiet?: boolean;
+    /** La hora, si no hay texto: el reproductor de audio la lleva en su última fila. */
+    stamp?: Snippet;
   } = $props();
 
   let saving = $state(false);
@@ -46,6 +51,9 @@
   const parts = $derived(splitName(file.name));
   const program = $derived(isProgram(file.name));
   const media = $derived(file.kind !== 'file');
+  /** El audio que este navegador no pudo reproducir: se queda en archivo. */
+  let mute = $state<string | null>(null);
+  const audio = $derived(!media && isAudio(file) && mute !== file.id);
   /** Con las medidas de verdad se reserva el alto antes de cargar nada. */
   const form = $derived(shape(file));
   /** La miniatura tiene menos puntos de los que ocupa en esta pantalla. */
@@ -166,6 +174,21 @@
   {#if !quiet && (failed || (arriving && !file.thumb))}
     <span class="note">{status}</span>
   {/if}
+{:else if audio}
+  {#key file.id}
+    <AudioPlayer
+      {file}
+      {ready}
+      {downloading}
+      {failed}
+      {status}
+      {saving}
+      onfetch={start}
+      onsave={saveAs}
+      onbroken={() => (mute = file.id)}
+      {stamp}
+    />
+  {/key}
 {:else}
   <button class="card" class:program onclick={activate} disabled={downloading || saving} title={action}>
     <FileGlyph name={file.name} busy={downloading || saving} />

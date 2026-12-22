@@ -7,6 +7,9 @@
   import { READY } from '../lib/ready';
   import ComposerMenu, { type ComposerOption } from './ComposerMenu.svelte';
   import Icon from './Icon.svelte';
+  import SponsorHeart from './SponsorHeart.svelte';
+
+  const SPONSOR = 'https://github.com/sponsors/AlvaroDlhz';
 
   /** Lo escrito en el buscador de servidores. */
   let query = $state('');
@@ -135,6 +138,19 @@
     {/if}
   </div>
 
+  <!-- «Sponsor» se queda en inglés, como en GitHub; la explicación va traducida. -->
+  <a
+    class="row quiet sponsor"
+    href={SPONSOR}
+    target="_blank"
+    rel="noopener noreferrer"
+    title={t('Apoyar friendzz en GitHub Sponsors')}
+    aria-label="Sponsor: {t('Apoyar friendzz en GitHub Sponsors')} {t('(se abre en una pestaña nueva)')}"
+  >
+    <span class="item plain"><SponsorHeart size={20} /></span>
+    <span class="name">Sponsor</span>
+  </a>
+
   <!-- Alineado con la franja del perfil de la barra lateral. -->
   <div class="bottom">
     <button class="row quiet" onclick={() => (app.dialog = 'settings')}>
@@ -193,6 +209,11 @@
     display: flex;
     align-items: center;
     height: 64px;
+  }
+  /* Pegado a «Ajustes», que ya trae aire dentro de su franja. */
+  .sponsor {
+    margin-bottom: calc(-1 * var(--s-2));
+    text-decoration: none;
   }
   .list {
     display: flex;

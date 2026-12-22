@@ -17,6 +17,17 @@ const THUMB_BYTES = 30 * 1024;
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/ogg'];
+/** Los que se oyen en el chat. Para el nodo son un archivo más. */
+const AUDIO_EXTENSIONS: Record<string, string[]> = {
+  'audio/webm': ['webm', 'weba'],
+  'audio/ogg': ['ogg', 'oga', 'opus'],
+  'audio/mp4': ['m4a', 'mp4'],
+  'audio/mpeg': ['mp3'],
+  'audio/wav': ['wav'],
+};
+export const AUDIO_TYPES = Object.keys(AUDIO_EXTENSIONS);
+/** Para oírlo hay que tenerlo entero en memoria: los mayores solo se guardan. */
+const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 
 export type FileKind = 'image' | 'video' | 'file';
 
@@ -114,7 +125,8 @@ export async function readBlob(file: FileInfo): Promise<Blob> {
     parts.push(fromBase64(await call<string>('readFile', { id: file.id, part })));
   }
   // Solo los tipos que se muestran llevan su tipo; el resto, ninguno.
-  const type = kindOf(file.mime) === 'file' ? 'application/octet-stream' : file.mime;
+  const shown = kindOf(file.mime) !== 'file' || AUDIO_TYPES.includes(file.mime);
+  const type = shown ? file.mime : 'application/octet-stream';
   return new Blob(parts, { type });
 }
 
@@ -150,6 +162,26 @@ export function splitName(name: string): { stem: string; ext: string } {
 export function isProgram(name: string): boolean {
   return PROGRAMS.has(splitName(name).ext.toLowerCase());
 }
+
+/**
+ * Si se enseña con el reproductor de audio. El tipo lo dice quien lo envía, pero
+ * se guarda con su extensión: si no es la de ese tipo, se le ve como lo que es.
+ */
+export function isAudio(file: FileInfo): boolean {
+  const extensions = AUDIO_TYPES.includes(file.mime) ? AUDIO_EXTENSIONS[file.mime] : [];
+  return (
+    file.size <= MAX_AUDIO_BYTES && extensions.includes(splitName(file.name).ext.toLowerCase())
+  );
+}
+
+/** «Mensaje de audio» en cada idioma: quien lo grabó pudo tener otro puesto. */
+const VOICE_NAMES = new Set([
+  'Mensaje de audio', 'Audio message', 'Message audio', 'Audionachricht', 'Messaggio audio',
+  'Mensagem de áudio',
+]);
+
+/** Si es un audio grabado en friendzz: su nombre no dice nada a nadie. */
+export const isVoice = (file: FileInfo): boolean => isAudio(file) && VOICE_NAMES.has(splitName(file.name).stem);
 
 /** El programa que se va a guardar, mientras se pregunta si de verdad. */
 export const saveCheck = $state<{ file: FileInfo | null }>({ file: null });

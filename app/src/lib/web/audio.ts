@@ -20,9 +20,22 @@ let starting: Promise<void> | null = null;
 
 type Connect = (port: MessagePort | null, micError: string | null) => void;
 
+let beforeOpen = () => {};
+
+/** Lo que hay que hacer justo antes de abrir el micrófono, como soltarlo. */
+export function onAudioOpen(run: () => void) {
+  beforeOpen = run;
+}
+
+/** Si el micrófono es de una llamada o de su prueba, o se está abriendo para ella. */
+export function audioOpen(): boolean {
+  return running !== null || starting !== null;
+}
+
 /** Abre micrófono y altavoces y los conecta al nodo. Si ya están, nada. */
 export function startAudio(connect: Connect): Promise<void> {
   if (running) return Promise.resolve();
+  if (!starting) beforeOpen();
   starting ??= open(connect).finally(() => (starting = null));
   return starting;
 }

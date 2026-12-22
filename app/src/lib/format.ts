@@ -21,6 +21,12 @@ export function formatTime(ts: number): string {
   return formats().time.format(ts);
 }
 
+/** Un rato en minutos y segundos: `1:05`. */
+export function formatClock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 export function sameDay(a: number, b: number): boolean {
   return new Date(a).toDateString() === new Date(b).toDateString();
 }
