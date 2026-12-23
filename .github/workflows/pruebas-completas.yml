@@ -47,6 +47,7 @@ jobs:
       nodo_huella: ${{ steps.plan.outputs.nodo_huella }}
       nodo_pasada: ${{ steps.plan.outputs.nodo_pasada }}
       interfaz: ${{ steps.plan.outputs.interfaz }}
+      primeros: ${{ steps.plan.outputs.primeros }}
       recorridos: ${{ steps.plan.outputs.recorridos }}
       versiones: ${{ steps.plan.outputs.versiones }}
     steps:
@@ -133,7 +134,10 @@ jobs:
 
   # Cada máquina pasa su parte: nextest reparte las pruebas por su nombre, así
   # que una prueba cae siempre en la misma parte. Fuera quedan las que abren el
-  # micrófono de verdad (equipo_real) y las de depuración (depura).
+  # micrófono de verdad (equipo_real) y las de depuración (depura),
+  # y dos que solo miden tiempos y no comprueban nada (banco_50k y
+  # medir_cadena_de_identidades). Para medir a mano:
+  # cargo nextest run -p friendzz-core --run-ignored only --no-capture banco_50k
   pruebas:
     name: Pruebas ${{ matrix.parte }}/4
     needs: [plan, nodo]
@@ -161,7 +165,7 @@ jobs:
           cargo nextest run --profile ci --archive-file pruebas.tar.zst
           --workspace-remap . --partition hash:${{ matrix.parte }}/4
           --run-ignored all --no-tests=pass
-          -E 'not (test(equipo_real) or test(depura))'
+          -E 'not (test(equipo_real) or test(depura) or test(/::banco_50k$/) or test(/::medir_cadena_de_identidades$/))'
         env:
           # Cuántos casos al azar prueba cinco_equipos_acaban_igual.
           SEMILLAS: 30
@@ -275,17 +279,17 @@ jobs:
         working-directory: app
 
   # Un recorrido, o una parte de uno largo, por máquina. Sin reintentos: si uno falla a veces, se apunta.
-  recorridos:
+  primeros:
     name: Recorrido (${{ matrix.nombre }})
     needs: [plan, web]
-    if: ${{ !cancelled() && needs.plan.outputs.recorridos != '[]' }}
+    if: ${{ !cancelled() && needs.plan.outputs.primeros != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.recorridos) }}
-    steps:
+        include: ${{ fromJSON(needs.plan.outputs.primeros) }}
+    steps: &pasos
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -301,10 +305,11 @@ jobs:
         env:
           RECORRIDO: ${{ matrix.recorrido }}
           PARTE: ${{ matrix.parte }}
+          ANTERIOR: ${{ matrix.anterior }}
         run: |
           mkdir -p salida
           google-chrome --version | tee salida/registro.txt
-          node "app/scripts/recorridos/$RECORRIDO.mjs" webs/web-rama/app/dist webs/web-main/app/dist salida 2>&1 | tee -a salida/registro.txt
+          node "app/scripts/recorridos/$RECORRIDO.mjs" webs/web-rama/app/dist "webs/web-$ANTERIOR/app/dist" salida 2>&1 | tee -a salida/registro.txt
       - name: Capturas y registro
         if: always()
         uses: actions/upload-artifact@v7
@@ -312,3 +317,25 @@ jobs:
           name: recorrido-${{ matrix.nombre }}
           path: salida
           retention-days: 3
+
+  # Los demás se piden un momento después: así los que más tardan ya tienen máquina.
+  turno:
+    name: Turno
+    needs: [plan, web]
+    if: ${{ !cancelled() && needs.plan.outputs.primeros != '[]' && needs.plan.outputs.recorridos != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: 'true'
+
+  recorridos:
+    name: Recorrido (${{ matrix.nombre }})
+    needs: [plan, web, turno]
+    if: ${{ !cancelled() && needs.plan.outputs.recorridos != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.recorridos) }}
+    steps: *pasos

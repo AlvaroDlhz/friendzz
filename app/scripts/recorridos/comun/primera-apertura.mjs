@@ -297,6 +297,8 @@ export const primeraApertura = ({ MANY, cortes, cierres, relevo }) => recorrido(
       return app;
     }, 240);
     ok(!vuelve, 'y no vuelve a salir mientras avanza');
+    // Lo que se ve se apunta cada 30 ms: que la app abierta también esté apuntada.
+    await until('que quede apuntado que se abrió', () => a.run(`window.__seen.some((s) => s.app)`), 10);
     return seen();
   }
 
@@ -409,5 +411,18 @@ export const primeraApertura = ({ MANY, cortes, cierres, relevo }) => recorrido(
     ok(ahora.total === antes.total || [antes.total, ahora.total], `${cuando}: el mismo número de mensajes`);
     ok(ahora.editados === 3 && ahora.sinCorregir === 0, `${cuando}: los editados conservan su texto final`);
     ok(ahora.huella === antes.huella, `${cuando}: todos los mensajes, iguales uno a uno`);
+  }
+  // Y si hubiera que volver a la anterior, los mismos mensajes.
+  if (cierres) {
+    await motor('base', base);
+    const vuelta = await leer();
+    console.log('  de vuelta en main:', JSON.stringify(vuelta));
+    ok(vuelta.huella === antes.huella, 'de vuelta en main: todos los mensajes, iguales uno a uno');
+    await a.run(`(async () => {
+      const chat = (await order('servers')).find((s) => s.name === 'Montaña').id;
+      const channel = (await order('channels', { server: chat }))[0].id;
+      await order('sendMessage', { chat, channel, text: 'Escrito de vuelta' });
+    })()`);
+    ok((await leer()).total === antes.total + 1, 'de vuelta en main: se puede escribir');
   }
 });

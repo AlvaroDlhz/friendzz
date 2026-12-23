@@ -18,6 +18,8 @@
 // a otro se le corta la página: falla de vez en cuando, y una vez no basta para
 // verlo. Antes de publicar se pasa la larga, `cortes-perfil-largo`.
 // partes: perfil vueltas
+// repite: 3
+// primero: es de los que más tardan
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';

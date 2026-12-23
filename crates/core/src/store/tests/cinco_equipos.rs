@@ -479,11 +479,9 @@ fn en_el_mismo_orden_todo_coincide() {
     }
 }
 
-/// Lo que tiene que cumplir el paso 1. Hasta que esté, falla: dice cuánto.
-#[test]
-#[ignore = "lo arregla el paso 1"]
-fn cinco_equipos_acaban_igual() {
-    let n = std::env::var("SEMILLAS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
+/// Cinco equipos que reciben lo mismo en distinto orden acaban viendo lo
+/// mismo. Si no, dice en qué difieren y con qué semilla.
+fn acaban_igual(n: u64) {
     let mut total = 0;
     for relojes in [false, true] {
         for tema in TEMAS {
@@ -494,4 +492,17 @@ fn cinco_equipos_acaban_igual() {
         }
     }
     assert_eq!(total, 0, "hay equipos que no acaban igual");
+}
+
+/// Con pocas semillas, para que corra siempre.
+#[test]
+fn cinco_equipos_acaban_igual_en_corto() {
+    acaban_igual(3);
+}
+
+/// Con muchas (`SEMILLAS`): la pasan las pruebas largas de GitHub.
+#[test]
+#[ignore = "tarda minutos"]
+fn cinco_equipos_acaban_igual() {
+    acaban_igual(std::env::var("SEMILLAS").ok().and_then(|n| n.parse().ok()).unwrap_or(40));
 }

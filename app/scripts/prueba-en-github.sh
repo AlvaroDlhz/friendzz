@@ -6,6 +6,7 @@
 #   app/scripts/prueba-en-github.sh                    # todo
 #   app/scripts/prueba-en-github.sh tablero ipad       # solo esos grupos
 #   app/scripts/prueba-en-github.sh --rama otra nodo   # lo guardado en otra rama
+#   app/scripts/prueba-en-github.sh --optimizada perfil  # con la web tal como se publica
 #   app/scripts/prueba-en-github.sh --revisar          # solo mira qué subiría
 #
 # Para compilar en GitHub y no aquí, sin pasar pruebas:
@@ -53,23 +54,27 @@ NOMBRE="Pruebas completas"
 para() { echo "✗ $*" >&2; exit 1; }
 
 main() {
-  local rama="" salida="" revisar=false grupos=()
-  compilar="" con_dist=false
+  local rama="" salida="" revisar=false grupos=() optimizada=false
+  compilar="" modo="" con_dist=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --rama) rama="${2:?falta la rama}"; shift ;;
       --salida) salida="${2:?falta la carpeta}"; shift ;;
       --revisar) revisar=true ;;
       --compilar) compilar="${compilar:-rapida}" ;;
-      --optimizada) compilar=optimizada ;;
+      --optimizada) optimizada=true ;;
       --dist) con_dist=true ;;
-      -h | --help) echo "Uso: prueba-en-github.sh [--rama rama] [--salida carpeta] [--revisar] [--compilar [--optimizada] [--dist]] [grupo…]"; exit 0 ;;
+      -h | --help) echo "Uso: prueba-en-github.sh [--rama rama] [--salida carpeta] [--revisar] [--optimizada] [--compilar [--dist]] [grupo…]"; exit 0 ;;
       -*) para "no conozco la opción $1" ;;
       *) [[ "$1" =~ ^[a-z0-9-]+$ ]] || para "«$1» no es un grupo. Para otra rama: --rama $1"; grupos+=("$1") ;;
     esac
     shift
   done
 
+  if $optimizada; then
+    modo=optimizada
+    [ -z "$compilar" ] || compilar=optimizada
+  fi
   [ -z "$compilar" ] || [ ${#grupos[@]} -eq 0 ] || para "--compilar no pasa pruebas: quita los grupos."
   [ -n "$compilar" ] || ! $con_dist || para "--dist va con --compilar."
   salida="${salida:+$(realpath -m "$salida")}"
@@ -119,7 +124,7 @@ arma() {
   done < <({ git ls-files -- "${AUTOMATICA[@]}"; git ls-tree -r --name-only origin/main -- "${AUTOMATICA[@]}"; } | sort -u)
   # Sin el nombre ni el correo de nadie.
   local quien=friendzz correo=pruebas@friendzz.invalid
-  commit="$(printf 'Prueba temporal\n\nGrupos: %s\nCompilar: %s\n' "$grupos" "$compilar" |
+  commit="$(printf 'Prueba temporal\n\nGrupos: %s\nCompilar: %s\nModo: %s\n' "$grupos" "$compilar" "$modo" |
     GIT_AUTHOR_NAME=$quien GIT_AUTHOR_EMAIL=$correo GIT_COMMITTER_NAME=$quien GIT_COMMITTER_EMAIL=$correo \
       git commit-tree --no-gpg-sign -p "$base" "$(git write-tree)")"
   unset GIT_INDEX_FILE

@@ -60,7 +60,10 @@ jobs:
   # Las pruebas marcadas con #[ignore] que no necesitan nada del equipo: tardan
   # minutos, así que solo corren en main o a mano, no en cada pull request. No
   # es obligatoria para fusionar. Fuera quedan las que abren el micrófono de
-  # verdad (equipo_real) y las de depuración (depura).
+  # verdad (equipo_real) y las de depuración (depura),
+  # y dos que solo miden tiempos y no comprueban nada (banco_50k y
+  # medir_cadena_de_identidades). Para medir a mano:
+  # cargo nextest run -p friendzz-core --run-ignored only --no-capture banco_50k
   largas:
     name: Pruebas largas
     needs: nodo
@@ -82,7 +85,7 @@ jobs:
       - run: >-
           cargo nextest run --profile ci --archive-file pruebas.tar.zst
           --workspace-remap . --run-ignored only --no-tests=pass
-          -E 'not (test(equipo_real) or test(depura))'
+          -E 'not (test(equipo_real) or test(depura) or test(/::banco_50k$/) or test(/::medir_cadena_de_identidades$/))'
         env:
           # Cuántos casos al azar prueba cinco_equipos_acaban_igual.
           SEMILLAS: 30

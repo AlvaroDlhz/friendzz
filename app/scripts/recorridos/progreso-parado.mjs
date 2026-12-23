@@ -2,6 +2,7 @@
 // aunque sea despacio, y sí si se para. Los avisos del motor son fingidos.
 // necesita: app/src/components/Updating.svelte
 // partes: ordenador tableta telefono
+// anterior: sin-motor
 import { ok, recorrido, sleep, until } from './comun/recorrido.mjs';
 
 const { PARTE = 'ordenador' } = process.env;

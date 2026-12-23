@@ -365,6 +365,8 @@ const LIVE = new Set(['online', 'status', 'statusText', 'lastTs']);
 
 /** Dónde falta o cambia algo de `before`. Lo añadido en `after` está bien. */
 function lost(before, after, path = '') {
+  // Un adjunto que acaba de llegar entre una lectura y otra no es una pérdida.
+  if (path.endsWith('› ready') && after === true) return [];
   if (before === null || typeof before !== 'object') return before === after ? [] : [path];
   if (after === null || typeof after !== 'object') return [path];
   if (Array.isArray(before) && before.length !== after.length) return [`${path} (${before.length} → ${after.length})`];
@@ -386,15 +388,118 @@ const A = 'localhost';
 const B = '127.0.0.1';
 const C = 'carla.localhost';
 let chrome;
+
+/** Todos ya usan la nueva: ¿sirve la anterior si hubiera que volver a ella? */
+async function vuelta() {
+  const people = { ana: A, beto: B, carla: C };
+  let p = { beto };
+  const abre = async (dist) => {
+    for (const x of Object.values(p)) await x.close();
+    p = {};
+    await sleep(2000);
+    for (const [name, host] of Object.entries(people)) {
+      serving[host] = dist[name] ?? dist;
+      p[name] = await person(chrome, host);
+    }
+  };
+  const lee = async () => {
+    const out = {};
+    for (const name of Object.keys(people)) out[name] = await read(p[name]);
+    return out;
+  };
+  const llega = (name, text) => until(`que a ${name} le llegue «${text}»`, async () => find(await all(p[name], at.chat, at.channel), text));
+  const compara = (titulo, a, b) => {
+    for (const name of Object.keys(people)) check(`${titulo}: el perfil de ${name} está entero`, lost(a[name], b[name]));
+  };
+
+  console.log('Con la nueva, Carla vuelve, sale y vuelve otra vez:');
+  await abre(newDist);
+  const id = (await p.carla.call('me')).id;
+  const dentro = async (name) => (await p[name].call('members', { server: at.chat })).some((m) => m.id === id);
+  const entra = async () => {
+    await p.carla.call('joinServer', { code: await p.ana.call('createInvite', { server: at.chat }) }).catch((e) => {
+      if (!/se completará/.test(e.message)) throw e;
+    });
+    await until('que todos vean dentro a Carla', async () => (await dentro('ana')) && (await dentro('beto')) && (await dentro('carla')), 180);
+  };
+  await entra();
+  await p.carla.call('sendMessage', { ...at, text: 'De Carla, al volver' });
+  await llega('ana', 'De Carla, al volver');
+  await p.carla.call('leaveServer', { server: at.chat });
+  await until('que vean salir a Carla', async () => !(await dentro('ana')) && !(await dentro('beto')));
+  await entra();
+  for (const name of ['ana', 'beto', 'carla']) await p[name].call('sendMessage', { ...at, text: `Con la nueva, ${name}` });
+  for (const de of ['ana', 'beto', 'carla']) for (const a of ['ana', 'beto', 'carla']) await llega(a, `Con la nueva, ${de}`);
+  // Ana borra con la nueva un servidor en el que también está Beto.
+  await p.ana.call('createServer', { name: 'De usar y borrar' });
+  const borrado = (await p.ana.call('servers')).find((s) => s.name === 'De usar y borrar').id;
+  await p.beto.call('joinServer', { code: await p.ana.call('createInvite', { server: borrado }) }).catch((e) => {
+    if (!/se completará/.test(e.message)) throw e;
+  });
+  await until('que Beto entre en el otro servidor', async () => (await p.ana.call('members', { server: borrado })).length === 2 && (await p.beto.call('servers')).some((s) => s.id === borrado), 180);
+  await p.ana.call('deleteServer', { server: borrado });
+  const quedan = async () => {
+    const out = [];
+    for (const name of ['ana', 'beto']) if ((await p[name].call('servers')).some((s) => s.id === borrado)) out.push(`${name} aún lo ve`);
+    return out;
+  };
+  await until('que desaparezca para los dos', async () => !(await quedan()).length);
+  await sleep(5000);
+  await abre(newDist);
+  const nueva = await lee();
+
+  console.log('Todos vuelven a la anterior:');
+  await abre(oldDist);
+  const anterior = await lee();
+  compara('de vuelta en la anterior', nueva, anterior);
+  check('de vuelta, el servidor borrado con la nueva no reaparece', await quedan());
+  for (const name of ['ana', 'beto', 'carla']) await p[name].call('sendMessage', { ...at, text: `De vuelta, ${name}` });
+  for (const de of ['ana', 'beto', 'carla']) for (const a of ['ana', 'beto', 'carla']) await llega(a, `De vuelta, ${de}`);
+  check('de vuelta, los tres se escriben', []);
+  chrome.errors.length = 0;
+  await p.ana.close();
+  delete p.ana;
+  const ui = await open(chrome, `http://${A}:${server.address().port}/`);
+  const seen = await until('que la interfaz enseñe el servidor', () =>
+    ui.run('document.body.innerText.includes("Servidor de prueba") || [...document.querySelectorAll("button")].some((b) => (b.ariaLabel ?? b.title).includes("Servidor de prueba"))'),
+  30).catch(() => false);
+  check('de vuelta, la interfaz anterior abre el perfil', [...(seen ? [] : ['no aparece el servidor']), ...chrome.errors]);
+  await ui.close();
+  // La versión anterior no espera a que la pestaña cerrada suelte los datos.
+  await sleep(5000);
+
+  console.log('Unos en la anterior y otros en la nueva:');
+  await abre({ ana: oldDist, beto: newDist, carla: oldDist });
+  for (const name of ['ana', 'beto', 'carla']) await p[name].call('sendMessage', { ...at, text: `Mezclados, ${name}` });
+  for (const de of ['ana', 'beto', 'carla']) for (const a of ['ana', 'beto', 'carla']) await llega(a, `Mezclados, ${de}`);
+  check('mezclados, los tres se escriben', []);
+  await sleep(3000);
+
+  console.log('Y otra vez todos en la nueva:');
+  const antes = await lee();
+  await abre(newDist);
+  await sleep(10_000);
+  const final = await lee();
+  compara('otra vez en la nueva', antes, final);
+  check('otra vez en la nueva, el servidor borrado sigue sin salir', await quedan());
+  check('otra vez en la nueva, todos ven a los mismos', ['beto', 'carla'].filter((n) => {
+    const ids = (x) => JSON.stringify(final[x]['Servidor de prueba: miembros']?.map((m) => m.id));
+    return ids(n) !== ids('ana');
+  }));
+  if (out) writeFileSync(join(out, 'vuelta.json'), JSON.stringify({ nueva, anterior, antes, final }, null, 1));
+  for (const x of Object.values(p)) await x.close();
+}
+
+let at, beto;
 try {
   await new Promise((ok, no) => server.once('error', no).listen(0, '127.0.0.1', ok));
   chrome = await launch();
 
   console.log('Con la versión anterior:');
   let ana = await person(chrome, A);
-  let beto = await person(chrome, B);
+  beto = await person(chrome, B);
   let carla = await person(chrome, C);
-  const at = await fill(ana, beto, carla);
+  at = await fill(ana, beto, carla);
   await sleep(3000);
   // Se cierra y se vuelve a abrir: cuenta lo guardado, no lo que hay en memoria.
   await ana.close();
@@ -506,6 +611,8 @@ try {
     writeFileSync(join(out, 'interfaz.png'), Buffer.from(data, 'base64'));
     writeFileSync(join(out, 'datos.json'), JSON.stringify({ before, after }, null, 1));
   }
+  await page.close();
+  if (process.env.VUELTA) await vuelta();
 } catch (e) {
   failed++;
   console.error(`✗ ${e.message}`);
