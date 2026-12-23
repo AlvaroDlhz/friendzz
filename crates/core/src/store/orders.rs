@@ -33,7 +33,7 @@ pub(super) struct Order {
 
 impl Order {
     /// Si al firmarla ya conocía el número `seq` de `author`.
-    fn knows_event(&self, author: &AuthorId, seq: u64) -> bool {
+    pub(super) fn knows_event(&self, author: &AuthorId, seq: u64) -> bool {
         if &self.author == author {
             return self.seq > seq;
         }
@@ -856,8 +856,8 @@ thread_local! {
 ///
 /// La regla entera (decisión de Alvaro, 21-12-2026):
 ///
-/// 1. Si tiene un veto en vigor (`Moves::banned`), está fuera, con el corte
-///    de ese veto. Si no tenía lista, se fija con un sello (punto 7).
+/// 1. Si tiene un veto en vigor (`Moves::banned`), está fuera. Si no tenía
+///    lista, se fija con un sello (punto 7).
 /// 2. Si no, gana una de sus altas, salidas y expulsiones (`decide`): la
 ///    posterior y, a la vez, salir antes que expulsar y expulsar antes que
 ///    dar de alta. Si sin contar las salidas gana una expulsión, sus salidas
@@ -878,12 +878,14 @@ thread_local! {
 ///    cuenta como una expulsión.
 /// 4. Dentro si gana un alta.
 /// 5. Fuera por una salida: con el corte de esa salida.
-/// 6. Fuera por una expulsión o un veto levantado: si seguro que no volvió
-///    antes con un alta que ningún veto levantado conocía, con el corte del
-///    veto que estaba en vigor antes de levantarlo (`in_force_before_lift`),
-///    si tenía lista: levantar un veto no cambia lo que cuenta de lo suyo.
-///    Si volvió, o no se sabe (una orden sin lista no dice si conocía un
-///    alta con lista), con el de esa orden.
+/// 6. Fuera por una expulsión o un veto, en vigor o levantado: con el corte
+///    más bajo, en cada autor, de los de todas las expulsiones y vetos que
+///    siguen en pie (`standing`). Quitar a alguien dos veces, también desde
+///    dos equipos del dueño, no hace contar más que quitarlo una; y si
+///    volvió entre medias, lo de antes ya no limita lo que escribió al
+///    volver. Una salida que conocía alguna de ellas, sin alta posterior,
+///    limita también. La hora de salida es la del veto que estaba en vigor
+///    antes de levantarlo (`in_force_before_lift`), si seguro que no volvió.
 /// 7. Lo que deja a alguien fuera por la hora (sin lista) se fija con un
 ///    sello del dueño (`Payload::MemberSeal`), para que cuente por número y
 ///    con tope: da el corte (quien lo firma no conoce lo de después,
@@ -894,7 +896,10 @@ thread_local! {
 ///    Alvaro, 21-12-2026): lo que tenía al firmarlos y lo firmado antes por
 ///    la hora que le haya llegado al sellar. Lo que esa persona escribió
 ///    antes y solo le llegó a otros deja de contar para todos al sellar, y
-///    a quien invitó así hay que volver a invitarlo.
+///    a quien invitó así hay que volver a invitarlo. Mientras a alguna de
+///    las que siguen en pie le falte el sello, limitan las que tienen lista;
+///    si no la tiene ninguna, la de hora menor.
+/// 8. Sin ningún alta que cuente, el corte queda vacío.
 ///
 /// `exhaustiva` (en las pruebas) comprueba la regla con todas las historias
 /// cortas, en tres órdenes de llegada más el suyo, y guardando como un
@@ -967,6 +972,7 @@ fn seat(st: &State, moves: &Moves, person: &Id32) -> Seat {
     }
     let at: HashMap<*const Order, usize> =
         mine.iter().enumerate().map(|(k, o)| (*o as *const Order, k)).collect();
+    let ix = |o: &Order| at[&(o as *const Order)];
     let later = Reach::new(&mine, person, &|d, c| after(d, c) || back_in(d, c));
     let again = repeated(&leaves, &adds, &later, &at);
     let choices: Vec<Choice<Change>> = choices
@@ -1001,7 +1007,6 @@ fn seat(st: &State, moves: &Moves, person: &Id32) -> Seat {
             }
         }
     }
-    let mut stale: Option<Payload> = None;
     let out: &Order = match (won, ban) {
         (Some((_, Change::Add)), None) => {
             let (o, _) = won.expect("hay alta");
@@ -1012,11 +1017,8 @@ fn seat(st: &State, moves: &Moves, person: &Id32) -> Seat {
         (_, Some(b)) => b,
         (None, None) => return seat,
         (Some((w, change)), None) => {
-            // Sin haber vuelto con un alta nueva, manda el corte del veto
-            // que estaba en vigor: levantarlo no cambia lo que cuenta.
-            if !w.list && matches!(w.payload, Payload::MemberRemove { .. }) && seal_of(w).is_none() {
-                stale = Some(Payload::MemberSeal { member: *person, order: w.id });
-            }
+            // Sin haber vuelto con un alta nueva, salió con el veto que
+            // estaba en vigor: levantarlo no cambia cuándo.
             let before = (!matches!(change, Change::Leave)).then(|| in_force_before_lift(orders, moves, person)).flatten();
             match before {
                 Some(b) if b.list => {
@@ -1029,34 +1031,169 @@ fn seat(st: &State, moves: &Moves, person: &Id32) -> Seat {
         }
     };
     let leave = matches!(out.payload, Payload::MemberLeave);
-    // Una orden sin lista sellada por el dueño: el corte, el del sello.
-    let sealed = if out.list { None } else { seal_of(out) };
-    let by = sealed.unwrap_or(out);
-    if by.list || leave {
-        let mut cut = by.knows.clone();
-        cut.insert(by.author, by.seq.saturating_sub(1));
-        if leave {
-            // De una salida se sabe el número exacto en el equipo con que
-            // salió: su sello no puede quitar nada de antes.
-            cut.insert(out.author, out.seq.saturating_sub(1));
-        }
+    if adds.is_empty() {
+        // Punto 8.
+        seat.cut = Some(HashMap::new());
+    } else if leave {
+        // De una salida se sabe el número exacto en el equipo con que salió:
+        // su sello no puede quitar nada de antes.
+        let sealed = if out.list { None } else { seal_of(out) };
+        let mut cut = cut_by(sealed.unwrap_or(out));
+        cut.insert(out.author, out.seq.saturating_sub(1));
         seat.cut = Some(cut);
-    }
-    if !out.list && sealed.is_none() {
-        // No dice qué conocía: de lo suyo cuenta lo firmado antes. Una
-        // salida así solo sabe hasta dónde en el equipo con que salió; en
-        // los demás equipos de esa persona, también por la hora.
-        seat.keep = Some(Keep { ts: out.ts, author: out.author, seq: out.seq });
+        if !out.list && sealed.is_none() {
+            // En sus demás equipos, por la hora, hasta que se fije.
+            seat.keep = Some(Keep { ts: out.ts, author: out.author, seq: out.seq });
+            seat.stale = Some(Payload::MemberSeal { member: *person, order: out.id });
+        }
+    } else {
+        // La que le deja fuera: el veto en vigor o la que gana.
+        let decides = ban.or(won.map(|(o, _)| o)).expect("está fuera");
+        let outs: Vec<&Order> = moves.changes[person]
+            .iter()
+            .filter(|(_, change)| matches!(change, Change::Out))
+            .map(|(i, _)| &orders[*i])
+            .collect();
+        let lifts: Vec<&Order> =
+            moves.bans.get(person).into_iter().flatten().filter(|(_, on)| !on).map(|(i, _)| &orders[*i]).collect();
+        // Con la misma idea de «posterior» con la que se decide si vuelve
+        // (`dom`), también con el veto aún en vigor: levantarlo no la cambia.
+        let whole = (ban.is_some() && outs.len() > 1).then(|| {
+            Reach::new(&mine, person, &|d, c| {
+                let lifts_only = d.list && is_ban(d);
+                (!lifts_only || matches!(c.payload, Payload::MemberAdd { .. }) || is_ban(c))
+                    && (after(d, c) || back_in(d, c))
+            })
+        });
+        let up = standing(decides, &outs, &lifts, &adds, whole.as_ref().unwrap_or(&dom), &at);
+        // Con lista, o con la de su sello, en lugar de la orden.
+        let mut lists: Vec<&Order> = Vec::new();
+        let mut bare: Vec<&Order> = Vec::new();
+        for o in up {
+            match if o.list { Some(o) } else { seal_of(o) } {
+                Some(by) => lists.push(by),
+                None => bare.push(o),
+            }
+        }
+        let first = bare.into_iter().min_by_key(|o| (o.ts, o.author, o.seq));
+        if let Some((one, rest)) = lists.split_first() {
+            let mut cut = cut_by(one);
+            for by in rest {
+                let other = cut_by(by);
+                // Quien no cita a un autor no conocía nada suyo.
+                cut.retain(|author, upto| match other.get(author) {
+                    Some(n) => {
+                        *upto = (*upto).min(*n);
+                        true
+                    }
+                    None => false,
+                });
+            }
+            // Una salida que alguna conocía y tras la que no volvió: solo en
+            // el equipo con que salió. Lo que su lista cita de los demás no
+            // todos lo guardan (tope), y cada uno acabaría con un corte.
+            for (l, _) in leaves.iter().zip(&again).filter(|(_, r)| !**r) {
+                if lists.iter().any(|by| by.knows_event(&l.author, l.seq))
+                    && !adds.iter().any(|a| later.has(ix(a), ix(l)))
+                {
+                    if let Some(upto) = cut.get_mut(&l.author) {
+                        *upto = (*upto).min(l.seq.saturating_sub(1));
+                    }
+                }
+            }
+            seat.cut = Some(cut);
+        } else if let Some(o) = first {
+            // Ninguna dice qué conocía: de lo suyo cuenta lo firmado antes
+            // de la primera.
+            seat.keep = Some(Keep { ts: o.ts, author: o.author, seq: o.seq });
+        }
         // Se fija con un sello (punto 7), también el veto en vigor: firmarlo
-        // otra vez lo repondría si otro equipo del dueño ya lo levantó.
-        stale = Some(Payload::MemberSeal { member: *person, order: out.id });
+        // otra vez lo repondría si otro equipo del dueño ya lo levantó. De
+        // una en una: al fijar esta sale la siguiente.
+        seat.stale = first.map(|o| Payload::MemberSeal { member: *person, order: o.id });
     }
-    seat.stale = stale;
     seat.times.gone = out.ts.max(1);
     if !leave {
         seat.times.kick = Some(out.id);
     }
     seat
+}
+
+/// Hasta dónde conocía `o` cada autor, y en el suyo, lo de antes de ella.
+fn cut_by(o: &Order) -> HashMap<AuthorId, u64> {
+    let mut cut = o.knows.clone();
+    cut.insert(o.author, o.seq.saturating_sub(1));
+    cut
+}
+
+/// De las expulsiones y vetos de alguien que está fuera, los que siguen en
+/// pie: los que no dejó atrás volviendo a entrar. Nunca sale vacía: si no
+/// quedara ninguna, vale `decides`.
+///
+/// - Una expulsión, si no hay un alta posterior que cuente. Que otra
+///   expulsión tapara después ese alta da igual: volvió.
+/// - Un veto sin levantar, siempre: un alta no lo levanta.
+/// - Un veto levantado, si no volvió al levantarlo. Vuelve con un alta que
+///   ese veto no conocía (sin lista no se sabe: que sea posterior), salvo
+///   que al levantarlo ya la hubiera tapado otra expulsión u otro veto. Uno
+///   sin lista cae también con el que lo repitió con ella.
+/// - `decides`, siempre, salvo que sea un veto levantado: entre varios
+///   levantados gana uno por la hora, y puede que de ese ya volviera.
+///
+/// Que cuenten más altas solo puede dejar menos en pie. Con tablas de bits,
+/// como `Reach`: expulsiones × altas × órdenes / 64.
+fn standing<'a>(
+    decides: &'a Order,
+    outs: &[&'a Order],
+    lifts: &[&Order],
+    adds: &[&Order],
+    later: &Reach,
+    at: &HashMap<*const Order, usize>,
+) -> Vec<&'a Order> {
+    // Casi siempre solo hay una.
+    if outs.len() < 2 {
+        return vec![decides];
+    }
+    let ix = |o: &Order| at[&(o as *const Order)];
+    let bits = |list: &[&Order], f: &dyn Fn(usize) -> bool| {
+        let mut v = vec![0u64; later.words];
+        for k in list.iter().map(|o| ix(o)).filter(|k| f(*k)) {
+            v[k / 64] |= 1 << (k % 64);
+        }
+        v
+    };
+    let meet = |x: &[u64], y: &[u64]| x.iter().zip(y).any(|(x, y)| x & y != 0);
+    // De cada alta, los levantamientos con los que habría vuelto.
+    let opens: Vec<Vec<u64>> = adds
+        .iter()
+        .map(|a| {
+            let over = bits(outs, &|r| later.has(r, ix(a)));
+            bits(lifts, &|u| !meet(later.row(u), &over))
+        })
+        .collect();
+    // Si volvió al levantar ese veto.
+    let left = |o: &Order| {
+        let k = ix(o);
+        let lifted = bits(lifts, &|u| later.has(u, k));
+        adds.iter().zip(&opens).any(|(a, open)| {
+            let new = if o.list { !later.has(k, ix(a)) } else { later.has(ix(a), k) };
+            new && meet(&lifted, open)
+        })
+    };
+    let bans: Vec<(&Order, bool)> = outs.iter().filter(|o| is_ban(o)).map(|o| (*o, left(o))).collect();
+    let stands = |o: &Order| {
+        let k = ix(o);
+        if !is_ban(o) {
+            return !adds.iter().any(|a| later.has(ix(a), k));
+        }
+        !bans.iter().any(|(b, left)| {
+            *left && (std::ptr::eq(*b, o) || (!o.list && b.list && later.has(ix(b), k)))
+        })
+    };
+    let sure = !is_ban(decides) || !lifts.iter().any(|u| later.has(ix(u), ix(decides)));
+    let up: Vec<&Order> =
+        outs.iter().filter(|o| (sure && std::ptr::eq(**o, decides)) || stands(o)).copied().collect();
+    if up.is_empty() { vec![decides] } else { up }
 }
 
 /// De cada salida, si la firmó quien ya había salido: es posterior a otra
@@ -1150,6 +1287,11 @@ impl Reach {
             }
         }
         Reach { words, rows }
+    }
+
+    /// A cuáles es posterior `x`, en bits.
+    fn row(&self, x: usize) -> &[u64] {
+        &self.rows[x * self.words..(x + 1) * self.words]
     }
 
     /// Si `x` es posterior a `y`. Nunca a sí misma, aunque haya un corro.
@@ -1263,6 +1405,15 @@ fn place(st: &mut State, person: Id32, s: &Seat) {
     st.times.insert(person, s.times.clone());
 }
 
+/// Tope de vueltas de la capa 3. Lo que sale de una persona solo cambia
+/// cuando pasa a contar una de sus altas, y desde ahí sigue contando: basta
+/// una vuelta por alta. Su corte puede subir varias veces, así que contar
+/// solo personas se quedaría corto.
+fn rounds(moves: &Moves) -> usize {
+    let adds = moves.changes.values().flatten().filter(|(_, c)| matches!(c, Change::Add)).count();
+    moves.changes.len() + adds + 2
+}
+
 /// Capa 3: quién está dentro. Se parte del dueño y se añade gente hasta que
 /// no cambie nada, por vueltas: en cada vuelta cada persona se mira con lo
 /// que dejó la anterior, como si se mirara a todas a la vez.
@@ -1276,7 +1427,7 @@ fn place(st: &mut State, person: Id32, s: &Seat) {
 fn layer3(st: &mut State, moves: &Moves) {
     let owner = st.owner;
     st.members.insert(owner);
-    let rounds = moves.changes.len() + 2;
+    let rounds = rounds(moves);
     // A quién afecta cada persona: a quienes dio de alta ella.
     let mut follows: HashMap<Id32, BTreeSet<Id32>> = HashMap::new();
     for (person, list) in &moves.changes {
@@ -1320,7 +1471,7 @@ fn layer3_all(st: &mut State, moves: &Moves) {
     st.members.insert(owner);
     let mut people: Vec<&Id32> = moves.changes.keys().collect();
     people.sort();
-    for _ in 0..people.len() + 2 {
+    for _ in 0..rounds(moves) {
         let view: &State = &*st;
         let seats: Vec<(Id32, Seat)> = people.iter().map(|p| (**p, seat(view, moves, p))).collect();
         let mut members = BTreeSet::from([owner]);

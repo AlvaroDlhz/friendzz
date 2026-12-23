@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::files::FILE_LIMITS;
 
 /// Azar repetible: con la misma semilla sale siempre lo mismo.
-struct Azar(u64);
+pub(super) struct Azar(pub(super) u64);
 
 impl Azar {
     fn next(&mut self) -> u64 {
@@ -17,7 +17,7 @@ impl Azar {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
     fn of<'a, T>(&mut self, items: &'a [T]) -> &'a T {
@@ -32,7 +32,7 @@ impl Azar {
 
 /// De qué se llena el servidor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tema {
+pub(super) enum Tema {
     /// Canales y ajustes del servidor, con nombramientos y ceses.
     Ordenes,
     /// Altas, salidas, expulsiones, vetos y silencios, con mensajes.
@@ -47,12 +47,12 @@ enum Tema {
     Cortes,
 }
 
-const TEMAS: [Tema; 5] = [Tema::Ordenes, Tema::Gente, Tema::Mensajes, Tema::Listas, Tema::Cortes];
+pub(super) const TEMAS: [Tema; 5] = [Tema::Ordenes, Tema::Gente, Tema::Mensajes, Tema::Listas, Tema::Cortes];
 
 /// Ana (la dueña) y Beto con dos equipos; Carla y Dani con uno.
-struct Mundo {
-    log: Id32,
-    peers: Vec<Peer>,
+pub(super) struct Mundo {
+    pub(super) log: Id32,
+    pub(super) peers: Vec<Peer>,
     claims: Vec<SignedClaim>,
     keys: BTreeSet<Key>,
     channels: Vec<ChannelId>,
@@ -64,12 +64,12 @@ struct Mundo {
 }
 
 const ANA: usize = 0;
-const BETO: usize = 2;
+pub(super) const BETO: usize = 2;
 const CARLA: usize = 4;
 const DANI: usize = 5;
 
 impl Mundo {
-    fn new(azar: &mut Azar, relojes: bool) -> Mundo {
+    pub(super) fn new(azar: &mut Azar, relojes: bool) -> Mundo {
         let mut peers: Vec<Peer> = (0..6).map(|_| peer()).collect();
         let mut claims = Vec::new();
         for (first, n) in [(ANA, 1), (BETO, 2)] {
@@ -122,7 +122,7 @@ impl Mundo {
     }
 
     /// `i` hace algo. Si no puede, no pasa nada.
-    fn act(&mut self, i: usize, payload: Payload) -> Option<Id32> {
+    pub(super) fn act(&mut self, i: usize, payload: Payload) -> Option<Id32> {
         self.now += 1000;
         let (log, now) = (self.log, self.clock(i));
         let p = &mut self.peers[i];
@@ -138,7 +138,7 @@ impl Mundo {
     }
 
     /// `to` recibe lo que le falta de `from`.
-    fn sync(&mut self, from: usize, to: usize) {
+    pub(super) fn sync(&mut self, from: usize, to: usize) {
         let theirs = self.peers[to].store.clock(&self.log).unwrap().clock;
         let events = self.peers[from].store.events_after(&self.log, &theirs).unwrap();
         let (log, now) = (self.log, self.clock(to));
@@ -171,7 +171,7 @@ impl Mundo {
     }
 
     /// Algo al azar de ese tema, de quien lo haría.
-    fn step(&mut self, azar: &mut Azar, tema: Tema) {
+    pub(super) fn step(&mut self, azar: &mut Azar, tema: Tema) {
         let anyone = azar.below(6);
         let owner = ANA + azar.below(2);
         let boss = azar.below(4);
@@ -329,7 +329,7 @@ impl Mundo {
     }
 
     /// Todo lo que se ha escrito, lo tenga quien lo tenga.
-    fn events(&self) -> Vec<SignedEvent> {
+    pub(super) fn events(&self) -> Vec<SignedEvent> {
         let mut out = BTreeMap::new();
         for p in &self.peers {
             for raw in p.store.events_after(&self.log, &[]).unwrap() {
@@ -341,12 +341,18 @@ impl Mundo {
 
     /// Un equipo que no estaba lo recibe todo en un orden al azar. Lo que aún
     /// no puede entrar se le vuelve a dar, como en cada conexión.
-    fn observer(&self, azar: &mut Azar, events: &[SignedEvent]) -> Peer {
+    pub(super) fn observer(&self, azar: &mut Azar, events: &[SignedEvent]) -> Peer {
         let mut p = peer();
         for claim in &self.claims {
             p.learn(claim);
         }
         p.store.add_pending_join(&self.log, &[0; 16], &self.peers[ANA].id, true, &[]).unwrap();
+        self.deal(&mut p, azar, events);
+        p
+    }
+
+    /// `p` recibe esos eventos, en un orden al azar, y todas las claves.
+    pub(super) fn deal(&self, p: &mut Peer, azar: &mut Azar, events: &[SignedEvent]) {
         let now = self.now + 60_000;
         let mut queue: Vec<Event> = events.iter().map(|raw| Event::verify(raw.clone()).unwrap()).collect();
         let mut keys: Vec<Key> = self.keys.iter().copied().collect();
@@ -386,13 +392,12 @@ impl Mundo {
             p.store.add_epoch(&self.log, &key, now).unwrap();
         }
         p.store.apply_pending(&self.log, now).unwrap();
-        p
     }
 }
 
 /// Lo que queda en un equipo, sin lo que es solo suyo (orden de llegada,
 /// lecturas, cuándo entró).
-fn foto(p: &Peer) -> BTreeMap<&'static str, Vec<String>> {
+pub(super) fn foto(p: &Peer) -> BTreeMap<&'static str, Vec<String>> {
     const TABLAS: [(&str, &str, &str); 21] = [
         ("guardados", "events", "id"),
         ("servidor", "logs", "name, owner, icon, description, invites_closed, host, deleted"),

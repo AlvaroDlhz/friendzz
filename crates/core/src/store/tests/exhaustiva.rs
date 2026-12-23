@@ -6,7 +6,7 @@
 //!
 //! - P1: nadie vuelve sin un alta que ninguna expulsión, veto ni salida
 //!   conocía.
-//! - P2: un veto en vigor gana, con su corte.
+//! - P2: un veto en vigor gana, y no cuenta nada que él no conociera.
 //! - P3: levantar un veto con lista sin alta nueva no cambia nada: ni
 //!   dentro, ni el corte, ni la hora, ni las salidas que no cuentan.
 //! - P4: sin veto en vigor nunca se vuelve a firmar un veto.
@@ -28,6 +28,10 @@
 //!   oculta ningún mensaje, también con relojes adelantados; un alta de Dani
 //!   o un levantamiento desde otro equipo que no lo conocían dan lo mismo
 //!   que sin haberlo firmado.
+//! - P13: añadir una expulsión o un veto, desde cualquier equipo de la
+//!   dueña, nunca hace contar algo que no contaba.
+//! - P14: quien vuelve con un alta de la dueña y sale otra vez conserva lo
+//!   que escribió al volver.
 //!
 //! Dani puede dejar de contar (la expulsa la dueña): sus altas de después
 //! no cuentan.
@@ -411,26 +415,6 @@ fn banned(os: &[&Order]) -> Option<Order> {
         .map(|b| clone_order(b.0))
 }
 
-/// El veto que estaba en vigor antes de levantarlo.
-fn before_lift<'a>(os: &[&'a Order]) -> Option<&'a Order> {
-    let mut bans: Vec<(&Order, u8, bool, Move)> = os
-        .iter()
-        .filter(|o| is_p(o, |p| matches!(p, Payload::MemberBan { .. })))
-        .map(|o| (*o, 3, on(o), Move::Out))
-        .collect();
-    loop {
-        let b = best(&bans, &|d, c| after(d, c))?;
-        if on(b.0) {
-            return Some(b.0);
-        }
-        bans.retain(|x| !std::ptr::eq(x.0, b.0));
-    }
-}
-
-fn maybe_after(w: &Order, a: &Order) -> bool {
-    after(w, a) || (w.list != a.list && !after(a, w))
-}
-
 /// Un alta de la versión anterior, firmada después de una salida que no la
 /// conocía: vuelve a entrar.
 fn returns(a: &Order, l: &Order) -> bool {
@@ -446,12 +430,12 @@ fn expected(all: &[Order]) -> Seen {
     let p = id(P);
     let by_owner = |o: &Order| o.person == id(OWNER);
     // Dani, si la dueña la expulsó: de lo suyo cuenta hasta lo que conocía
-    // la última expulsión (todas con lista, de la dueña).
+    // la que menos conocía (todas con lista, y nadie la vuelve a invitar).
     let dani_cut: Option<u64> = all
         .iter()
         .filter(|o| by_owner(o) && o.payload == Payload::MemberRemove { member: id(DANI) })
-        .max_by_key(|o| (o.author == author(OWNER), o.seq))
-        .map(|o| o.knows.get(&author(DANI)).copied().unwrap_or(0));
+        .map(|o| o.knows.get(&author(DANI)).copied().unwrap_or(0))
+        .min();
     let counts = |o: &Order| o.person != id(DANI) || dani_cut.is_none_or(|c| o.seq <= c);
     let os: Vec<&Order> = all
         .iter()
@@ -578,55 +562,105 @@ fn expected(all: &[Order]) -> Seen {
         keep: None,
         stale: None,
     };
-    let out: &Order = match (&ban, won) {
+    let decides: &Order = match (&ban, won) {
         (None, Some((_, _, _, Move::Add))) => {
             s.member = true;
             return s;
         }
-        (Some(b), _) => b,
+        (Some(b), _) => os.iter().find(|o| o.id == b.id).expect("es suyo"),
         (None, None) => return s,
-        (None, Some((w, _, _, m))) => {
-            if !w.list
-                && is_p(w, |p| matches!(p, Payload::MemberRemove { .. }))
-                && seal_of(w).is_none()
-            {
-                s.stale = Some(Payload::MemberSeal {
-                    member: p,
-                    order: w.id,
-                });
-            }
-            match before_lift(&os) {
-                Some(b) if b.list && m != Move::Leave => {
-                    let fresh = adds.iter().filter(|a| !lifted.iter().any(|l| after(l, a)));
-                    if fresh.clone().any(|a| maybe_after(w, a)) {
-                        w
-                    } else {
-                        b
-                    }
+        (None, Some((w, _, _, Move::Leave))) => {
+            match (w.list, seal_of(w)) {
+                (false, Some(seal)) => {
+                    let mut cut = cut_of(seal);
+                    cut.retain(|(a, _)| *a != w.author);
+                    cut.push((w.author, w.seq - 1));
+                    cut.sort();
+                    s.cut = Some(cut);
                 }
-                _ => w,
+                (listed, _) => {
+                    (s.cut, s.keep) = out_by(w);
+                    s.stale = (!listed).then_some(Payload::MemberSeal { member: p, order: w.id });
+                }
             }
+            return s;
         }
+        (None, Some((w, _, _, Move::Out))) => w,
     };
-    let sealed = if out.list { None } else { seal_of(out) };
-    match sealed {
-        Some(seal) => {
-            let mut cut = cut_of(seal);
-            if matches!(out.payload, Payload::MemberLeave) {
-                cut.retain(|(a, _)| *a != out.author);
-                cut.push((out.author, out.seq - 1));
-                cut.sort();
-            }
-            (s.cut, s.keep) = (Some(cut), None);
+    // Las expulsiones y vetos que siguen en pie.
+    let outs: Vec<&Order> = os
+        .iter()
+        .filter(|o| on(o) || is_p(o, |p| matches!(p, Payload::MemberRemove { .. })))
+        .copied()
+        .collect();
+    let lifts: Vec<&Order> = os
+        .iter()
+        .filter(|u| is_p(u, |p| matches!(p, Payload::MemberBan { on: false, .. })))
+        .copied()
+        .collect();
+    // Posterior como al decidir si vuelve: por un veto con lista solo se
+    // pasa a altas y a otros vetos, esté levantado o no.
+    let still = close(&|x, y| {
+        !(x.list && on(x) && !is_p(y, |p| matches!(p, Payload::MemberAdd { .. })) && !on(y))
+            && (after(x, y) || returns(x, y))
+    });
+    let past = |x: &Order, y: &Order| still[at(x)][at(y)];
+    // Volvió si alguien lo levantó sin que nada tapara ya esa alta.
+    let left = |o: &Order| {
+        lifts
+            .iter()
+            .filter(|u| past(u, o))
+            .any(|u| {
+                adds.iter().any(|a| {
+                    (if o.list { !past(o, a) } else { past(a, o) })
+                        && !outs.iter().any(|r| past(r, a) && past(u, r))
+                })
+            })
+    };
+    let stands = |o: &Order| {
+        if !on(o) {
+            return std::ptr::eq(o, decides) || !adds.iter().any(|a| past(a, o));
         }
-        None => (s.cut, s.keep) = out_by(out),
+        if std::ptr::eq(o, decides) && !lifts.iter().any(|u| past(u, o)) {
+            return true;
+        }
+        // Sin lista, también si dejó atrás el que lo repitió con ella.
+        !left(o) && (o.list || !outs.iter().any(|b| on(b) && b.list && past(b, o) && left(b)))
+    };
+    let mut up: Vec<&Order> = outs.iter().filter(|o| stands(o)).copied().collect();
+    if up.is_empty() {
+        up.push(decides);
     }
-    if !out.list && sealed.is_none() {
-        s.stale = Some(Payload::MemberSeal {
-            member: p,
-            order: out.id,
-        });
+    let bare = up
+        .iter()
+        .filter(|o| !o.list && seal_of(o).is_none())
+        .min_by_key(|o| (o.ts, o.author, o.seq));
+    s.stale = bare.map(|o| Payload::MemberSeal { member: p, order: o.id });
+    let lists: Vec<&Order> = up.iter().filter_map(|o| if o.list { Some(*o) } else { seal_of(o) }).collect();
+    if lists.is_empty() {
+        s.keep = bare.map(|o| Keep { ts: o.ts, author: o.author, seq: o.seq });
+        return s;
     }
+    // Cada autor que citan todas, hasta donde dice la que menos.
+    let mut cut: Vec<(AuthorId, u64)> = Vec::new();
+    for k in 0..WHO {
+        let a = author(k);
+        let said: Vec<Option<u64>> = lists
+            .iter()
+            .map(|by| cut_of(by).into_iter().find(|(x, _)| *x == a).map(|(_, n)| n))
+            .collect();
+        if let Some(said) = said.into_iter().collect::<Option<Vec<u64>>>() {
+            let left = leaves
+                .iter()
+                .filter(|l| l.author == a && !repeated(l))
+                .filter(|l| lists.iter().any(|by| by.knows_event(&a, l.seq)))
+                .filter(|l| !adds.iter().any(|x| later(x, l)))
+                .map(|l| l.seq - 1);
+            cut.push((a, said.into_iter().chain(left).min().expect("hay alguna")));
+        }
+    }
+    cut.sort();
+    s.cut = Some(cut);
     s
 }
 
@@ -780,10 +814,31 @@ fn check(evs: &[Ev], fails: &mut Vec<String>) {
     let refs: Vec<&Order> = os.iter().collect();
     let b = banned(&refs);
     if let Some(b) = &b {
-        let (cut, keep) = out_by(b);
-        let sealed = evs.iter().any(|e| matches!(e.kind, Kind::Seal(_)));
-        if r.member || (!sealed && (r.cut != cut || r.keep != keep)) {
+        // Nunca cuenta más de lo que conocía el veto, si lo dice.
+        let own = cut_of(b);
+        let within = r.cut.as_ref().is_some_and(|c| {
+            c.iter().all(|(a, n)| own.iter().any(|(x, m)| x == a && n <= m))
+        });
+        if r.member || (b.list && (r.keep.is_some() || !within)) {
             bad("P2 veto en vigor", String::new());
+        }
+        // Sin lista, lo mismo con la de su sello una vez fijado todo.
+        if !b.list {
+            let after = settled(evs);
+            let seal = orders(&after)
+                .into_iter()
+                .filter(|s| s.payload == Payload::MemberSeal { member: id(P), order: b.id })
+                .min_by_key(|s| (s.ts, s.author, s.seq));
+            let last = run(orders(&after));
+            let within = seal.is_some_and(|seal| {
+                let own = cut_of(&seal);
+                last.cut.as_ref().is_some_and(|c| {
+                    c.iter().all(|(a, n)| own.iter().any(|(x, m)| x == a && n <= m))
+                })
+            });
+            if last.member || last.keep.is_some() || !within {
+                bad("P2 veto en vigor con su sello", format!("{last:?}"));
+            }
         }
     }
     // P4
@@ -895,6 +950,11 @@ fn check(evs: &[Ev], fails: &mut Vec<String>) {
             }
         }
     }
+    // Una más es otra historia: basta con las que no llegan al largo máximo.
+    if evs.len() <= 6 {
+        check_one_more(evs, &mut bad);
+        check_return(evs, &mut bad);
+    }
     // P10
     if !r.member
         && let Some(w) = os
@@ -919,7 +979,9 @@ fn check(evs: &[Ev], fails: &mut Vec<String>) {
         let mut evs2 = evs.to_vec();
         evs2.push(re.clone());
         let r2 = run(orders(&evs2));
-        if r2.member != r.member || r2.keep.is_some() || r2.stale.is_some() {
+        // Al fijar una puede salir otra que también sigue en pie.
+        let last = run(orders(&settled(&evs2)));
+        if r2.member != r.member || r2.keep.is_some() || last.stale.is_some() || last.member != r.member {
             bad(
                 "P12 firmarlo no lo deja fijado",
                 format!("{re:?} -> {r2:?}"),
@@ -928,9 +990,18 @@ fn check(evs: &[Ev], fails: &mut Vec<String>) {
         // Lo que se veía se sigue viendo, y de más solo lo de antes de la
         // orden. Si la firmó otro equipo, un reloj adelantado sí quita.
         let (before, now) = (visible(evs), visible(&evs2));
-        let mine = evs[at].who != OWNER2;
         let later = |s: &u64| evs[at + 1..].iter().any(|e| e.who == P && e.seq == *s);
-        if (mine && before.iter().any(|s| !now.contains(s)))
+        let mine = evs[at].who != OWNER2;
+        // Si ya mandaba la lista de otra, fijar esta sí puede quitar, pero
+        // solo lo que escribió después de ella.
+        let lower = |s: &u64| r.keep.is_none() && later(s);
+        // Lo que escribió tras salir por su pie, estando ya fuera, sí se
+        // quita: el sello conoce esa salida.
+        let gone = |s: &u64| {
+            let at = evs.iter().position(|e| e.who == P && e.seq == *s).unwrap_or(0);
+            evs[..at].iter().any(|e| e.kind == Kind::Leave) && !run(orders(&evs[..at])).member
+        };
+        if (mine && before.iter().any(|s| !now.contains(s) && !gone(s) && !lower(s)))
             || now.iter().any(|s| !before.contains(s) && later(s))
         {
             bad(
@@ -977,6 +1048,101 @@ fn check(evs: &[Ev], fails: &mut Vec<String>) {
                     format!("{re:?} {ra:?} / {rb:?}"),
                 );
                 break;
+            }
+        }
+    }
+}
+
+/// La dueña firma, uno a uno, los sellos que falten.
+fn settled(evs: &[Ev]) -> Vec<Ev> {
+    let mut v = evs.to_vec();
+    for _ in 0..evs.len() {
+        let os = orders(&v);
+        let Some(stale) = run(orders(&v)).stale else { break };
+        v.push(resign(&v, &os, &stale).0);
+    }
+    v
+}
+
+/// Lo siguiente que firma `who`, conociendo hasta `knows` de los demás.
+fn next(evs: &[Ev], who: usize, kind: Kind, list: bool, mut knows: [u64; WHO]) -> Ev {
+    let ts = 10 * (evs.len() as u64 + 1);
+    let own = evs.iter().filter(|e| e.who == who);
+    let seq = own.clone().map(|e| e.seq).max().unwrap_or(0) + 1;
+    knows[who] = 0;
+    Ev {
+        who,
+        seq,
+        ts,
+        mts: own.map(|e| e.mts).max().unwrap_or(0).max(ts),
+        kind,
+        list,
+        knows: if list { knows } else { [0; WHO] },
+    }
+}
+
+/// Todo lo firmado hasta ahora.
+fn all_known(evs: &[Ev]) -> [u64; WHO] {
+    let mut knows = [0u64; WHO];
+    for e in evs {
+        knows[e.who] = knows[e.who].max(e.seq);
+    }
+    knows
+}
+
+/// P13: una expulsión o un veto de más, desde cualquiera de los dos equipos
+/// de la dueña, nunca hace contar algo que no contaba. Una vez fijado lo que
+/// no lleva lista: antes, de eso solo se sabe la hora.
+fn check_one_more(evs: &[Ev], bad: &mut dyn FnMut(&str, String)) {
+    let before = visible(&settled(evs));
+    let all = all_known(evs);
+    // El segundo equipo tiene lo de P y lo de Dani, y de la dueña solo lo
+    // que ellos o él mismo ya conocían.
+    let mut some = all;
+    some[OWNER] = evs.iter().filter(|e| e.who != OWNER && e.list).map(|e| e.knows[OWNER]).max().unwrap_or(0).max(3);
+    for (who, kind, list, knows) in [
+        (OWNER, Kind::Remove, true, all),
+        (OWNER, Kind::Remove, false, all),
+        (OWNER, Kind::Ban, true, all),
+        (OWNER2, Kind::Remove, true, some),
+        (OWNER2, Kind::Ban, true, some),
+    ] {
+        let mut evs2 = evs.to_vec();
+        evs2.push(next(evs, who, kind, list, knows));
+        let now = visible(&settled(&evs2));
+        if now.iter().any(|s| !before.contains(s)) {
+            bad("P13 quitar otra vez hace contar más", format!("{:?}: {before:?} -> {now:?}", evs2.last()));
+        }
+    }
+}
+
+/// P14: la dueña le levanta el veto si lo tiene y le vuelve a dar de alta,
+/// escribe, y le vuelve a sacar: lo que escribió al volver se conserva.
+fn check_return(evs: &[Ev], bad: &mut dyn FnMut(&str, String)) {
+    let mut v = evs.to_vec();
+    let os = orders(&v);
+    if banned(&os.iter().collect::<Vec<_>>()).is_some() {
+        v = lift(&v);
+    }
+    v.push(next(&v, OWNER, Kind::Add, true, all_known(&v)));
+    if !run(orders(&v)).member {
+        bad("P14 el alta de la dueña no le hace volver", String::new());
+        return;
+    }
+    v.push(next(&v, P, Kind::Write, true, all_known(&v)));
+    let wrote = v.last().map(|e| e.seq).unwrap_or(0);
+    for (who, kind, list) in [
+        (OWNER, Kind::Remove, true),
+        (OWNER, Kind::Remove, false),
+        (OWNER, Kind::Ban, true),
+        (OWNER2, Kind::Remove, true),
+        (OWNER2, Kind::Ban, true),
+    ] {
+        let mut v2 = v.clone();
+        v2.push(next(&v, who, kind, list, all_known(&v)));
+        for (when, v3) in [("", v2.clone()), (" al fijarla", settled(&v2))] {
+            if !visible(&v3).contains(&wrote) {
+                bad("P14 pierde lo que escribió al volver", format!("{:?}{when}", v2.last()));
             }
         }
     }

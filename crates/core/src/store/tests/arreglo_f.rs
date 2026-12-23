@@ -36,7 +36,19 @@ impl Script {
 
     /// Añade una orden. Sin `knows`, conoce todo lo anterior.
     pub(super) fn push(&mut self, who: Id32, payload: Payload, ts: u64, list: bool, knows: Option<HashMap<AuthorId, u64>>) {
-        let author = AuthorId::first_of(&who);
+        self.push_from(who, AuthorId::first_of(&who), payload, ts, list, knows);
+    }
+
+    /// `push` desde otro equipo de esa persona. Devuelve el id de la orden.
+    pub(super) fn push_from(
+        &mut self,
+        who: Id32,
+        author: AuthorId,
+        payload: Payload,
+        ts: u64,
+        list: bool,
+        knows: Option<HashMap<AuthorId, u64>>,
+    ) -> Id32 {
         let mut knows = knows.unwrap_or_else(|| self.everything());
         knows.remove(&author);
         let seq = self.seqs.get(&author).copied().unwrap_or(0) + 1;
@@ -51,7 +63,7 @@ impl Script {
             id,
             author,
             person: who,
-            device: DeviceId::first_of(&who),
+            device: DeviceId(author.0),
             seq,
             ts,
             mts,
@@ -59,6 +71,7 @@ impl Script {
             list,
             knows,
         });
+        id
     }
 
     pub(super) fn copy(&self) -> Vec<Order> {

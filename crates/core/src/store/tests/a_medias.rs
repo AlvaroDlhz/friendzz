@@ -131,3 +131,36 @@ fn el_estreno_cortado_se_acaba_al_abrir() {
         assert!(beto.store.is_member(&log, &beto.id).unwrap(), "sigue dentro");
     }
 }
+
+/// A Eva le llega el alta de Carla después que todo lo demás: al final tiene
+/// lo mismo que los demás.
+#[test]
+fn un_alta_que_llega_tarde() {
+    let mut peers = [peer(), peer(), peer(), peer()];
+    let others = [peers[1].id, peers[3].id];
+    let log = srv(&mut peers, &others);
+    let [ana, beto, carla, eva] = &mut peers;
+    let alta = act(beto, log, Payload::MemberAdd { member: carla.id }, 30);
+    llega(ana, &alta, 31);
+    llega(carla, &alta, 31);
+    claves(ana, carla, &log);
+    let dice = act(carla, log, Payload::Message { channel: [1; 16], text: "hola".into() }, 32);
+    llega(ana, &dice, 33);
+    claves(carla, ana, &log);
+    let sale = act(ana, log, Payload::MemberRemove { member: carla.id }, 34);
+    claves(ana, eva, &log);
+    claves(carla, eva, &log);
+    llega(eva, &sale, 41);
+    let me = eva.id;
+    let suelto = Event::verify(dice.raw.clone()).unwrap();
+    let antes = eva.store.ingest(&suelto, &me, 42).unwrap();
+    assert!(lee(eva, &log, &[1; 16]).is_empty(), "sin el alta aún no se ve");
+    llega(eva, &alta, 43);
+    if !matches!(antes, Ingest::Applied(_)) {
+        // Se vuelve a pedir al ponerse al día.
+        llega(eva, &dice, 44);
+    }
+    eva.store.apply_pending(&log, 45).unwrap();
+    assert!(!eva.store.is_member(&log, &carla.id).unwrap());
+    assert_eq!(lee(eva, &log, &[1; 16]), ["hola"]);
+}

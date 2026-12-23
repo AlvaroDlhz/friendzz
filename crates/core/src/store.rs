@@ -3524,11 +3524,17 @@ impl Store {
         if !caught_up(&self.db, &log)? {
             return Ok(0);
         }
-        let st = orders::compute(&log, load_orders(&self.db, &log)?);
         let mut done = 0;
-        for payload in stale_payloads(st) {
-            self.append(sk, pq, log, payload, now)?;
-            done += 1;
+        // De cada persona sale una cada vez: al fijarla puede salir otra.
+        for _ in 0..SEAL_ROUNDS {
+            let payloads = stale_payloads(orders::compute(&log, load_orders(&self.db, &log)?));
+            if payloads.is_empty() {
+                break;
+            }
+            for payload in payloads {
+                self.append(sk, pq, log, payload, now)?;
+                done += 1;
+            }
         }
         Ok(done)
     }
@@ -3878,6 +3884,27 @@ impl Store {
         content::redo_step(&self.db, skip, content::REDO_LIVE)
     }
 
+    /// Una sola vez, al actualizarse: apunta para recalcular (`recalc:`) los
+    /// servidores donde alguien está fuera, porque cambió hasta dónde cuenta
+    /// lo suyo (`orders::standing`). Donde no ha salido nadie no hay nada que
+    /// cambie, y no se tocan. Apuntarlos y decir que ya se hizo van juntos;
+    /// si se cierra después, `finish_batches` sigue con los que falten.
+    fn mark_new_rule(&mut self) -> Result<()> {
+        const FLAG: &str = "standing_rule";
+        let tx = self.db.transaction()?;
+        if tx.prepare_cached("SELECT 1 FROM meta WHERE key = ?1")?.exists(params![FLAG])? {
+            return Ok(());
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO meta(key, value)
+             SELECT 'recalc:' || hex(log), log FROM (SELECT DISTINCT log FROM member_times WHERE gone > 0)",
+            [],
+        )?;
+        tx.execute("INSERT INTO meta(key, value) VALUES(?1, X'31')", params![FLAG])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Acaba lo que se quedó a medias si la página se cerró mientras
     /// recibía: recalcula las órdenes guardadas en una tanda que no acabó y
     /// aplica lo que esperaba un canal o una clave que ya están. Nadie
@@ -3930,6 +3957,11 @@ impl Store {
         // si algo falla se apunta y se reintenta al volver a abrir.
         if let Err(e) = content::fill_targets(&self.db, now) {
             warn!("no se pudo apuntar el contenido de antes: {e}");
+        }
+        // Antes que las órdenes: lo que se prepare ahora ya sale con la regla
+        // de ahora, y se quita solo de lo apuntado.
+        if let Err(e) = self.mark_new_rule() {
+            warn!("no se pudo apuntar lo que hay que recalcular: {e}");
         }
         // Con las órdenes ya al día se sabe qué cuenta: el contenido de antes
         // se rehace con la regla nueva con la app ya abierta (`redo_step`).
@@ -7283,6 +7315,9 @@ pub(crate) fn is_order(payload: &Payload) -> bool {
 /// que 64 da de sobra para el afectado y quienes deciden; el resto se
 /// conoce una orden más tarde.
 const MAX_KNOWN_KEPT: usize = 64;
+/// Cuántos sellos seguidos se firman de una persona. Si faltara alguno, el
+/// nodo sigue la próxima vez que se pone al día (`stale_to_resign`).
+const SEAL_ROUNDS: usize = 64;
 const _: () = assert!(MAX_KNOWN_KEPT <= MAX_KNOWN);
 
 /// Sobre qué es una orden: una persona o un canal.
@@ -9891,6 +9926,8 @@ mod tests {
 
     mod a_medias;
     mod cinco_equipos;
+    mod dos_equipos;
+    mod varias_salidas;
     mod listas;
     mod ordenes;
     mod contenido;
