@@ -14,25 +14,25 @@
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
     "pdfjs-dist": "6.5.438",
-    "prosemirror-commands": "^1.7.2",
+    "prosemirror-commands": "^1.7.3",
     "prosemirror-dropcursor": "^1.8.4",
     "prosemirror-gapcursor": "^1.4.1",
     "prosemirror-history": "^1.5.3",
     "prosemirror-inputrules": "^1.7.0",
     "prosemirror-keymap": "^1.2.3",
-    "prosemirror-model": "^1.25.13",
+    "prosemirror-model": "^1.26.0",
     "prosemirror-schema-list": "^1.6.1",
     "prosemirror-state": "^1.4.4",
     "prosemirror-tables": "^1.8.5",
-    "prosemirror-view": "^1.44.4"
+    "prosemirror-view": "^1.45.0"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@tauri-apps/cli": "^2.13.1",
     "emojibase-data": "^18.0.0",
-    "svelte": "^5.61.1",
-    "svelte-check": "^4.8.1",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
     "typescript": "^5.9.0",
-    "vite": "^8.4.4"
+    "vite": "^8.4.5"
   }
 }
